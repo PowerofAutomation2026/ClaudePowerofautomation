@@ -15,6 +15,9 @@ log = os.environ.get("FAKE_AZ_LOG", "/tmp/fake-az.log")
 state_path = os.environ.get("FAKE_AZ_STATE", "/tmp/fake-az-state.json")
 with open(log, "a", encoding="utf-8") as f:
     f.write(json.dumps(args) + "\n")
+if os.environ.get("FAKE_AZ_ALL_LOG"):  # every call of every scenario, for ci/validate-az-commands.sh
+    with open(os.environ["FAKE_AZ_ALL_LOG"], "a", encoding="utf-8") as f:
+        f.write(json.dumps(args) + "\n")
 try:
     state = json.load(open(state_path, encoding="utf-8"))
 except (OSError, ValueError):
@@ -107,6 +110,18 @@ if words[:1] == ["rest"] and "GET" in args:
         answer(json.dumps({"apps": True, "groups": True}))
     if "/api/data/" in url:
         answer(state.get("dv|" + url.split("/api/data/v9.2/")[1].split("?")[0], ""))
+if words[:1] == ["rest"] and "PUT" in args and "/roleDefinitions/" in url:
+    body = json.load(open((opt("--body") or "")[1:], encoding="utf-8-sig"))
+    perms = body.get("properties", {}).get("permissions") or [{}]
+    acts = perms[0].get("actions")
+    if not acts or any(not a for a in acts) or any(not a for a in perms[0].get("notActions") or []):
+        sys.stderr.write("ERROR: (InvalidActionOrNotAction) Action or NotAction can not be null or empty.\nCode: InvalidActionOrNotAction\n")
+        sys.exit(1)
+    state["roledef|" + body["properties"]["roleName"]] = url.split("/roleDefinitions/")[1].split("?")[0]
+    save()
+    answer("{}")
+if noun == "role definition" and verb == "list":
+    answer(state.get("roledef|" + name, ""))
 if words[:1] == ["rest"] and "POST" in args and "/api/data/" in url:
     state["dv|" + url.split("/api/data/v9.2/")[1]] = guid(url)
     save_now = True

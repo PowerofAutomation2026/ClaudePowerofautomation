@@ -105,6 +105,10 @@ preflight checks, creates the Entra groups, deploys to Azure, creates the Power 
 runs the smoke test and writes `out/install-summary.md`. `Install.cmd -PreflightOnly` changes nothing;
 `-Unattended -ConfigFile install.config.json` is for pipelines; `-Uninstall` removes the server.
 
+**v2.3.2:** fixes `InvalidActionOrNotAction` at stage 2/9 (the plan role was sent with an empty action when the
+deploy script was started by the installer); custom roles now go through ARM REST, and `ci/validate-az-commands.sh`
+parses every az command line the scripts produce with the real Azure CLI parser.
+
 **v2.3.1 (installer fix):** the installer no longer waits silently. The Power Platform admin module is only
 used after an announced sign-in and with a time limit (`-SkipPowerPlatformAdmin` leaves it out; `-Unattended`
 never opens its sign-in window), `az login` / `pac auth create` are announced and time-limited, and region,

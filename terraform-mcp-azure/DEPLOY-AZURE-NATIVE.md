@@ -69,6 +69,9 @@ client), `<prefix>-approval` (approval audience + the page's own client id; app 
 `approve`; optional claim `auth_time`).
 
 ### Role definitions (exact JSON is written to `out/role-plan.json`, `role-apply.json`, `role-applyProtected.json`)
+Since v2.3.2 the three roles are created and updated with `az rest` (ARM `PUT .../roleDefinitions/<guid>?api-version=2022-04-01`);
+the files hold exactly the body that is sent (`properties.permissions[0].actions / notActions`). A role with the same
+name from an earlier run is updated in place; otherwise the id is derived from the role name and subscription.
 * **Plan** - `Actions: ["*/read"]`, nothing else. Assigned to the front-end identity on each environment
   resource group. If a provider refresh needs a list action (for example storage `listKeys`), add it
   consciously with `-PlanRoleExtraActions`; none is granted by default.

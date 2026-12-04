@@ -59,6 +59,10 @@ jobs:
         run: ci/test-deploy-script.sh
       - name: Run the installer (wizard, unattended, preflight, resume, uninstall) against fake az + pac
         run: ci/test-installer.sh
+      - name: Parse every az command line the scripts produce with the real Azure CLI (no login needed)
+        run: |
+          python3 -m venv .azcli && .azcli/bin/pip install -q azure-cli
+          AZ_PYTHON=.azcli/bin/python ci/validate-az-commands.sh
 
   image:
     runs-on: ubuntu-latest

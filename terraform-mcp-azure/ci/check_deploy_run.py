@@ -2,6 +2,7 @@
 import base64
 import json
 import pathlib
+import re
 import sys
 
 work, scenario = pathlib.Path(sys.argv[1]), sys.argv[2]
@@ -102,11 +103,20 @@ expect(("Storage Blob Data Reader", "tfstate") in plan_roles and ("Storage Blob 
 expect(("Storage Blob Data Contributor", "plans") in plan_roles and ("Storage Blob Data Contributor", "control") not in plan_roles, "front-end cannot write approvals")
 expect(not any(r[0] in ("Contributor", "Owner", "User Access Administrator") for r in roles), "built-in Contributor/Owner are not used at all")
 for kind in ("plan", "apply", "applyProtected"):
-    d = json.loads((work / "out" / f"role-{kind}.json").read_text())
-    expect(d["IsCustom"] is True and all(sc.startswith("/subscriptions/") for sc in d["AssignableScopes"]), f"role file {kind}")
-plan_def = json.loads((work / "out" / "role-plan.json").read_text())
-apply_def = json.loads((work / "out" / "role-apply.json").read_text())
-prot_def = json.loads((work / "out" / "role-applyProtected.json").read_text())
+    d = json.loads((work / "out" / f"role-{kind}.json").read_text())["properties"]
+    expect(d["type"] == "CustomRole" and d["roleName"].startswith("Azure Terraform MCP") and d["assignableScopes"] and all(sc.startswith("/subscriptions/") for sc in d["assignableScopes"]), f"role file {kind}")
+    expect(len(d["permissions"]) == 1 and set(d["permissions"][0]) == {"actions", "notActions", "dataActions", "notDataActions"}, f"role file {kind}: ARM permissions shape")
+    expect(d["permissions"][0]["actions"] and all(isinstance(a, str) and a.strip() for p in ("actions", "notActions") for a in d["permissions"][0][p]), f"role {kind}: no empty or null action")
+role_puts = [c for c in find("rest") if "PUT" in c and "/providers/Microsoft.Authorization/roleDefinitions/" in opt(c, "--url")]
+expect(len(role_puts) == 3 and all("api-version=2022-04-01" in opt(c, "--url") and opt(c, "--body").startswith("@") and "role-" in opt(c, "--body") for c in role_puts), f"three custom roles sent through ARM REST with the out/role-*.json bodies: {len(role_puts)}")
+role_ids = [opt(c, "--url").split("/roleDefinitions/")[1].split("?")[0] for c in role_puts]
+expect(len(set(role_ids)) == 3 and all(re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", i) for i in role_ids), f"role ids are GUIDs: {role_ids}")
+expect(not find("role", "definition", "create") and not find("role", "definition", "update"), "the CLI's role-file parser is not used")
+plan_def = json.loads((work / "out" / "role-plan.json").read_text())["properties"]["permissions"][0]
+apply_def = json.loads((work / "out" / "role-apply.json").read_text())["properties"]["permissions"][0]
+prot_def = json.loads((work / "out" / "role-applyProtected.json").read_text())["properties"]["permissions"][0]
+plan_def, apply_def, prot_def = ({"Actions": d["actions"], "NotActions": d["notActions"]} for d in (plan_def, apply_def, prot_def))
+expect(apply_def["Actions"] == ["*"] and prot_def["Actions"] == ["*"] and apply_def["NotActions"] and prot_def["NotActions"], "apply roles have NotActions")
 expect(plan_def["Actions"] == ["*/read"] and plan_def["NotActions"] == [], "plan role is read-only")
 for needed in ("Microsoft.Authorization/*/Write", "Microsoft.Authorization/*/Delete", "Microsoft.Resources/subscriptions/resourceGroups/delete"):
     expect(needed in apply_def["NotActions"] and needed in prot_def["NotActions"], f"apply roles exclude {needed}")

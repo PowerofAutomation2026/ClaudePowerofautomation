@@ -144,7 +144,10 @@ function Write-JsonFile([string] $Path, $Value, [int] $Depth = 12) {
 
 # ---------------------------------------------------------------------------------------------
 # Accept both PowerShell arrays (-Environments dev,prod) and one comma-separated string (pwsh -File ... "dev,prod")
-function Split-List($Values) { @($Values | Where-Object { $_ } | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ }) }
+function Split-List($Values) {
+  # always a real string array (possibly empty) - never $null and never an array with an empty element
+  , [string[]]@($Values | Where-Object { $_ } | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
 $Environments = Split-List $Environments
 $LockEnvironments = Split-List $LockEnvironments
 $ApprovalAllowedCidrs = Split-List $ApprovalAllowedCidrs
@@ -338,27 +341,44 @@ $protectedDeletes = @('Microsoft.KeyVault/vaults/delete', 'Microsoft.Sql/servers
   'Microsoft.DBforPostgreSQL/flexibleServers/delete', 'Microsoft.DocumentDB/databaseAccounts/delete', 'Microsoft.Storage/storageAccounts/delete',
   'Microsoft.ContainerService/managedClusters/delete', 'Microsoft.OperationalInsights/workspaces/delete', 'Microsoft.ServiceBus/namespaces/delete',
   'Microsoft.ContainerRegistry/registries/delete')
+# ARM shape (properties.permissions[...]) - exactly what is sent; no dependency on how the CLI reads a role file.
+function New-RoleBody([string] $Name, [string] $Description, [object[]] $Actions, [object[]] $NotActions) {
+  $clean = { param($list) , [string[]]@($list | Where-Object { $null -ne $_ -and "$_".Trim() } | ForEach-Object { "$_".Trim() } | Select-Object -Unique) }
+  $body = [ordered]@{ properties = [ordered]@{ roleName = $Name; description = $Description; type = 'CustomRole'
+      permissions = @([ordered]@{ actions = (& $clean $Actions); notActions = (& $clean $NotActions); dataActions = [string[]]@(); notDataActions = [string[]]@() })
+      assignableScopes = [string[]]@($scopes) } }
+  if ($body.properties.permissions[0].actions.Count -eq 0) { throw "Role '$Name' would have no actions - refusing to send it." }
+  $body
+}
 $roleDefinitions = [ordered]@{
-  plan = @{ Name = "Azure Terraform MCP Plan ($Prefix)"; IsCustom = $true; AssignableScopes = $scopes
-    Description = 'Read-only: lets the MCP front-end run terraform plan / refresh. No write, delete or action permissions.'
-    Actions = @('*/read') + $PlanRoleExtraActions; NotActions = @(); DataActions = @(); NotDataActions = @() }
-  apply = @{ Name = "Azure Terraform MCP Apply ($Prefix)"; IsCustom = $true; AssignableScopes = $scopes
-    Description = 'Contributor-like for approved applies, without Microsoft.Authorization writes (roles, locks, policy) and without resource group deletion.'
-    Actions = @('*'); NotActions = $neverActions; DataActions = @(); NotDataActions = @() }
-  applyProtected = @{ Name = "Azure Terraform MCP Apply protected ($Prefix)"; IsCustom = $true; AssignableScopes = $scopes
-    Description = 'As the Apply role, and additionally cannot delete data-bearing resource types. Used for locked (production) environments.'
-    Actions = @('*'); NotActions = $neverActions + $protectedDeletes; DataActions = @(); NotDataActions = @() }
+  plan = New-RoleBody "Azure Terraform MCP Plan ($Prefix)" 'Read-only: lets the MCP front-end run terraform plan / refresh. No write, delete or action permissions.' (@('*/read') + @($PlanRoleExtraActions)) @()
+  apply = New-RoleBody "Azure Terraform MCP Apply ($Prefix)" 'Contributor-like for approved applies, without Microsoft.Authorization writes (roles, locks, policy) and without resource group deletion.' @('*') $neverActions
+  applyProtected = New-RoleBody "Azure Terraform MCP Apply protected ($Prefix)" 'As the Apply role, and additionally cannot delete data-bearing resource types. Used for locked (production) environments.' @('*') ($neverActions + $protectedDeletes)
+}
+function Get-StableGuid([string] $Text) {
+  # the same input always gives the same id, so a re-run updates the role in place
+  $md5 = [Security.Cryptography.MD5]::Create()
+  try { [guid]::new($md5.ComputeHash([Text.Encoding]::UTF8.GetBytes($Text))).ToString() } finally { $md5.Dispose() }
 }
 New-Item -ItemType Directory -Force $outDir | Out-Null
 foreach ($k in @($roleDefinitions.Keys)) {
-  $def = $roleDefinitions[$k]
+  $def = $roleDefinitions[$k]; $roleName = $def.properties.roleName
   $file = Join-Path $outDir "role-$k.json"
-  Write-JsonFile $file $def 5
-  $existing = Invoke-AzCli role definition list --name $def.Name --query '[0].name' -o tsv
-  if ($existing) {
-    try { Invoke-AzCli role definition update --role-definition "@$file" | Out-Null }
-    catch { Write-Warning "Could not update role '$($def.Name)' (keeping the existing definition): $(Get-Reason $_)" }
-  } else { Invoke-AzCli role definition create --role-definition "@$file" | Out-Null }
+  Write-JsonFile $file $def 8
+  # a role with this name from an earlier run (any id) is updated in place; otherwise the id is derived from name + subscription
+  $roleId = Invoke-AzCli role definition list --name $roleName --custom-role-only true --scope "/subscriptions/$SubscriptionId" --query '[0].name' -o tsv
+  $isNew = -not $roleId
+  if ($isNew) { $roleId = Get-StableGuid "azure-terraform-mcp|$SubscriptionId|$roleName" }
+  $roleUrl = "https://management.azure.com/subscriptions/$SubscriptionId/providers/Microsoft.Authorization/roleDefinitions/${roleId}?api-version=2022-04-01"
+  try {
+    Invoke-WithRetry -What "role definition $roleName" -Attempts 3 -DelaySeconds $retrySeconds -Action {
+      Invoke-AzCli rest --method PUT --url $roleUrl --headers 'Content-Type=application/json' --body "@$file" | Out-Null
+    }
+    Write-Host "   custom role '$roleName' $(if ($isNew) { 'created' } else { 'updated' }) ($roleId)" -ForegroundColor DarkGray
+  } catch {
+    if ($isNew) { throw "Custom role '$roleName' could not be created. The request body is in $file.`n$_" }
+    Write-Warning "Could not update role '$roleName' (keeping the existing definition): $(Get-Reason $_)"
+  }
 }
 # ---- registry + storage data plane, per container ---------------------------------------------------------
 $containerScope = { param($c) "$saId/blobServices/default/containers/$c" }
@@ -384,8 +404,8 @@ foreach ($e in @($envConfig.Keys)) {
   Invoke-AzCli group create -n $cfg.resource_group -l $envLocation --subscription $envSub --tags "managedBy=azure-terraform-mcp" "environment=$e" | Out-Null
   $envScope = "/subscriptions/$envSub/resourceGroups/$($cfg.resource_group)"
   $locked = $LockEnvironments -contains $e
-  Grant-Role $planMi.principalId $roleDefinitions.plan.Name $envScope
-  Grant-Role $applyMi.principalId $(if ($locked) { $roleDefinitions.applyProtected.Name } else { $roleDefinitions.apply.Name }) $envScope
+  Grant-Role $planMi.principalId $roleDefinitions.plan.properties.roleName $envScope
+  Grant-Role $applyMi.principalId $(if ($locked) { $roleDefinitions.applyProtected.properties.roleName } else { $roleDefinitions.apply.properties.roleName }) $envScope
   if ($locked) {
     # Platform-level: nothing in this resource group can be deleted by anyone until an Owner removes the lock.
     # (Terraform changes that need to replace a resource will fail here - that is the point.)
