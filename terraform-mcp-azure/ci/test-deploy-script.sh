@@ -62,6 +62,20 @@ if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps
   echo "FAILED: script continued after az acr build failed"; exit 1
 fi
 grep -q "simulated failure" "$work/fail.out" && ! grep -q "DONE" "$work/fail.out" && echo "OK   failure of az stops the script with the az error"
+# Entra ID eventual consistency: new apps are not readable at once, a new scope is not visible for the first reads.
+# The fake Graph also refuses a pre-authorization that points to a scope it does not (yet) show - like the real one.
+export FAKE_AZ_FAIL="" FAKE_AZ_REPLICATION_LAG=2 FAKE_AZ_LOG="$work/lag.log" FAKE_AZ_STATE="$work/lag.state.json"; rm -rf "$work/out"
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -RequesterGroupId 77777777-0000-0000-0000-000000000007 > "$work/lag.out" 2>&1) \
+  || { echo "FAILED: replication-lag run"; tail -30 "$work/lag.out"; exit 1; }
+grep -q "waiting for Entra ID / Azure (app registration" "$work/lag.out" && grep -q "scope not visible yet" "$work/lag.out" && grep -q "service principal of" "$work/lag.out" \
+  && grep -q "DONE" "$work/lag.out" && python3 - "$work/lag.state.json" <<'PY' && echo "OK   Entra replication lag: reads and writes are retried, pre-authorization is set after the scope is visible" || { echo "FAILED: replication-lag checks"; tail -30 "$work/lag.out"; exit 1; }
+import json, sys
+st = json.load(open(sys.argv[1]))
+apps = [v for k, v in st.items() if k.startswith("graphapp|")]
+api = next(a for a in apps if a["api"]["oauth2PermissionScopes"][0]["value"] == "access_as_user")
+assert len(api["api"]["preAuthorizedApplications"]) == 1 and api["api"]["preAuthorizedApplications"][0]["delegatedPermissionIds"] == [api["api"]["oauth2PermissionScopes"][0]["id"]], api["api"]
+PY
+unset FAKE_AZ_REPLICATION_LAG
 # the containerapp extension cannot be installed: three attempts, then the REAL az error plus the likely causes
 export FAKE_AZ_FAIL="extension add" FAKE_AZ_LOG="$work/ext.log" FAKE_AZ_STATE="$work/ext.state.json"; rm -rf "$work/out"
 if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/ext.out" 2>&1); then

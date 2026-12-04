@@ -306,7 +306,11 @@ def create_app(rt: Runtime, fetch_jwks=None, oauth_post=None):
         else:
             auth = _Refuse("jwt")
         client_id = (settings.approval_client_ids or [""])[0]
-        scope = f"{(settings.approval_audiences or [''])[-1]}/{settings.approval_scope}"
+        # The page asks for a token for its own application. Entra ID only allows that when the resource is named by
+        # the application id (GUID), not by the api:// URI (AADSTS90009) - so prefer the GUID audience.
+        audiences = settings.approval_audiences or [""]
+        scope_audience = next((a for a in audiences if "://" not in a), audiences[-1])
+        scope = f"{scope_audience}/{settings.approval_scope}"
         approval_app = create_approval_app(rt.approvals, rt.guard, audit, auth, tenant_id=settings.tenant_id,
                                            client_id=client_id, scope=scope)
     if approval_app is None:

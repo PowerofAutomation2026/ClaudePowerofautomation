@@ -147,15 +147,26 @@ $apiObj = (Invoke-AzCli ad app show --id $apiId --query id -o tsv).Trim()
 $scopeId = [guid]::NewGuid().ToString()
 $existingScope = (az ad app show --id $apiId --query "api.oauth2PermissionScopes[?value=='access_as_user'].id | [0]" -o tsv)
 if ($existingScope) { $scopeId = $existingScope.Trim() }
-$apiBody = @{ identifierUris = @("api://$apiId"); api = @{
-  requestedAccessTokenVersion = 2
-  preAuthorizedApplications = @(@{ appId='04b07795-8ddb-461a-bbee-02f9e1bf7b46'; delegatedPermissionIds=@($scopeId) })  # Azure CLI, for the smoke test
-  oauth2PermissionScopes = @(@{ id=$scopeId; value='access_as_user'; type='User'; isEnabled=$true
+# Two requests: Graph checks preAuthorizedApplications against the scopes ALREADY stored on the app, so a new scope
+# and a pre-authorization that points to it cannot go in the same PATCH. The whole "api" object is sent each time.
+$scopes = @(@{ id=$scopeId; value='access_as_user'; type='User'; isEnabled=$true
     adminConsentDisplayName='Use Terraform MCP'; adminConsentDescription='Call the Terraform MCP server as the signed-in user'
-    userConsentDisplayName='Use Terraform MCP'; userConsentDescription='Call the Terraform MCP server on your behalf' }) } } | ConvertTo-Json -Depth 6 -Compress
-$tmp = New-TemporaryFile; Set-Content $tmp $apiBody
-Invoke-AzCli rest --method PATCH --uri "https://graph.microsoft.com/v1.0/applications/$apiObj" --headers 'Content-Type=application/json' --body "@$tmp" | Out-Null
-Remove-Item $tmp
+    userConsentDisplayName='Use Terraform MCP'; userConsentDescription='Call the Terraform MCP server on your behalf' })
+$preAuthorized = @(@{ appId='04b07795-8ddb-461a-bbee-02f9e1bf7b46'; delegatedPermissionIds=@($scopeId) })  # Azure CLI, for the smoke test
+function Send-ApiApp($Body) {
+  $tmp = New-TemporaryFile; Set-Content $tmp ($Body | ConvertTo-Json -Depth 6 -Compress)
+  try { Invoke-AzCli rest --method PATCH --uri "https://graph.microsoft.com/v1.0/applications/$apiObj" --headers 'Content-Type=application/json' --body "@$tmp" | Out-Null }
+  finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
+}
+Send-ApiApp @{ identifierUris = @("api://$apiId"); api = @{ requestedAccessTokenVersion = 2; oauth2PermissionScopes = $scopes
+    preAuthorizedApplications = $(if ($existingScope) { $preAuthorized } else { @() }) } }
+if (-not $existingScope) {
+  $pause = if ($env:AZTFMCP_RETRY_SECONDS) { [int]$env:AZTFMCP_RETRY_SECONDS } else { 10 }
+  for ($i = 1; $i -le 12; $i++) {      # Entra ID replication: wait until the scope is stored, then pre-authorize
+    try { Send-ApiApp @{ api = @{ requestedAccessTokenVersion = 2; oauth2PermissionScopes = $scopes; preAuthorizedApplications = $preAuthorized } }; break }
+    catch { if ($i -eq 12 -or "$_" -notmatch 'cannot be found|not ?found|\b(404|429|503)\b') { throw }; Write-Host "   waiting for Entra ID (attempt $i of 12)" -ForegroundColor DarkGray; Start-Sleep -Seconds $pause }
+  }
+}
 if (-not (az ad sp show --id $apiId 2>$null)) { Invoke-AzCli ad sp create --id $apiId | Out-Null }
 
 $cliId = (az ad app list --display-name $cliName --query '[0].appId' -o tsv)
@@ -169,7 +180,7 @@ catch { Write-Warning 'Admin consent not granted automatically; ask a Global Adm
 
 Write-Host '4/5 Container Apps authentication (reject anonymous calls)' -ForegroundColor Cyan
 Invoke-AzCli containerapp auth microsoft update -g $rg -n $app --client-id $apiId `
-  --tenant-id $tenantId --allowed-audiences "api://$apiId" --client-secret $cliSecret --yes | Out-Null
+  --tenant-id $tenantId --allowed-audiences "$apiId,api://$apiId" --client-secret $cliSecret --yes | Out-Null
 Invoke-AzCli containerapp auth update -g $rg -n $app --enabled true --unauthenticated-client-action Return401 --yes | Out-Null
 
 # --- optional hardening: group-only access + IP allow-list -------------------

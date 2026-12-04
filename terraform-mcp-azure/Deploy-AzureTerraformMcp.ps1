@@ -429,11 +429,47 @@ foreach ($e in @($envConfig.Keys)) {
 # --- 3. Entra ID -----------------------------------------------------------------------------
 Write-Host '3/9 Entra app registrations (API + Copilot Studio connector client)' -ForegroundColor Cyan
 $apiName = "$Prefix-api"; $cliName = "$Prefix-connector"
-$apiId = Invoke-AzCli ad app list --display-name $apiName --query '[0].appId' -o tsv
-if (-not $apiId) { $apiId = Invoke-AzCli ad app create --display-name $apiName --sign-in-audience AzureADMyOrg --query appId -o tsv }
-$apiObj = Invoke-AzCli ad app show --id $apiId --query id -o tsv
-$scopeId = Invoke-AzCli ad app show --id $apiId --query "api.oauth2PermissionScopes[?value=='access_as_user'].id | [0]" -o tsv
-if (-not $scopeId) { $scopeId = [guid]::NewGuid().ToString() }
+$azureCliClientId = '04b07795-8ddb-461a-bbee-02f9e1bf7b46'
+$graph = 'https://graph.microsoft.com/v1.0'
+$graphDelay = [Math]::Min($retrySeconds, 15)
+function Invoke-Transient([scriptblock] $Action, [string] $What, [int] $Attempts = 9) {
+  # Entra ID and ARM are eventually consistent: an object created a second ago may not be readable yet, and writes can be
+  # throttled. Those errors are retried with a growing pause (about 2 minutes in total); every other error stops at once.
+  for ($attempt = 1; ; $attempt++) {
+    try { return (& $Action) }
+    catch {
+      $transient = "$_" -match '(?i)not ?found|cannot be found|does not exist|ResourceNotFound|PrincipalNotFound|No service principal|does not reference|not yet|replicat|\b(404|409|429|500|502|503|504)\b|Too Many Requests|Conflict|Concurrency|temporar|timed? ?out|ServiceUnavailable|try again|connection (was )?(reset|aborted)'
+      if (-not $transient -or $attempt -ge $Attempts) { throw }
+      Write-Host "   waiting for Entra ID / Azure ($What, attempt $attempt of $Attempts): $(Get-Reason $_)" -ForegroundColor DarkGray
+      Start-Sleep -Seconds ([Math]::Min($graphDelay * $attempt, 30))
+    }
+  }
+}
+function Invoke-Graph([string] $Method, [string] $Path, $Body, [string] $What) {
+  # one Microsoft Graph call through az rest; returns the parsed answer (or $null)
+  Invoke-Transient -What $What -Action {
+    if ($null -ne $Body) {
+      $tmp = New-TemporaryFile
+      Write-JsonFile $tmp.FullName $Body 8
+      try { $text = Invoke-AzCli rest --method $Method --uri "$graph/$Path" --headers 'Content-Type=application/json' --body "@$($tmp.FullName)" }
+      finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
+    } else { $text = Invoke-AzCli rest --method $Method --uri "$graph/$Path" -o json }
+    if ($text) { try { $text | ConvertFrom-Json } catch { $null } }
+  }
+}
+function Get-OrCreateApp([string] $DisplayName, [string[]] $CreateArgs) {
+  # returns @{ appId; objectId }. A new app registration is read back with retries until Entra ID has replicated it.
+  $appId = Invoke-AzCli ad app list --display-name $DisplayName --query '[0].appId' -o tsv
+  if (-not $appId) { $appId = Invoke-Transient -What "create app $DisplayName" -Action { Invoke-AzCli ad app create --display-name $DisplayName --sign-in-audience AzureADMyOrg @CreateArgs --query appId -o tsv } }
+  $objectId = Invoke-Transient -What "app registration $DisplayName" -Action { Invoke-AzCli ad app show --id $appId --query id -o tsv }
+  @{ appId = $appId; objectId = $objectId }
+}
+function Confirm-ServicePrincipal([string] $AppId) {
+  Invoke-Transient -What "service principal of $AppId" -Action {
+    if (-not (Test-AzCli ad sp show --id $AppId)) { Invoke-AzCli ad sp create --id $AppId | Out-Null }
+    Invoke-AzCli ad sp show --id $AppId --query id -o tsv
+  }
+}
 function Get-AppRoles([string] $AppId, [string[]] $Names) {
   # keep existing role ids stable across re-runs
   $roles = @()
@@ -446,32 +482,60 @@ function Get-AppRoles([string] $AppId, [string[]] $Names) {
   , $roles
 }
 function Grant-AppRole([string] $ResourceAppId, [string] $GroupId, [string] $RoleId) {
+  # group -> app role on the application's service principal. Existing assignments are detected; a real failure is shown.
   if (-not $GroupId) { return }
-  $sp = Invoke-AzCli ad sp show --id $ResourceAppId --query id -o tsv
-  $tmp = New-TemporaryFile
-  Write-JsonFile $tmp.FullName @{ principalId = $GroupId; resourceId = $sp; appRoleId = $RoleId }
-  try { Invoke-AzCli rest --method POST --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$sp/appRoleAssignedTo" --headers 'Content-Type=application/json' --body "@$($tmp.FullName)" | Out-Null }
-  catch { Write-Host "   app role assignment skipped (probably exists already)" -ForegroundColor DarkGray }
-  finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
-}
-$apiRoles = Get-AppRoles $apiId @('viewer', 'requester', 'admin')
-$apiBody = @{
-  appRoles = $apiRoles
-  identifierUris = @("api://$apiId")
-  api = @{
-    requestedAccessTokenVersion = 2
-    preAuthorizedApplications   = @(@{ appId = '04b07795-8ddb-461a-bbee-02f9e1bf7b46'; delegatedPermissionIds = @($scopeId) })  # Azure CLI, for the smoke test
-    oauth2PermissionScopes      = @(@{ id = $scopeId; value = 'access_as_user'; type = 'User'; isEnabled = $true
-        adminConsentDisplayName = 'Use Azure Terraform MCP'; adminConsentDescription = 'Call the Azure Terraform MCP server as the signed-in user'
-        userConsentDisplayName = 'Use Azure Terraform MCP'; userConsentDescription = 'Call the Azure Terraform MCP server on your behalf' })
+  $sp = Confirm-ServicePrincipal $ResourceAppId
+  try {
+    $have = @((Invoke-Graph GET "servicePrincipals/$sp/appRoleAssignedTo" $null 'reading app role assignments').value | Where-Object { $_.principalId -eq $GroupId -and $_.appRoleId -eq $RoleId })
+    if ($have) { return }
+    Invoke-Graph POST "servicePrincipals/$sp/appRoleAssignedTo" @{ principalId = $GroupId; resourceId = $sp; appRoleId = $RoleId } 'app role assignment' | Out-Null
+  } catch {
+    if ("$_" -match '(?i)already exist') { return }
+    Write-Warning "App role $RoleId was NOT assigned to group $GroupId on $ResourceAppId - members of that group have no access until it is. Assign it in Entra ID > Enterprise applications > (the app) > Users and groups, or re-run. Reason: $(Get-Reason $_)"
   }
 }
-# approver groups are checked against the "groups" claim of the caller's access token
-$tmpBody = New-TemporaryFile
-Write-JsonFile $tmpBody.FullName $apiBody 6
-try { Invoke-AzCli rest --method PATCH --uri "https://graph.microsoft.com/v1.0/applications/$apiObj" --headers 'Content-Type=application/json' --body "@$($tmpBody.FullName)" | Out-Null }
-finally { Remove-Item $tmpBody -ErrorAction SilentlyContinue }
-if (-not (Test-AzCli ad sp show --id $apiId)) { Invoke-AzCli ad sp create --id $apiId | Out-Null }
+function Get-StoredApi([string] $ObjectId) {
+  $app = Invoke-Graph GET "applications/${ObjectId}?`$select=id,api" $null 'reading the app registration'
+  if ($app -and $app.api) { $app.api } else { $null }
+}
+function Set-AppRegistration([string] $ObjectId, [hashtable] $Body, [string] $What) {
+  # Phase 1 of 2. Graph checks api.preAuthorizedApplications against the scopes ALREADY stored on the app, so a new scope
+  # and a pre-authorization that points to it can never go in the same request. This call sends scopes, roles and URIs
+  # and keeps whatever pre-authorizations are stored (the whole "api" object is always sent: Graph replaces it as one).
+  $stored = Get-StoredApi $ObjectId
+  $newScopeIds = @($Body.api.oauth2PermissionScopes | ForEach-Object { $_.id })
+  $keep = @()
+  if ($stored) {
+    $keep = @($stored.preAuthorizedApplications | Where-Object { $_ } | ForEach-Object {
+        $ids = @($_.delegatedPermissionIds | Where-Object { $newScopeIds -contains $_ })
+        if ($ids) { @{ appId = $_.appId; delegatedPermissionIds = $ids } } })
+  }
+  $Body.api.preAuthorizedApplications = $keep
+  Invoke-Graph PATCH "applications/$ObjectId" $Body $What | Out-Null
+}
+function Set-PreAuthorizedClients([string] $ObjectId, [hashtable] $Api, [string] $ScopeId, [string[]] $ClientIds, [string] $What) {
+  # Phase 2 of 2: wait until the scope is stored and visible, then set exactly these pre-authorized client apps.
+  Invoke-Transient -What "$What (scope not visible yet)" -Action {
+    $stored = Get-StoredApi $ObjectId
+    if (-not ($stored -and (@($stored.oauth2PermissionScopes | ForEach-Object { $_.id }) -contains $ScopeId))) { throw "scope $ScopeId not found yet on application $ObjectId (Entra ID replication)" }
+  }
+  $Api.preAuthorizedApplications = @($ClientIds | Where-Object { $_ } | ForEach-Object { @{ appId = $_; delegatedPermissionIds = @($ScopeId) } })
+  Invoke-Graph PATCH "applications/$ObjectId" @{ api = $Api } $What | Out-Null
+}
+
+$apiApp = Get-OrCreateApp $apiName @()
+$apiId = $apiApp.appId; $apiObj = $apiApp.objectId
+$scopeId = Invoke-AzCli ad app show --id $apiId --query "api.oauth2PermissionScopes[?value=='access_as_user'].id | [0]" -o tsv
+if (-not $scopeId) { $scopeId = [guid]::NewGuid().ToString() }
+$apiRoles = Get-AppRoles $apiId @('viewer', 'requester', 'admin')
+$apiApiBlock = @{
+  requestedAccessTokenVersion = 2
+  oauth2PermissionScopes      = @(@{ id = $scopeId; value = 'access_as_user'; type = 'User'; isEnabled = $true
+      adminConsentDisplayName = 'Use Azure Terraform MCP'; adminConsentDescription = 'Call the Azure Terraform MCP server as the signed-in user'
+      userConsentDisplayName = 'Use Azure Terraform MCP'; userConsentDescription = 'Call the Azure Terraform MCP server on your behalf' })
+}
+Set-AppRegistration $apiObj @{ appRoles = $apiRoles; identifierUris = @("api://$apiId"); api = $apiApiBlock.Clone() } 'API app: scope, roles, identifier URI'
+Confirm-ServicePrincipal $apiId | Out-Null
 Grant-AppRole $apiId $ViewerGroupId ($apiRoles | Where-Object { $_.value -eq 'viewer' }).id
 Grant-AppRole $apiId $RequesterGroupId ($apiRoles | Where-Object { $_.value -eq 'requester' }).id
 Grant-AppRole $apiId $AdminGroupId ($apiRoles | Where-Object { $_.value -eq 'admin' }).id
@@ -481,10 +545,13 @@ if (-not ($ViewerGroupId -or $RequesterGroupId -or $AdminGroupId)) {
 
 # The approval page is a DIFFERENT application: its own audience, its own client id, its own scope. A token issued
 # for the MCP connector is useless here, and the other way round.
+# The page signs in with this app's own client id and asks for this app's own scope ("token for itself"). The app
+# is NOT listed as its own pre-authorized client (Graph may refuse that, and Entra ID normally needs no consent
+# grant for this case). The scope must be requested in GUID form (<appId>/approve) - the server does that.
+# NOT verified against a live tenant: if a consent prompt appears, the user or an administrator accepts it once.
 $apprName = "$Prefix-approval"
-$apprId = Invoke-AzCli ad app list --display-name $apprName --query '[0].appId' -o tsv
-if (-not $apprId) { $apprId = Invoke-AzCli ad app create --display-name $apprName --sign-in-audience AzureADMyOrg --query appId -o tsv }
-$apprObj = Invoke-AzCli ad app show --id $apprId --query id -o tsv
+$apprApp = Get-OrCreateApp $apprName @()
+$apprId = $apprApp.appId; $apprObj = $apprApp.objectId
 $apprScopeId = Invoke-AzCli ad app show --id $apprId --query "api.oauth2PermissionScopes[?value=='approve'].id | [0]" -o tsv
 if (-not $apprScopeId) { $apprScopeId = [guid]::NewGuid().ToString() }
 $apprRoles = Get-AppRoles $apprId @('approver', 'admin')
@@ -492,47 +559,49 @@ function Set-ApprovalApp([string[]] $RedirectUris) {
   $body = @{
     appRoles = $apprRoles
     identifierUris = @("api://$apprId")
-    spa = @{ redirectUris = $RedirectUris }
+    spa = @{ redirectUris = [string[]]@($RedirectUris | Where-Object { $_ }) }      # single-page app (MSAL, PKCE) - not "web"
     optionalClaims = @{ accessToken = @(@{ name = 'auth_time'; essential = $false }) }     # lets the server check sign-in freshness
     api = @{
       requestedAccessTokenVersion = 2
-      preAuthorizedApplications = @(@{ appId = $apprId; delegatedPermissionIds = @($apprScopeId) })
       oauth2PermissionScopes = @(@{ id = $apprScopeId; value = 'approve'; type = 'User'; isEnabled = $true
           adminConsentDisplayName = 'Approve infrastructure changes'; adminConsentDescription = 'Approve or reject Azure Terraform MCP plans as the signed-in user'
           userConsentDisplayName = 'Approve infrastructure changes'; userConsentDescription = 'Approve or reject plans on your behalf' })
     }
   }
-  $tmp = New-TemporaryFile
-  Write-JsonFile $tmp.FullName $body 6
-  try { Invoke-AzCli rest --method PATCH --uri "https://graph.microsoft.com/v1.0/applications/$apprObj" --headers 'Content-Type=application/json' --body "@$($tmp.FullName)" | Out-Null }
-  finally { Remove-Item $tmp -ErrorAction SilentlyContinue }
+  Set-AppRegistration $apprObj $body 'approval app: scope, roles, redirect URI'
 }
 Set-ApprovalApp @()
-if (-not (Test-AzCli ad sp show --id $apprId)) { Invoke-AzCli ad sp create --id $apprId | Out-Null }
+Confirm-ServicePrincipal $apprId | Out-Null
 Grant-AppRole $apprId $ApproverGroupId ($apprRoles | Where-Object { $_.value -eq 'approver' }).id
 Grant-AppRole $apprId $AdminGroupId ($apprRoles | Where-Object { $_.value -eq 'admin' }).id
 if (-not $ApproverGroupId) { Write-Warning 'No -ApproverGroupId: nobody can approve in two-person environments until the "approver" app role of the approval app is assigned.' }
 
 New-Item -ItemType Directory -Force $outDir | Out-Null
 $secretFile = Join-Path $outDir 'connector-client-secret.txt'
-$cliId = Invoke-AzCli ad app list --display-name $cliName --query '[0].appId' -o tsv
-if (-not $cliId) {
-  $cliId = Invoke-AzCli ad app create --display-name $cliName --sign-in-audience AzureADMyOrg --web-redirect-uris 'https://global.consent.azure-apim.net/redirect' --query appId -o tsv
-}
+# confidential client: its redirect URI is of type "web" (the Power Platform / Copilot Studio connector redirect)
+$cliApp = Get-OrCreateApp $cliName @('--web-redirect-uris', 'https://global.consent.azure-apim.net/redirect')
+$cliId = $cliApp.appId
 if ($RotateConnectorSecret -or -not (Test-Path $secretFile)) {
   # written straight to a git-ignored file; never echoed, never placed in the swagger or in app settings
-  $newSecret = Invoke-AzCli ad app credential reset --id $cliId --display-name 'copilot-studio' --years 1 --query password -o tsv
+  $newSecret = Invoke-Transient -What 'connector client secret' -Action { Invoke-AzCli ad app credential reset --id $cliId --display-name 'copilot-studio' --years 1 --query password -o tsv }
   Set-Content -Path $secretFile -Value $newSecret -NoNewline
   $newSecret = $null
   Write-Host '   new connector client secret written to out/connector-client-secret.txt (valid 1 year)' -ForegroundColor DarkGray
 } else {
   Write-Host '   keeping the existing connector client secret (use -RotateConnectorSecret to replace it)' -ForegroundColor DarkGray
 }
-if (-not (Test-AzCli ad sp show --id $cliId)) { Invoke-AzCli ad sp create --id $cliId | Out-Null }
-Invoke-AzCli ad app update --id $cliId --web-redirect-uris @redirectUris | Out-Null      # exact redirect URIs, also enforced by the server
-Invoke-AzCli ad app permission add --id $cliId --api $apiId --api-permissions "$scopeId=Scope" | Out-Null
-try { Invoke-WithRetry -What 'admin consent' -Attempts 3 -DelaySeconds $retrySeconds -Action { Invoke-AzCli ad app permission grant --id $cliId --api $apiId --scope access_as_user | Out-Null } }
-catch { Write-Warning 'Admin consent was not granted automatically. Ask a Global Administrator to grant it for the connector app in Entra ID.' }
+Confirm-ServicePrincipal $cliId | Out-Null
+Invoke-Transient -What 'connector redirect URIs' -Action { Invoke-AzCli ad app update --id $cliId --web-redirect-uris @redirectUris | Out-Null }      # exact redirect URIs, also enforced by the server
+# The connector app is pre-authorized for the scope on the API app: its users get a token without a consent prompt and
+# without tenant-wide admin consent. The Azure CLI is pre-authorized ONLY with -AllowAzureCliClient (smoke test);
+# without the switch it is removed again, and the server refuses its tokens anyway (ALLOWED_CLIENT_IDS).
+$preAuthorized = @($cliId); if ($AllowAzureCliClient) { $preAuthorized += $azureCliClientId }
+Set-PreAuthorizedClients $apiObj $apiApiBlock.Clone() $scopeId $preAuthorized 'API app: pre-authorized clients'
+Write-Host "   pre-authorized on the API app: connector$(if ($AllowAzureCliClient) { ' + Azure CLI (-AllowAzureCliClient)' })" -ForegroundColor DarkGray
+try {
+  Invoke-Transient -What 'connector API permission' -Action { Invoke-AzCli ad app permission add --id $cliId --api $apiId --api-permissions "$scopeId=Scope" | Out-Null }
+  Invoke-WithRetry -What 'admin consent' -Attempts 3 -DelaySeconds $retrySeconds -Action { Invoke-AzCli ad app permission grant --id $cliId --api $apiId --scope access_as_user | Out-Null }
+} catch { Write-Host "   tenant-wide admin consent was not recorded ($(Get-Reason $_)). Not needed: the connector app is pre-authorized on the API app." -ForegroundColor DarkGray }
 
 # --- 4. image --------------------------------------------------------------------------------
 Write-Host '4/9 Building the server image in ACR (no local Docker needed)' -ForegroundColor Cyan
@@ -660,7 +729,9 @@ if (-not $NoResourceLocks) {
 
 # --- 7. authentication -----------------------------------------------------------------------
 Write-Host "7/9 Authentication ($ConnectorAuth): anonymous calls to /mcp get 401; the server validates every token itself" -ForegroundColor Cyan
-Invoke-AzCli containerapp auth microsoft update -g $rg -n $app --client-id $apiId --tenant-id $tenantId --allowed-audiences "api://$apiId" --yes | Out-Null
+# v2 access tokens (requestedAccessTokenVersion = 2) carry the application id (GUID) as audience; --tenant-id makes the
+# CLI set the v2.0 issuer. --allowed-audiences is ONE comma-separated value (read from the CLI source, 2.84).
+Invoke-AzCli containerapp auth microsoft update -g $rg -n $app --client-id $apiId --tenant-id $tenantId --allowed-audiences "$apiId,api://$apiId" --yes | Out-Null
 # manual : Easy Auth rejects anonymous calls before they reach the app.
 # dynamic: Easy Auth lets anonymous calls through so the app can answer with the OAuth discovery challenge and serve the
 #          facade endpoints; /mcp is protected by the server's own token validation (AUTH_MODE=jwt), which is tested.
@@ -669,13 +740,10 @@ Invoke-AzCli containerapp auth update -g $rg -n $app --enabled true --unauthenti
 
 if ($SecurityGroupId) {
   Write-Host '     restricting access to the Entra group (needs Entra ID P1)' -ForegroundColor Cyan
-  $apiSp = Invoke-AzCli ad sp show --id $apiId --query id -o tsv
+  $apiSp = Confirm-ServicePrincipal $apiId
   Invoke-AzCli ad sp update --id $apiSp --set appRoleAssignmentRequired=true | Out-Null
-  $tmpAssign = New-TemporaryFile
-  Write-JsonFile $tmpAssign.FullName @{ principalId = $SecurityGroupId; resourceId = $apiSp; appRoleId = '00000000-0000-0000-0000-000000000000' }
-  try { Invoke-AzCli rest --method POST --uri "https://graph.microsoft.com/v1.0/servicePrincipals/$apiSp/appRoleAssignedTo" --headers 'Content-Type=application/json' --body "@$($tmpAssign.FullName)" | Out-Null }
-  catch { Write-Warning "Group assignment skipped (it may already exist): $(Get-Reason $_)" }
-  finally { Remove-Item $tmpAssign -ErrorAction SilentlyContinue }
+  # the app declares app roles, so the "default access" role id (all zeros) is not accepted: the group gets "viewer"
+  Grant-AppRole $apiId $SecurityGroupId ($apiRoles | Where-Object { $_.value -eq 'viewer' }).id
 }
 if ($AllowedCidrs) {
   $ruleNumber = 0

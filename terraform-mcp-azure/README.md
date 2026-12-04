@@ -105,6 +105,10 @@ preflight checks, creates the Entra groups, deploys to Azure, creates the Power 
 runs the smoke test and writes `out/install-summary.md`. `Install.cmd -PreflightOnly` changes nothing;
 `-Unattended -ConfigFile install.config.json` is for pipelines; `-Uninstall` removes the server.
 
+**v2.3.3:** fixes the Graph error at stage 3/9 (`preAuthorizedApplications ... Permission Id that cannot be found`):
+app registrations are configured in two steps with retries for Entra ID replication; the connector app is
+pre-authorized on the API app (no tenant-wide admin consent needed), the Azure CLI only with `-AllowAzureCliClient`.
+
 **v2.3.2:** fixes `InvalidActionOrNotAction` at stage 2/9 (the plan role was sent with an empty action when the
 deploy script was started by the installer); custom roles now go through ARM REST, and `ci/validate-az-commands.sh`
 parses every az command line the scripts produce with the real Azure CLI parser.

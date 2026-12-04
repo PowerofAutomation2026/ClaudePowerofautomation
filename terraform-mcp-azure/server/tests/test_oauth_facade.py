@@ -272,3 +272,16 @@ def test_dynamic_mode_configuration_is_validated():
     s = jwt_settings(**{**DYN, "REDIRECT_URIS": "https://a.example/cb, https://b.example/cb", "PUBLIC_BASE_URL": ""},
                      CONTAINER_APP_NAME="ca-x", CONTAINER_APP_ENV_DNS_SUFFIX="happy.eastus2.azurecontainerapps.io")
     assert s.redirect_uris == ["https://a.example/cb", "https://b.example/cb"] and s.public_base_url == "https://ca-x.happy.eastus2.azurecontainerapps.io"
+
+
+def test_approval_page_requests_its_own_scope_in_guid_form():
+    # the page asks for a token for its own application: Entra ID wants the resource as the application id (GUID),
+    # not as api://... (AADSTS90009). The deploy script passes both audiences; the GUID one is used for the scope.
+    app_id = "9f0c2f6e-1111-4222-8333-444455556666"
+    for audiences, want in ((f"{app_id},api://{app_id}", f"{app_id}/approve"), (f"api://{app_id},{app_id}", f"{app_id}/approve"),
+                            ("api://approval-api", "api://approval-api/approve")):
+        back = server.build(jwt_settings(TFMCP_ROLE="approval", APPROVAL_AUDIENCES=audiences), data=MemoryStore(), state=MemoryStore(),
+                            audit_store=MemoryStore(), control=MemoryStore(), tf=FakeTerraform())
+        back.audit.stream = io.StringIO()
+        with TestClient(server.create_app(back, fetch_jwks=lambda: signing_key()[1])) as http:
+            assert f'"scope": "{want}"' in http.get("/").text

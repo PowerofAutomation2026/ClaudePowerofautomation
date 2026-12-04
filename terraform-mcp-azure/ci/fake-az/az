@@ -103,6 +103,51 @@ if noun == "ad signed-in-user" and verb == "show" and "upn" in query:
     answer(json.dumps({"id": guid("me"), "upn": "admin@contoso.com"}))
 if noun == "role assignment" and verb == "list":
     answer(os.environ.get("FAKE_AZ_ROLES", "Owner"))
+# ---- Microsoft Graph application objects, with the two service rules the deploy script must respect:
+#  1. api.preAuthorizedApplications may only reference scope ids that are ALREADY stored (and visible) on the app;
+#  2. with FAKE_AZ_REPLICATION_LAG=n the first n reads after a change still show the old object (eventual consistency),
+#     and `az ad sp create` / `az ad app show` fail once for a brand-new app.
+LAG = int(os.environ.get("FAKE_AZ_REPLICATION_LAG", "0") or 0)
+if words[:1] == ["rest"] and "/v1.0/applications/" in url:
+    obj = url.split("/applications/")[1].split("?")[0]
+    cur, old_, lag = state.get("graphapp|" + obj, {}), state.get("graphapp_old|" + obj, {}), state.get("graphlag|" + obj, 0)
+    visible = old_ if lag > 0 else cur
+    if lag > 0:
+        state["graphlag|" + obj] = lag - 1
+        save()
+    if "GET" in args:
+        answer(json.dumps({"id": obj, "api": visible.get("api", {"oauth2PermissionScopes": [], "preAuthorizedApplications": []}), "appRoles": visible.get("appRoles", [])}))
+    if "PATCH" in args:
+        body = json.load(open((opt("--body") or "")[1:], encoding="utf-8-sig"))
+        api = body.get("api") or {}
+        known = {sc["id"] for sc in (visible.get("api") or {}).get("oauth2PermissionScopes", [])}
+        for pre in api.get("preAuthorizedApplications") or []:
+            if not pre.get("delegatedPermissionIds") or any(i not in known for i in pre["delegatedPermissionIds"]):
+                sys.stderr.write('ERROR: Bad Request({"error":{"code":"InvalidValue","message":"Property api.preAuthorizedApplications.delegatedPermissionIds has a Permission Id that cannot be found in the AppPermissions sets."}})\n')
+                sys.exit(1)
+        if "api" in body and "oauth2PermissionScopes" not in api:
+            sys.stderr.write("ERROR: fake az: a PATCH of 'api' without oauth2PermissionScopes would wipe the scopes\n")
+            sys.exit(1)
+        new = dict(cur)
+        new.update(body)
+        added = {sc["id"] for sc in api.get("oauth2PermissionScopes", [])} - {sc["id"] for sc in (cur.get("api") or {}).get("oauth2PermissionScopes", [])}
+        if LAG and added:
+            state["graphapp_old|" + obj], state["graphlag|" + obj] = cur, LAG
+        state["graphapp|" + obj] = new
+        save()
+        answer("")
+if noun == "ad app" and verb == "show" and ("oauth2PermissionScopes[?value==" in query or "appRoles[?value==" in query):
+    stored = state.get("graphapp|" + guid("ad app" + name + "id"), {})
+    wanted = query.split("value=='")[1].split("'")[0]
+    items = (stored.get("api") or {}).get("oauth2PermissionScopes", []) if "oauth2PermissionScopes" in query else stored.get("appRoles", [])
+    answer(next((i["id"] for i in items if i.get("value") == wanted), ""))
+if LAG and ((noun == "ad sp" and verb == "create") or (noun == "ad app" and verb == "show" and query == "id")):
+    once = f"lagged|{noun}|{verb}|{name}"
+    if once not in state:
+        state[once] = True
+        save()
+        sys.stderr.write(f"ERROR: Resource '{name}' does not exist or one of its queried reference-property objects are not present.\n")
+        sys.exit(1)
 if words[:1] == ["rest"] and "GET" in args:
     if "directoryRole" in url:
         answer(os.environ.get("FAKE_AZ_DIRROLES", "Global Administrator"))

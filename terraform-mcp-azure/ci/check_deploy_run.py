@@ -1,6 +1,7 @@
 """Assertions on what a deploy-script run asked the (fake) Azure CLI to do. Used by test-deploy-script.sh."""
 import base64
 import json
+import os
 import pathlib
 import re
 import sys
@@ -124,14 +125,29 @@ expect("Microsoft.Sql/servers/databases/delete" in prot_def["NotActions"] and "M
 locks = find("lock", "create")
 expect(any(opt(c, "--resource-group") == f"rg-{'custom1' if scenario == 'file' else 'aztfmcp'}" and opt(c, "--lock-type") == "CanNotDelete" for c in locks), "MCP resource group is locked")
 graph_patches = [c for c in find("rest") if "PATCH" in c]
-expect(len(graph_patches) == 3, "API app + approval app (twice: before and after its URL is known)")
+expect(len(graph_patches) == 4, f"API app (scopes, then pre-authorized clients) + approval app (before and after its URL is known): {len(graph_patches)}")
+state_now = json.loads(pathlib.Path(os.environ["FAKE_AZ_STATE"]).read_text())
+graph_apps = {k.split("|")[1]: v for k, v in state_now.items() if k.startswith("graphapp|")}
+expect(len(graph_apps) == 2, "two app registrations configured through Graph")
+api_app = next(v for v in graph_apps.values() if v["api"]["oauth2PermissionScopes"][0]["value"] == "access_as_user")
+appr_app = next(v for v in graph_apps.values() if v["api"]["oauth2PermissionScopes"][0]["value"] == "approve")
+api_scope = api_app["api"]["oauth2PermissionScopes"][0]["id"]
+pre = {p["appId"]: p["delegatedPermissionIds"] for p in api_app["api"]["preAuthorizedApplications"]}
+expect(all(v == [api_scope] for v in pre.values()) and api_app["api"]["requestedAccessTokenVersion"] == 2, f"pre-authorizations point to the stored scope; v2 tokens: {pre}")
+connector_id = [x for x in env["ALLOWED_CLIENT_IDS"].split(",") if not x.startswith("04b07795")][0]
+expect(connector_id in pre, "the connector app is pre-authorized on the API app")
+expect(("04b07795-8ddb-461a-bbee-02f9e1bf7b46" in pre) == (scenario == "full"), f"the Azure CLI is pre-authorized only with -AllowAzureCliClient: {sorted(pre)}")
+expect(appr_app["api"]["preAuthorizedApplications"] == [] and appr_app["api"]["requestedAccessTokenVersion"] == 2 and len(appr_app["appRoles"]) == 2, "approval app: no self pre-authorization")
+expect(appr_app["spa"]["redirectUris"] and appr_app["spa"]["redirectUris"][0].startswith("https://") and "web" not in appr_app, "approval page redirect URI is of type SPA")
+expect(len(api_app["appRoles"]) == 3 and api_app["identifierUris"] == [f"api://{env['API_AUDIENCES'].split(',')[0]}"], "API app roles and identifier URI")
 expect(env["AUTH_MODE"] == "jwt" and env["SUBSCRIPTION_ID"] == SUB and env["TENANT_ID"].count("-") == 4, f"env vars {sorted(env)}")
 api_id = env["API_AUDIENCES"].split(",")[0]
 expect(env["API_AUDIENCES"] == f"{api_id},api://{api_id}" and len(api_id) == 36, "API audiences")
 expect(len(env["AZURE_CLIENT_ID"]) == 36 and env["STATE_SA"].startswith("st"), "identity client id and state account")
 expect(opt(app_call, "--image").endswith(image_tags[0]), "app uses the image that was just built")
 auth = find("containerapp", "auth", "microsoft", "update")[0]
-expect(opt(auth, "--client-id") == api_id and opt(auth, "--allowed-audiences") == f"api://{api_id}" and "--client-secret" not in auth, "Easy Auth config")
+expect(opt(auth, "--client-id") == api_id and opt(auth, "--allowed-audiences") == f"{api_id},api://{api_id}" and "--client-secret" not in auth, "Easy Auth config")
+expect(opt(auth, "--tenant-id") == env["TENANT_ID"] and "--issuer" not in auth, "Easy Auth: tenant id (the CLI derives the v2.0 issuer)")
 dynamic = scenario != "manual"
 expect(opt(find("containerapp", "auth", "update")[0], "--unauthenticated-client-action") == ("AllowAnonymous" if dynamic else "Return401"), "Easy Auth action matches the connector mode")
 set_base = [c for c in find("containerapp", "update") if "--set-env-vars" in c and any(a.startswith("PUBLIC_BASE_URL=") for a in c)]
