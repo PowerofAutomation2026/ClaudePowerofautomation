@@ -8,6 +8,13 @@ work, name = pathlib.Path(sys.argv[1]), sys.argv[2]
 az = [json.loads(x) for x in (work / f"{name}.az.log").read_text().splitlines() if x.strip()]
 pac = [json.loads(x) for x in (work / f"{name}.pac.log").read_text().splitlines() if x.strip()]
 out = re.sub(r"\x1b\[[0-9;]*m", "", (work / f"{name}.out").read_text())
+pp_file = work / f"{name}.pp.log"
+pp = [json.loads(x) for x in pp_file.read_text().splitlines() if x.strip()] if pp_file.exists() else []
+seconds = int((work / f"{name}.seconds").read_text()) if (work / f"{name}.seconds").exists() else 0
+
+
+def ppcalls(cmd):
+    return [c for c in pp if c["cmd"] == cmd]
 
 
 def find(calls, *prefix):
@@ -29,11 +36,44 @@ summary_file = work / "out" / "install-summary.json"
 summary = json.loads(summary_file.read_text()) if summary_file.exists() else {}
 logs = list((work / ".deploy-logs").glob("install-*.log"))
 expect(logs, "a transcript is written to .deploy-logs")
+last = [x for x in out.splitlines() if x.strip()][-1]
+expect("NEXT:" in last and "LOG:" in last and ".deploy-logs" in last, f"the last line says what to do next and where the log is: {last!r}")
+expect("unapproved verbs" not in out, "the module's unapproved-verbs warning is suppressed")
+expect(seconds < 240, f"the run did not hang ({seconds}s)")
+if not name.startswith("pp") and name != "blockedafterdlp":
+    expect(not pp, "the Power Platform admin module is not touched when it is not installed")
+
+if name == "ppblock":
+    expect([c["cmd"] for c in pp] == ["Add-PowerAppsAccount", "Get-DlpPolicy"] and pp[0]["args"] == {"Endpoint": "prod"}, f"announced sign-in, then the DLP call: {pp}")
+    expect("A sign-in window may open for the Power Platform admin module" in out, "the sign-in is announced")
+    expect("WARN  DLP policies - timed out - check Data policies by hand" in out and "passed" in out and summary["result"] == "preflight-ok", "blocked DLP call times out and preflight still finishes")
+    expect(out.index("A sign-in window may open") < out.index("WARN  DLP policies"), "announcement comes before the wait")
+    print("OK   ppblock"); sys.exit(0)
+if name in ("badregion", "badprefix", "loginhang", "loggedout"):
+    expect(not changing and "INSTALL STOPPED" in out, "stops before any change")
+    if name == "badregion":
+        expect("Azure region 'y' is not usable" in out and "yes/no answer" in out and "eastus2" in out, "unattended: a clear message for region 'y'")
+        expect(not find(az, "role", "assignment", "list"), "refused when read, not later in preflight")
+    if name == "badprefix":
+        expect("Prefix 'My-Prefix' is not usable" in out and "3-12 lowercase" in out, "unattended: a clear message for the prefix")
+    if name == "loginhang":
+        expect("Azure sign-in: a browser window" in out and "did not finish within 3 seconds" in out and find(az, "login"), "az login is announced and limited in time")
+    if name == "loggedout":
+        expect("Not signed in to Azure" in out and not find(az, "login"), "unattended never starts az login")
+    print(f"OK   {name}"); sys.exit(0)
+if name == "blockedafterdlp":
+    expect(ppcalls("Get-DlpPolicy") and "WARN  DLP policies - timed out" in out, "the DLP step ran and timed out")
+    expect(not changing and not find(pac, "connector", "create") and "INSTALL STOPPED" in out, "failed preflight stops before any change, also after the DLP step")
+    expect("FIX THESE AND RE-RUN (nothing has been changed)" in out and "1. Subscription role - found: Reader" in out and "-> Ask an Owner to run" in out, "one clear fix list")
+    expect(out.index("WARN  DLP policies") < out.index("FIX THESE AND RE-RUN"), "the list is printed after the last check")
+    expect("Fix the 1 item(s)" in last, "the last line says to fix and re-run")
+    print("OK   blockedafterdlp"); sys.exit(0)
 
 if name in ("preflight", "whatif", "badpreflight"):
     expect(not changing and not find(pac, "connector", "create"), "preflight changes nothing")
     expect("PASS  Subscription role" in out or "FAIL  Subscription role" in out, "PASS/FAIL list is printed")
     if name == "badpreflight":
+        expect("FIX THESE AND RE-RUN" in out, "fix list in preflight-only mode")
         expect("FAIL  Subscription role - found: Reader" in out and "fix: Ask an Owner to run: az role assignment create" in out, "failed check names the exact fix")
         expect(summary["result"] == "preflight-failed", "summary result")
     else:
@@ -45,6 +85,7 @@ if name in ("preflight", "whatif", "badpreflight"):
     sys.exit(0)
 if name == "blocked":
     expect(not changing and "Nothing has been changed yet" in out and "INSTALL STOPPED" in out, "failed preflight stops before any change")
+    expect("FIX THESE AND RE-RUN (nothing has been changed)" in out and "-> Ask an Owner to run" in out, "one clear fix list")
     print("OK   blocked"); sys.exit(0)
 if name == "failure":
     expect("INSTALL STOPPED" in out and "run the installer again" in out and len(find(az, "ad", "group", "create")) == 4, "failure after the groups step")
@@ -81,12 +122,12 @@ else:
     expect("Sign-in mode: Manual" in setup and "Dynamic discovery" not in setup.split("## Alternative")[0], "agent-setup.md for manual mode")
 expect(not find(pac, "connector", "create") or "--api-definition-file" in find(pac, "connector", "create")[0], "pac arguments")
 
-if name in ("install", "install2", "resume", "wizard", "pacfail", "manualmode"):
+if name in ("install", "install2", "resume", "wizard", "wizard2", "pacfail", "manualmode"):
     created = [opt(c, "--display-name") for c in find(az, "ad", "group", "create")]
     if name != "resume":
         expect(sorted(created) == ["Azure Terraform MCP Admins", "Azure Terraform MCP Approvers", "Azure Terraform MCP Requesters", "Azure Terraform MCP Viewers"], f"groups created: {created}")
         adds = find(az, "ad", "group", "member", "add")
-        expect(len(adds) == (3 if name != "wizard" else 2), f"installer added to admins+requesters, second approver to approvers ({len(adds)})")
+        expect(len(adds) == (3 if not name.startswith("wizard") else 2), f"installer added to admins+requesters, second approver to approvers ({len(adds)})")
     else:
         expect(not created and "already done in the previous (failed) run - skipped" in out, "resume skips the finished groups step")
 if name == "install":
@@ -105,6 +146,31 @@ if name == "rerun":
     expect(not find(az, "ad", "app", "credential", "reset"), "connector secret kept")
 if name == "pacfail":
     expect(summary["powerPlatform"]["connector"].startswith("failed") and "Follow out/agent-setup.md" in out, "Power Platform failure does not fail the install")
+if name == "ppsigninblock":
+    expect([c["cmd"] for c in pp] == ["Add-PowerAppsAccount"], f"after a sign-in that timed out the module is not called again: {pp}")
+    expect("WARN  DLP policies - timed out" in out and summary["powerPlatform"]["sharing"].startswith("manual (timed out"), f"install completes; sharing is left to the admin: {summary['powerPlatform']['sharing']}")
+if name == "ppok":
+    expect(len(ppcalls("Add-PowerAppsAccount")) == 1 and len(ppcalls("Get-DlpPolicy")) == 1, "one sign-in, reused for both uses")
+    shares = ppcalls("Set-AdminPowerAppConnectorRoleAssignment")
+    expect(len(shares) == 3 and all(c["args"]["RoleName"] == "CanView" and c["args"]["EnvironmentName"] == "env-platform" for c in shares), f"connector shared with three groups: {shares}")
+    expect("WARN  DLP policies - 1 policy(ies) apply: Tenant default policy" in out and summary["powerPlatform"]["sharing"].startswith("connector shared"), "DLP result and sharing result")
+if name == "ppunattended":
+    expect(not pp, f"-Unattended never touches the admin module without a service principal: {pp}")
+    expect("WARN  DLP policies - not checked (not done in -Unattended mode" in out and "A sign-in window may open" not in out, "and says so")
+    expect(summary["powerPlatform"]["sharing"].startswith("manual (not done in -Unattended mode"), "sharing left to the admin")
+if name == "ppsp":
+    signin = ppcalls("Add-PowerAppsAccount")
+    expect(len(signin) == 1 and signin[0]["args"].get("ApplicationId") == "app-1" and signin[0]["args"].get("TenantID") == "tenant-1", f"service-principal sign-in: {signin}")
+    expect(len(ppcalls("Set-AdminPowerAppConnectorRoleAssignment")) == 3 and "A sign-in window may open" not in out, "unattended with a service principal works without a prompt")
+    expect("pp-s3cret-value" not in everything + out, "the service principal secret is in no output")
+if name == "ppskip":
+    expect(not pp and "not checked (skipped on request (-SkipPowerPlatformAdmin))" in out, "-SkipPowerPlatformAdmin bypasses the module")
+if name == "wizard2":
+    for msg in ("use 3-12 lowercase letters", "'y' looks like a yes/no answer", "a region is one word", "this subscription has no region with that name", "'Dev', 'Env' is not usable", "Please answer y or n", "'yes' looks like a yes/no answer", "Type a number from 1 to 2"):
+        expect(msg in out, f"re-prompt message: {msg}")
+    expect("(press Enter for: eastus2)" in out and "(press Enter for: aztfmcp)" in out, "defaults are shown clearly")
+    expect(summary["location"] == "eastus2" and summary["prefix"] == "aztfmcp" and summary["environments"] == ["dev"], f"values after re-prompts: {summary.get('location')} {summary.get('prefix')} {summary.get('environments')}")
+    expect(summary["subscriptionId"] == "33333333-3333-3333-3333-333333333333" and opt(find(pac, "connector", "create")[0], "--environment") == "https://platform.crm.dynamics.com", "choices")
 if name == "wizard":
     expect("Azure subscriptions" in out and "Power Platform environments" in out, "wizard lists subscriptions and environments")
     expect(summary["subscriptionId"] == "33333333-3333-3333-3333-333333333333" and summary["environments"] == ["dev"], f"wizard answers used: {summary.get('subscriptionId')}")

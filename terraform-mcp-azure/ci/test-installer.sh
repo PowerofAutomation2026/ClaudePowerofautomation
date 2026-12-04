@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Runs Install-AzureTerraformMcp.ps1 end to end against the fake az and pac CLIs (ci/fake-az): preflight-only,
 # unattended install, re-run (upgrade), failure + resume, interactive wizard, failed preflight, Power Platform
-# failure, uninstall. No Azure, Entra or Power Platform is involved; Install.cmd itself is not executed (Windows).
+# failure, uninstall; plus the 'nothing may hang' cases: a Power Platform admin module that blocks (fake module,
+# ci/fake-ppadmin), an az login that never returns, wrong answers typed at the prompts. No Azure, Entra or Power Platform is involved; Install.cmd itself is not executed (Windows).
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 PWSH="${PWSH:-pwsh}"
@@ -21,10 +22,11 @@ json.dump(cfg, open(f"{w}/install.config.json", "w"))
 PY
 run() {  # run <name> <expected exit code> <installer args...>
   local name="$1" want="$2"; shift 2
-  export FAKE_AZ_LOG="$work/$name.az.log" FAKE_PAC_LOG="$work/$name.pac.log"; : > "$FAKE_AZ_LOG"; : > "$FAKE_PAC_LOG"
-  local code=0
-  (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Install-AzureTerraformMcp.ps1 "$@" > "$work/$name.out" 2>&1 < "${STDIN:-/dev/null}") || code=$?
+  export FAKE_AZ_LOG="$work/$name.az.log" FAKE_PAC_LOG="$work/$name.pac.log" FAKE_PP_LOG="$work/$name.pp.log"; : > "$FAKE_AZ_LOG"; : > "$FAKE_PAC_LOG"; : > "$FAKE_PP_LOG"
+  local code=0 started=$SECONDS
+  (cd "$work" && timeout 600 "$PWSH" -NoLogo -NoProfile -File ./Install-AzureTerraformMcp.ps1 "$@" > "$work/$name.out" 2>&1 < "${STDIN:-/dev/null}") || code=$?
   if [ "$code" != "$want" ]; then echo "FAILED: $name exited $code, expected $want"; tail -25 "$work/$name.out" | sed 's/\x1b\[[0-9;]*m//g'; exit 1; fi
+  echo $((SECONDS - started)) > "$work/$name.seconds"
   python3 "$root/ci/check_installer_run.py" "$work" "$name"
 }
 fresh() { rm -rf "$work/out" "$work/.deploy-state" "$work"/state*.json*; export FAKE_AZ_STATE="$work/state-$1.json"; }
@@ -44,4 +46,23 @@ fresh e; printf '2\n\n\ndev\nn\n\n2\n' > "$work/answers.txt"
 FAKE_AZ_SUBS=2 STDIN="$work/answers.txt" run wizard 0 -SkipSmokeTest
 fresh g; run manualmode 0 "${CFG[@]}" -ConnectorAuth manual
 fresh f; run install2 0 "${CFG[@]}"; run uninstall 0 "${CFG[@]}" -Uninstall -RemoveGroups
+
+echo "== nothing may hang (v2.3.1)"
+# interactive = -ConfigFile without -Unattended (stdin is empty, so every remaining question takes its default)
+INT=(-ConfigFile ./install.config.json)
+withpp() { PSModulePath="$root/ci/fake-ppadmin" AZTFMCP_PP_TIMEOUT_SECONDS=3 AZTFMCP_PP_SIGNIN_TIMEOUT_SECONDS=3 "$@"; }
+fresh h; FAKE_PP_BLOCK=Get-DlpPolicy withpp run ppblock 0 "${INT[@]}" -PreflightOnly
+FAKE_PP_BLOCK=Add-PowerAppsAccount withpp run ppsigninblock 0 "${INT[@]}"
+fresh i; withpp run ppok 0 "${INT[@]}"
+fresh j; withpp run ppunattended 0 "${CFG[@]}"
+fresh k; AZTFMCP_PP_APP_ID=app-1 AZTFMCP_PP_CLIENT_SECRET=pp-s3cret-value AZTFMCP_PP_TENANT_ID=tenant-1 withpp run ppsp 0 "${CFG[@]}"
+fresh l; withpp run ppskip 0 "${INT[@]}" -SkipPowerPlatformAdmin
+fresh m; FAKE_AZ_ROLES="Reader" FAKE_PP_BLOCK=Get-DlpPolicy withpp run blockedafterdlp 1 "${INT[@]}"
+fresh n; printf '2\nBad_Prefix\n\ny\nEast US 2\nnowhere\neastus2\nDev Env\ndev\nmaybe\nn\nyes\n\n9\n2\n' > "$work/answers2.txt"
+FAKE_AZ_SUBS=2 STDIN="$work/answers2.txt" run wizard2 0 -SkipSmokeTest
+fresh o; sed 's/"location": "eastus2"/"location": "y"/' "$work/install.config.json" > "$work/bad.config.json"; grep -q '"location": "y"' "$work/bad.config.json"
+run badregion 1 -Unattended -ConfigFile ./bad.config.json
+run badprefix 1 "${CFG[@]}" -Prefix "My-Prefix"
+fresh p; FAKE_AZ_LOGGED_OUT=1 FAKE_AZ_LOGIN_HANGS=1 AZTFMCP_SIGNIN_TIMEOUT_SECONDS=3 run loginhang 1 "${INT[@]}"
+FAKE_AZ_LOGGED_OUT=1 run loggedout 1 "${CFG[@]}"
 echo "ALL INSTALLER CHECKS PASSED"

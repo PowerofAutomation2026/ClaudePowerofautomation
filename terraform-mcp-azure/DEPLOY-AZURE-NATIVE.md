@@ -8,6 +8,7 @@ Not validated against a live tenant (README: "What was tested"). Use a sandbox s
 Install.cmd                                                  (double-click; interactive wizard)
 Install.cmd -PreflightOnly                                   (checks only - changes nothing)
 pwsh ./Install-AzureTerraformMcp.ps1 -Unattended -ConfigFile ./install.config.json     (pipelines)
+Install.cmd -SkipPowerPlatformAdmin                          (skip the Power Platform admin module: no DLP check, share the connector by hand)
 Install.cmd -Uninstall
 ```
 `Install-AzureTerraformMcp.ps1` wraps everything below: prerequisites (winget: Azure CLI, Power Platform CLI),

@@ -58,6 +58,7 @@ Other ways to run it:
 Install.cmd -PreflightOnly                                   check only
 Install.cmd -WhatIf                                          check + list what would be created
 Install.cmd -Unattended -ConfigFile install.config.json      no prompts (copy install.config.example.json)
+Install.cmd -SkipPowerPlatformAdmin                          never load the Power Platform admin PowerShell module
 Install.cmd -Uninstall [-RemoveGroups]                       remove the server (not the workloads)
 ```
 If it stops half-way, fix what it reports and run it again: finished steps are skipped (`-Force` redoes all).
@@ -307,6 +308,10 @@ Once phase A works end to end (you can plan from Copilot Studio), re-run the dep
 
 | Symptom | Likely cause / fix |
 |---|---|
+| **Installer seems frozen at preflight** (last line was a progress bar or a warning about `Microsoft.PowerApps.AuthModule`) | Fixed in v2.3.1. The Power Platform admin PowerShell module opened a sign-in window that nobody saw and the installer waited for it. Now the sign-in is announced, limited to 120 seconds (data-policy check and sharing: 60 seconds each) and then skipped with a WARN ("timed out - check Data policies by hand"). To leave the module out completely: `Install.cmd -SkipPowerPlatformAdmin` (config: `"skipPowerPlatformAdmin": true`). `-Unattended` never opens that window; for a pipeline set `AZTFMCP_PP_APP_ID`, `AZTFMCP_PP_CLIENT_SECRET`, `AZTFMCP_PP_TENANT_ID` (service principal) or accept the WARN. |
+| "Azure sign-in did not finish within 300 seconds" | Run `az login` yourself in the same window (finish the browser or code sign-in), then run `Install.cmd` again. Same for `pac auth create`. |
+| **"Azure region 'y' is not usable"** or the region question is asked again | The region must be a **name like `eastus2`** (one word, not "East US 2", not y/n). Press Enter to take the default shown after "press Enter for:". List the names: `az account list-locations --query "[].name" -o tsv`. The prefix is 3-12 lowercase letters/digits; environment names are 2-12 lowercase letters/digits. |
+| Preflight shows **FIX THESE AND RE-RUN** | Nothing was changed. Do what each numbered line says and run `Install.cmd` again. The last line of every run names the next step and the log file (`.deploy-logs/install-*.log`). |
 | Script fails on a `role definition`, `lock`, or `policy` command | You are not **Owner** on the subscription. Use Owner, or Contributor + User Access Administrator + Resource Policy Contributor. |
 | `az ... failed` on one flag name | The author wrote `az` flags from documentation, not a live run. Update Azure CLI (`az upgrade`), re-run, and report the line. Most likely candidates: role definition update, lock create, policy definition (denyAction), immutability policy, containerapp job, VNet flags. |
 | Image build step fails | Check access to `releases.hashicorp.com` and `registry-1.docker.io`/MCR from Azure Container Registry Tasks. |

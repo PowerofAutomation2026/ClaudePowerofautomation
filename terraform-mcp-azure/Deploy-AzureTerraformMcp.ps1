@@ -86,6 +86,13 @@ param(
   [switch] $Destroy
 )
 $ErrorActionPreference = 'Stop'
+# Nothing may wait silently for an answer: no confirmation prompts, no progress bars, and the Azure CLI installs
+# extensions without asking (process-only settings; az config is not changed).
+$ConfirmPreference = 'None'
+$ProgressPreference = 'SilentlyContinue'
+$env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL = 'yes_without_prompt'
+$env:AZURE_CORE_DISABLE_CONFIRM_PROMPT = 'yes'
+$env:AZURE_CORE_LOGIN_EXPERIENCE_V2 = 'off'
 
 # ---------------------------------------------------------------------------------------------
 # az wrapper. NOTE: it must NOT be called "Az" - PowerShell command names are case-insensitive and a
@@ -96,7 +103,7 @@ function Invoke-AzCli {
   if (-not $script:AzExe) { $script:AzExe = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
   $previous = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
-  try { $all = & $script:AzExe @args 2>&1 } finally { $ErrorActionPreference = $previous }
+  try { $all = $null | & $script:AzExe @args 2>&1 } finally { $ErrorActionPreference = $previous }
   $code = $LASTEXITCODE
   $stdout = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
   if ($code -ne 0) {
@@ -142,12 +149,20 @@ $retrySeconds = if ($env:AZTFMCP_RETRY_SECONDS) { [int]$env:AZTFMCP_RETRY_SECOND
 
 if (-not (Get-Command az -CommandType Application -ErrorAction SilentlyContinue)) {
   if ($IsWindows) {
-    winget install -e --id Microsoft.AzureCLI --accept-source-agreements --accept-package-agreements
+    Write-Host 'Installing the Azure CLI with winget (a few minutes; Windows may ask for permission in a separate window) ...' -ForegroundColor Cyan
+    winget install -e --id Microsoft.AzureCLI --accept-source-agreements --accept-package-agreements --disable-interactivity --silent
     $env:Path += ";$env:ProgramFiles\Microsoft SDKs\Azure\CLI2\wbin"
   } else { throw 'Install Azure CLI first: https://aka.ms/installazurecli' }
 }
+Write-Host 'Checking the Azure CLI containerapp extension and your sign-in ...' -ForegroundColor DarkGray
 Invoke-AzCli extension add --name containerapp --upgrade --only-show-errors | Out-Null
-if (-not (Test-AzCli account show)) { Invoke-AzCli login | Out-Null }
+if (-not (Test-AzCli account show)) {
+  # not captured, so the browser / device-code message of az login is visible
+  Write-Host 'Not signed in to Azure: a browser window (or a code to type at a web page) appears now.' -ForegroundColor Cyan
+  if (-not $script:AzExe) { $script:AzExe = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+  & $script:AzExe login --output none
+  if ($LASTEXITCODE -ne 0) { throw 'az login failed. Run "az login" yourself, then run this script again.' }
+}
 Invoke-AzCli account set --subscription $SubscriptionId | Out-Null
 $tenantId = Invoke-AzCli account show --query tenantId -o tsv
 

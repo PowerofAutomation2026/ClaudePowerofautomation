@@ -35,5 +35,6 @@
   },
   "skipSmokeTest": false,
   "connectorAuth": "dynamic",
-  "extraRedirectUris": []
+  "extraRedirectUris": [],
+  "skipPowerPlatformAdmin": false
 }

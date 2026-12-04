@@ -30,6 +30,7 @@ param(
   [switch] $Force,                      # do not resume: run every step again
   [switch] $SkipPrerequisites,
   [switch] $SkipPowerPlatform,
+  [switch] $SkipPowerPlatformAdmin,     # never load the Power Platform admin PowerShell module (DLP check, connector sharing)
   [switch] $SkipSmokeTest,
   [string] $SubscriptionId,
   [string] $Prefix,
@@ -45,18 +46,24 @@ param(
   [string] $RequesterGroupId, [string] $ApproverGroupId, [string] $ViewerGroupId, [string] $AdminGroupId
 )
 $ErrorActionPreference = 'Stop'
+# Nothing may wait silently: no confirmation prompts, no progress bars (a progress bar is the last thing a frozen
+# window shows), and the Azure CLI must not ask questions (process-only settings, nothing is written to az config).
+$ConfirmPreference = 'None'
+$ProgressPreference = 'SilentlyContinue'
+$env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL = 'yes_without_prompt'
+$env:AZURE_CORE_DISABLE_CONFIRM_PROMPT = 'yes'
+$env:AZURE_CORE_LOGIN_EXPERIENCE_V2 = 'off'      # no "select a subscription" question after az login; the installer asks itself
 $script:Root = $PSScriptRoot
 $outDir = Join-Path $Root 'out'
 $logDir = Join-Path $Root '.deploy-logs'
 $stateFile = Join-Path (Join-Path $Root '.deploy-state') 'install-state.json'
 $KnownConfigKeys = @('subscriptionId', 'prefix', 'location', 'environments', 'allowedLocations', 'enableApply', 'enableDestroy',
   'lockEnvironments', 'groupNames', 'secondApproverUpn', 'monthlyBudgetUsd', 'enableScheduledJobs', 'enableMonitoring', 'alertEmail',
-  'privateNetworking', 'enableDenyDeletePolicy', 'allowAzureCliClient', 'powerPlatform', 'skipSmokeTest', 'connectorAuth', 'extraRedirectUris')
+  'privateNetworking', 'enableDenyDeletePolicy', 'allowAzureCliClient', 'powerPlatform', 'skipSmokeTest', 'connectorAuth', 'extraRedirectUris', 'skipPowerPlatformAdmin')
 $Steps = @('Prerequisites', 'Sign-in', 'Preflight checks', 'Entra groups', 'Azure deployment', 'Power Platform', 'Smoke test', 'Summary')
 
 # ------------------------------------------------------------------------------------------------- helpers
 function Write-Banner([int] $Number, [string] $Text) {
-  Write-Progress -Activity 'Azure Terraform MCP installer' -Status "Step $Number of $($Steps.Count): $Text" -PercentComplete ([int](100 * ($Number - 1) / $Steps.Count))
   Write-Host ''
   Write-Host (" [{0}/{1}] {2} " -f $Number, $Steps.Count, $Text) -ForegroundColor Black -BackgroundColor Cyan
 }
@@ -73,7 +80,7 @@ function Invoke-Cli([string] $Exe) {
   $path = (Get-Command $Exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   $rest = $args
   $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-  try { $all = & $path @rest 2>&1 } finally { $ErrorActionPreference = $previous }
+  try { $all = $null | & $path @rest 2>&1 } finally { $ErrorActionPreference = $previous }
   $code = $LASTEXITCODE
   $stdout = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
   if ($code -ne 0) {
@@ -82,17 +89,68 @@ function Invoke-Cli([string] $Exe) {
   }
   $stdout.Trim()
 }
+function Write-Wait([string] $Text) { Write-Host "   ... $Text" -ForegroundColor DarkGray }   # printed BEFORE anything that can take a while
+function Get-Timeout([string] $Kind, [int] $Default) {
+  $v = [Environment]::GetEnvironmentVariable("AZTFMCP_${Kind}_TIMEOUT_SECONDS"); if ($v) { [int]$v } else { $Default }
+}
+function Invoke-Interactive([string] $Exe, [string[]] $Arguments, [string] $What) {
+  # A sign-in that needs a person: the CLI writes straight to this window (nothing is captured, so its browser /
+  # device-code message is visible) and it is stopped after a time limit instead of waiting for ever.
+  $seconds = Get-Timeout 'SIGNIN' 300
+  $path = (Get-Command $Exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  Write-Host "   ${What}: a browser window (or a code to type at a web page) appears now. Waiting up to $seconds seconds." -ForegroundColor Cyan
+  $p = Start-Process -FilePath $path -ArgumentList $Arguments -NoNewWindow -PassThru
+  $null = $p.Handle      # keeps the exit code readable after the process ended
+  if (-not $p.WaitForExit($seconds * 1000)) {
+    try { $p.Kill($true) } catch { }
+    throw "$What did not finish within $seconds seconds (run '$Exe $(@($Arguments | Where-Object { $_ -notlike '-*' -and $_ -ne 'none' }) -join ' ')' yourself in this window, then run the installer again)"
+  }
+  if ($p.ExitCode -ne 0) { throw "$What failed (exit code $($p.ExitCode))" }
+}
 function Test-Cli { try { Invoke-Cli @args | Out-Null; $true } catch { $false } }
 function Test-Command([string] $Name) { [bool](Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue) }
-function Read-Answer([string] $Question, [string] $Default) {
+function Test-Answer([string] $Value, [scriptblock] $Validate) {
+  # returns $null when the value is acceptable, else the reason. "y"/"no" is never a value for a text question.
+  if ($Value -match '^(y|yes|n|no|true|false)$') { return "'$Value' looks like a yes/no answer, but this question needs a value." }
+  if ($Validate) { return (& $Validate $Value) }
+  $null
+}
+function Read-Answer([string] $Question, [string] $Default, [scriptblock] $Validate) {
+  # Text question. Enter = the default shown. The answer is checked at once and asked again when it is not usable.
   if ($Unattended) { return $Default }
-  $suffix = if ($Default) { " [$Default]" } else { '' }
-  $answer = Read-Host "$Question$suffix"
-  if ([string]::IsNullOrWhiteSpace($answer)) { $Default } else { $answer.Trim() }
+  $hint = if ($Default) { " (press Enter for: $Default)" } else { ' (press Enter to skip)' }
+  for ($try = 1; $try -le 5; $try++) {
+    $answer = Read-Host "$Question$hint"
+    if ([string]::IsNullOrWhiteSpace($answer)) { return $Default }
+    $answer = $answer.Trim()
+    $problem = Test-Answer $answer $Validate
+    if (-not $problem) { return $answer }
+    Write-Host "   Not accepted: $problem" -ForegroundColor Yellow
+  }
+  Stop-Install "No usable answer for '$Question' after 5 attempts." 'Start the installer again, or put the value in a config file (install.config.example.json).'
 }
 function Read-YesNo([string] $Question, [bool] $Default) {
-  $answer = Read-Answer "$Question (y/n)" $(if ($Default) { 'y' } else { 'n' })
-  $answer -match '^(y|yes|true|1)$'
+  if ($Unattended) { return $Default }
+  $shown = if ($Default) { 'y' } else { 'n' }
+  for ($try = 1; $try -le 5; $try++) {
+    $answer = Read-Host "$Question (y/n, press Enter for: $shown)"
+    if ([string]::IsNullOrWhiteSpace($answer)) { return $Default }
+    if ($answer.Trim() -match '^(y|yes)$') { return $true }
+    if ($answer.Trim() -match '^(n|no)$') { return $false }
+    Write-Host "   Please answer y or n." -ForegroundColor Yellow
+  }
+  $Default
+}
+function Resolve-Value([string] $What, $Given, [string] $Question, [string] $Default, [scriptblock] $Validate, [string] $Fix) {
+  # A value from the command line / config file is checked exactly like a typed one. Interactive: ask again.
+  # Unattended: stop with a clear message.
+  if ($null -ne $Given -and "$Given" -ne '') {
+    $problem = Test-Answer "$Given" $Validate
+    if (-not $problem) { return "$Given" }
+    if ($Unattended) { Stop-Install "$What '$Given' is not usable: $problem" $Fix }
+    Write-Host "   $What '$Given' is not usable: $problem" -ForegroundColor Yellow
+  }
+  Read-Answer $Question $Default $Validate
 }
 function Select-FromList([string] $Title, [object[]] $Items, [scriptblock] $Label, [string] $Preselected) {
   # returns the chosen item; in unattended mode the preselected one (matched on any property value) or the only one
@@ -105,8 +163,12 @@ function Select-FromList([string] $Title, [object[]] $Items, [scriptblock] $Labe
   if ($Unattended) { Stop-Install "${Title}: more than one choice and none configured." 'Set it in the config file or on the command line.' }
   Write-Host $Title -ForegroundColor Cyan
   for ($i = 0; $i -lt $Items.Count; $i++) { Write-Host ("  {0,2}. {1}" -f ($i + 1), (& $Label $Items[$i])) }
-  do { $n = (Read-Host "Number (1-$($Items.Count))") -as [int] } while (-not $n -or $n -lt 1 -or $n -gt $Items.Count)
-  $Items[$n - 1]
+  for ($try = 1; $try -le 5; $try++) {
+    $n = (Read-Host "Number (1-$($Items.Count))") -as [int]
+    if ($n -ge 1 -and $n -le $Items.Count) { return $Items[$n - 1] }
+    Write-Host "   Type a number from 1 to $($Items.Count)." -ForegroundColor Yellow
+  }
+  Stop-Install "${Title}: no valid choice after 5 attempts." 'Start the installer again and type the number in front of the line you want.'
 }
 function Get-Setting([string] $Name, $ParameterValue, $Default) {
   # precedence: command line > config file > default
@@ -135,6 +197,67 @@ function Add-Check([string] $Name, [string] $Result, [string] $Detail, [string] 
   if ($Fix -and $Result -ne 'PASS') { Write-Host "         fix: $Fix" -ForegroundColor DarkYellow }
 }
 
+function Write-FixList([object[]] $Failed) {
+  Write-Host ''
+  Write-Host ' FIX THESE AND RE-RUN (nothing has been changed) ' -ForegroundColor White -BackgroundColor Red
+  $i = 0
+  foreach ($f in $Failed) {
+    $i++
+    Write-Host ("   {0}. {1}{2}" -f $i, $f.name, $(if ($f.detail) { " - $($f.detail)" } else { '' })) -ForegroundColor Red
+    Write-Host "      -> $($f.fix)" -ForegroundColor Yellow
+  }
+}
+
+# ---- Power Platform admin PowerShell module (DLP check, connector sharing).
+# Its first cmdlet call opens an interactive sign-in. So: it is only used after an announced sign-in, every call
+# has a time limit (it runs in its own runspace that is abandoned when the limit passes), -Unattended never
+# starts an interactive sign-in, and -SkipPowerPlatformAdmin bypasses the module completely.
+$PpModule = 'Microsoft.PowerApps.Administration.PowerShell'
+$script:PpAdmin = @{ state = 'unknown'; reason = ''; runspace = $null }
+function Invoke-PpAdminCommand([string] $What, [string] $Script, [hashtable] $Parameters, [int] $Seconds) {
+  $ps = [powershell]::Create(); $ps.Runspace = $script:PpAdmin.runspace
+  [void]$ps.AddScript($Script); if ($Parameters) { [void]$ps.AddParameters($Parameters) }
+  $async = $ps.BeginInvoke()
+  if (-not $async.AsyncWaitHandle.WaitOne($Seconds * 1000)) {
+    [void]$ps.BeginStop($null, $null)       # do not wait for it; the runspace is not used again
+    $script:PpAdmin.state = 'unavailable'; $script:PpAdmin.reason = "timed out after $Seconds seconds: $What"
+    throw $script:PpAdmin.reason
+  }
+  $ps.EndInvoke($async)
+}
+function Connect-PpAdmin {
+  # $true when the module is loaded and signed in (done once, reused). Otherwise $false and $script:PpAdmin.reason says why.
+  if ($script:PpAdmin.state -eq 'ready') { return $true }
+  if ($script:PpAdmin.state -eq 'unavailable') { return $false }
+  $script:PpAdmin.state = 'unavailable'
+  $sp = $env:AZTFMCP_PP_APP_ID -and $env:AZTFMCP_PP_CLIENT_SECRET -and $env:AZTFMCP_PP_TENANT_ID
+  if ($SkipPowerPlatformAdmin -or (Get-Setting 'skipPowerPlatformAdmin' $null $false)) { $script:PpAdmin.reason = 'skipped on request (-SkipPowerPlatformAdmin)'; return $false }
+  if (-not (Get-Module -ListAvailable -Name $PpModule -ErrorAction SilentlyContinue)) { $script:PpAdmin.reason = "module $PpModule is not installed"; return $false }
+  if ($Unattended -and -not $sp) { $script:PpAdmin.reason = 'not done in -Unattended mode, because the admin module would open a sign-in window (set AZTFMCP_PP_APP_ID, AZTFMCP_PP_CLIENT_SECRET and AZTFMCP_PP_TENANT_ID for a service principal)'; return $false }
+  $seconds = Get-Timeout 'PP_SIGNIN' 120
+  if ($sp) { Write-Wait "Power Platform admin module: signing in with the service principal from AZTFMCP_PP_APP_ID (up to $seconds seconds)" }
+  else {
+    Write-Host "   A sign-in window may open for the Power Platform admin module (used for the data-policy check and to share" -ForegroundColor Cyan
+    Write-Host "   the connector). Sign in with your admin account. If nothing happens for $seconds seconds the installer continues without it." -ForegroundColor Cyan
+  }
+  try {
+    $rs = [runspacefactory]::CreateRunspace($Host); $rs.Open(); $script:PpAdmin.runspace = $rs
+    Invoke-PpAdminCommand 'sign-in to the Power Platform admin module' @'
+param($Module, $AppId, $Secret, $Tenant)
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $ConfirmPreference = 'None'; $WarningPreference = 'SilentlyContinue'
+Import-Module $Module -DisableNameChecking -WarningAction SilentlyContinue 3>$null
+if ($AppId) { Add-PowerAppsAccount -Endpoint prod -TenantID $Tenant -ApplicationId $AppId -ClientSecret $Secret | Out-Null }
+else { Add-PowerAppsAccount -Endpoint prod | Out-Null }
+'@ @{ Module = $PpModule; AppId = $(if ($sp) { $env:AZTFMCP_PP_APP_ID }); Secret = $(if ($sp) { $env:AZTFMCP_PP_CLIENT_SECRET }); Tenant = $(if ($sp) { $env:AZTFMCP_PP_TENANT_ID }) } $seconds | Out-Null
+    $script:PpAdmin.state = 'ready'; $script:PpAdmin.reason = ''
+    return $true
+  } catch {
+    if (-not $script:PpAdmin.reason) { $script:PpAdmin.reason = "sign-in failed: $(("$_" -split "`n")[0])" }
+    $script:PpAdmin.state = 'unavailable'
+    return $false
+  }
+}
+
 # ------------------------------------------------------------------------------------------------- configuration
 $script:Config = @{}
 if ($ConfigFile) {
@@ -155,8 +278,9 @@ $script:State = Get-State
 $script:Resuming = ($script:State.status -eq 'failed') -and -not $Force -and -not $Uninstall -and -not $PreflightOnly
 if (-not $script:Resuming) { $script:State.done = @{} }
 $script:State.status = 'failed'      # until the last step says otherwise
-$summary = [ordered]@{ version = '2.3.0'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
+$summary = [ordered]@{ version = '2.3.1'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
 $exitCode = 1
+$script:NextStep = $null
 Write-Host ''
 Write-Host ' Azure Terraform MCP - installer ' -ForegroundColor White -BackgroundColor DarkBlue
 Write-Host " Log: $transcript" -ForegroundColor DarkGray
@@ -171,10 +295,11 @@ try {
       if (Test-Command $n.exe) { Write-Host "   $($n.what): found" -ForegroundColor Green; continue }
       if ($SkipPrerequisites -or $PreflightOnly) { Write-Host "   $($n.what): MISSING (not installing in this mode)" -ForegroundColor Yellow; continue }
       if ($IsWindows -and (Test-Command 'winget')) {
-        Write-Host "   installing $($n.what) with winget ..." -ForegroundColor Cyan
-        & winget install --id $n.id -e --source winget --accept-source-agreements --accept-package-agreements | Out-Host
+        Write-Wait "installing $($n.what) with winget - this can take a few minutes; Windows may ask for permission (UAC) in a separate window"
+        & winget install --id $n.id -e --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity --silent | Out-Host
         $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
       } elseif ($n.exe -eq 'pac' -and (Test-Command 'dotnet')) {
+        Write-Wait 'installing the Power Platform CLI with dotnet tool install'
         & dotnet tool install --global Microsoft.PowerApps.CLI.Tool | Out-Host
         $env:Path += [IO.Path]::PathSeparator + (Join-Path $HOME '.dotnet/tools')
       }
@@ -191,20 +316,40 @@ try {
   Invoke-Step 2 -Always {
     if (-not (Test-Cli az account show)) {
       if ($Unattended) { Stop-Install 'Not signed in to Azure.' 'Run "az login" (or az login --service-principal ...) before the unattended install.' }
-      Invoke-Cli az login | Out-Null
+      Invoke-Interactive az @('login', '--output', 'none') 'Azure sign-in'
+      if (-not (Test-Cli az account show)) { Stop-Install 'Azure sign-in did not complete.' 'Run "az login" in this window, check it lists your subscription, then run the installer again.' }
     }
+    Write-Wait 'reading your Azure subscriptions and regions'
     $subs = @(Invoke-Cli az account list --query "[?state=='Enabled'].{name:name, id:id, tenantId:tenantId}" -o json | ConvertFrom-Json)
     if (-not $subs) { Stop-Install 'No enabled Azure subscription is visible to this account.' 'Sign in with an account that has a subscription: az login --tenant <tenant>' }
     $sub = Select-FromList 'Azure subscriptions' $subs { param($s) "$($s.name)  ($($s.id))" } (Get-Setting 'subscriptionId' $SubscriptionId $null)
     $script:Sub = $sub.id
     Invoke-Cli az account set --subscription $script:Sub | Out-Null
     $script:Me = Invoke-Cli az ad signed-in-user show --query "{id:id, upn:userPrincipalName}" -o json | ConvertFrom-Json
-    $script:PrefixValue = (Get-Setting 'prefix' $Prefix $null); if (-not $script:PrefixValue) { $script:PrefixValue = Read-Answer 'Short name prefix for all resources (3-12 lowercase letters/digits)' 'aztfmcp' }
-    if ($script:PrefixValue -cnotmatch '^[a-z][a-z0-9]{2,11}$') { Stop-Install "Prefix '$($script:PrefixValue)' is invalid." 'Use 3-12 lowercase letters or digits, starting with a letter, for example aztfmcp.' }
-    $script:LocationValue = (Get-Setting 'location' $Location $null); if (-not $script:LocationValue) { $script:LocationValue = Read-Answer 'Azure region' 'eastus2' }
-    $envs = Get-Setting 'environments' $Environments $null
-    if (-not $envs) { $envs = (Read-Answer 'Environments (comma separated)' 'dev,test,prod') }
-    $script:Envs = @($envs | ForEach-Object { "$_" -split ',' } | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    # every value is checked the moment it is read (typed, config file or command line), not later in preflight
+    $script:PrefixValue = Resolve-Value 'Prefix' (Get-Setting 'prefix' $Prefix $null) 'Short name prefix for all resources, 3-12 lowercase letters/digits, e.g. aztfmcp' 'aztfmcp' {
+      param($v) if ($v -cnotmatch '^[a-z][a-z0-9]{2,11}$') { 'use 3-12 lowercase letters or digits, starting with a letter, for example aztfmcp.' }
+    } 'Set "prefix" to 3-12 lowercase letters or digits, starting with a letter, for example aztfmcp.'
+    $script:Regions = @()
+    try { $script:Regions = @((Invoke-Cli az account list-locations --query '[].name' -o tsv) -split "`n" | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ }) }
+    catch { Write-Warning "Could not read the list of Azure regions ($(("$_" -split "`n")[0])); the region is only checked for its form." }
+    $regionExamples = (@('eastus2', 'westus2', 'westeurope', 'northeurope', 'uksouth', 'southeastasia') | Where-Object { -not $script:Regions -or $_ -in $script:Regions }) -join ', '
+    if (-not $regionExamples) { $regionExamples = ($script:Regions | Select-Object -First 6) -join ', ' }
+    $script:LocationValue = (Resolve-Value 'Azure region' (Get-Setting 'location' $Location $null) "Azure region name, e.g. $regionExamples" 'eastus2' {
+      param($v)
+      if ($v -notmatch '^[A-Za-z0-9]+$') { "a region is one word such as $regionExamples (the name, not the display name 'East US 2')." }
+      elseif ($script:Regions -and $v.ToLower() -notin $script:Regions) { "this subscription has no region with that name. Valid names include: $regionExamples. Full list: az account list-locations --query `"[].name`" -o tsv" }
+    } "Set `"location`" to a region name such as $regionExamples.").ToLower()
+    $envCheck = {
+      param($v)
+      $names = @("$v" -split '[,\s]+' | Where-Object { $_ })
+      $bad = @($names | Where-Object { $_ -cnotmatch '^[a-z][a-z0-9]{1,11}$' })
+      if (-not $names) { 'give at least one environment name.' }
+      elseif ($bad) { "'$($bad -join "', '")' is not usable: each name is 2-12 lowercase letters or digits, starting with a letter (for example dev,test,prod)." }
+      elseif (@($names | Select-Object -Unique).Count -ne $names.Count) { 'each environment name may appear only once.' }
+    }
+    $envs = Resolve-Value 'Environments' (@(Get-Setting 'environments' $Environments $null) -join ',') 'Environments, comma separated' 'dev,test,prod' $envCheck 'Set "environments" to names of 2-12 lowercase letters or digits, for example ["dev","test","prod"].'
+    $script:Envs = @($envs -split '[,\s]+' | Where-Object { $_ })
     $script:Apply = [bool](Get-Setting 'enableApply' $EnableApply $false)
     $script:Destroy = [bool](Get-Setting 'enableDestroy' $EnableDestroy $false)
     if (-not $Unattended -and -not $ConfigFile -and -not $EnableApply -and -not $PreflightOnly -and -not $Uninstall) {
@@ -213,7 +358,9 @@ try {
     }
     $script:Approver2 = Get-Setting 'secondApproverUpn' $SecondApproverUpn $null
     if (-not $script:Approver2 -and -not $Unattended -and -not $PreflightOnly -and -not $Uninstall -and -not $ApproverGroupId) {
-      $script:Approver2 = Read-Answer 'Sign-in name (UPN) of a second person who may approve (empty = add later)' ''
+      $script:Approver2 = Read-Answer 'Sign-in name (e-mail style, name@company.com) of a second person who may approve; empty = add later' '' {
+        param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { 'that is not a sign-in name; it looks like name@company.com.' }
+      }
     }
     # ---- Power Platform environment
     $script:PpEnv = $null
@@ -222,8 +369,9 @@ try {
       try {
         if (-not (Test-Cli pac auth list)) {
           if ($Unattended) { throw 'pac is not signed in (run "pac auth create" first)' }
-          Invoke-Cli pac auth create | Out-Null
+          Invoke-Interactive pac ('auth create' -split ' ') 'Power Platform sign-in'
         }
+        Write-Wait 'reading your Power Platform environments (pac env list)'
         $list = Invoke-Cli pac env list --json | ConvertFrom-Json
         $ppEnvs = @($list | ForEach-Object { [pscustomobject]@{ name = $_.DisplayName ?? $_.FriendlyName; url = ("$($_.EnvironmentUrl ?? $_.Url)").TrimEnd('/'); id = $_.EnvironmentId ?? $_.EnvironmentIdentifier.Id } })
         $wanted = Get-Setting 'ppEnvironment' $PowerPlatformEnvironment $pp.environment
@@ -256,6 +404,7 @@ try {
    - the Power Platform solution "Azure Terraform MCP" (connector, agent): delete it in make.powerapps.com > Solutions
    $(if (-not $RemoveGroups) { '- the Entra groups (re-run with -Uninstall -RemoveGroups)' })
 "@
+    $script:NextStep = 'Uninstall finished. Nothing else to do; install again any time with Install.cmd.'
     $summary.result = 'uninstalled'; $script:State = @{ status = 'new'; done = @{}; data = @{} }; Save-State
     $exitCode = 0
     return
@@ -264,6 +413,7 @@ try {
   # ============================================================================================= 3 preflight
   Invoke-Step 3 -Always {
     $scope = "/subscriptions/$($script:Sub)"
+    Write-Wait 'checking your Azure and Entra ID permissions'
     $roles = @((Invoke-Cli az role assignment list --assignee $script:Me.id --scope $scope --include-inherited --include-groups --query '[].roleDefinitionName' -o tsv) -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
     if ($roles -contains 'Owner') { Add-Check 'Subscription role' 'PASS' 'Owner' }
     elseif (($roles -contains 'Contributor') -and ($roles -contains 'User Access Administrator')) { Add-Check 'Subscription role' 'WARN' 'Contributor + User Access Administrator' 'Enough for roles and locks; the deny-delete policy also needs Resource Policy Contributor.' }
@@ -282,6 +432,7 @@ try {
     elseif ($groupAdmin -or $policy.groups) { Add-Check 'Entra: create security groups' 'PASS' '' }
     else { Add-Check 'Entra: create security groups' 'FAIL' 'not allowed' 'Get the Groups Administrator role, or create four groups yourself and pass -RequesterGroupId -ApproverGroupId -ViewerGroupId -AdminGroupId.' }
 
+    Write-Wait 'checking resource providers, the region and resource names'
     foreach ($ns in 'Microsoft.App', 'Microsoft.ContainerRegistry', 'Microsoft.Storage', 'Microsoft.OperationalInsights') {
       $st = Invoke-Cli az provider show -n $ns --query registrationState -o tsv
       if ($st -eq 'Registered') { Add-Check "Provider $ns" 'PASS' '' } else { Add-Check "Provider $ns" 'WARN' "state: $st" 'The deployment registers it; the first run may take a few minutes longer.' }
@@ -303,13 +454,26 @@ try {
     elseif (-not $script:PpEnv) { Add-Check 'Power Platform environment' 'WARN' 'none selected' 'Run "pac auth create", then re-run; or create the connector by hand (out/agent-setup.md).' }
     else {
       Add-Check 'Power Platform environment' 'PASS' "$($script:PpEnv.name) ($($script:PpEnv.url))"
-      if (Get-Command Get-DlpPolicy -ErrorAction SilentlyContinue) {
+      $byHand = 'Check Power Platform admin center > Policies > Data policies: custom connectors to https://*.azurecontainerapps.io must be allowed (Custom connectors tab).'
+      if (Connect-PpAdmin) {
+        $seconds = Get-Timeout 'PP' 60
+        Write-Wait "reading the data (DLP) policies with the Power Platform admin module (up to $seconds seconds)"
         try {
-          $dlp = @((Get-DlpPolicy).value | Where-Object { $_.environmentType -eq 'AllEnvironments' -or @($_.environments.name) -contains $script:PpEnv.id })
-          if ($dlp) { Add-Check 'DLP policies' 'WARN' "$($dlp.Count) policy(ies) apply: $(($dlp.displayName) -join ', ')" 'In the Power Platform admin center > Policies > Data policies, check that custom connectors are allowed for the endpoint pattern https://*.azurecontainerapps.io (Custom connectors tab).' }
+          $dlp = @(Invoke-PpAdminCommand 'reading the data policies' @'
+param($EnvironmentId)
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $ConfirmPreference = 'None'
+@((Get-DlpPolicy).value | Where-Object { $_.environmentType -eq 'AllEnvironments' -or @($_.environments.name) -contains $EnvironmentId } | ForEach-Object { "$($_.displayName)" })
+'@ @{ EnvironmentId = $script:PpEnv.id } $seconds)
+          if ($dlp) { Add-Check 'DLP policies' 'WARN' "$($dlp.Count) policy(ies) apply: $($dlp -join ', ')" $byHand }
           else { Add-Check 'DLP policies' 'PASS' 'no data policy applies to this environment' }
-        } catch { Add-Check 'DLP policies' 'WARN' 'could not be read' 'Check Power Platform admin center > Policies > Data policies for blocked custom connectors.' }
-      } else { Add-Check 'DLP policies' 'WARN' 'not checked (module Microsoft.PowerApps.Administration.PowerShell is not installed)' 'Check Power Platform admin center > Policies > Data policies: custom connectors to https://*.azurecontainerapps.io must be allowed.' }
+        } catch {
+          $why = if ("$_" -like 'timed out*') { 'timed out - check Data policies by hand' } else { "could not be read ($(("$_" -split "`n")[0]))" }
+          Add-Check 'DLP policies' 'WARN' $why $byHand
+        }
+      } else {
+        $why = if ($script:PpAdmin.reason -like 'timed out*') { 'timed out - check Data policies by hand' } else { "not checked ($($script:PpAdmin.reason))" }
+        Add-Check 'DLP policies' 'WARN' $why $byHand
+      }
     }
     $script:ConnAuth = Get-Setting 'connectorAuth' $ConnectorAuth 'dynamic'
     if ($script:ConnAuth -eq 'dynamic') { Add-Check 'Copilot Studio sign-in mode' 'WARN' 'Dynamic discovery (paste only the server URL)' 'Your Copilot Studio MCP wizard must offer OAuth 2.0 > Dynamic discovery; some tenants do not have it yet. If yours does not, use the FALLBACK section of out/copilot-studio-wizard-values.md (Manual) - no reinstall needed.' }
@@ -318,7 +482,11 @@ try {
     $failed = @($script:Checks | Where-Object { $_.result -eq 'FAIL' })
     $summary.preflight = $script:Checks
     Write-Host ("   => {0} passed, {1} warnings, {2} failed" -f @($script:Checks | Where-Object result -eq 'PASS').Count, @($script:Checks | Where-Object result -eq 'WARN').Count, $failed.Count) -ForegroundColor $(if ($failed) { 'Red' } else { 'Green' })
-    if ($failed -and -not $PreflightOnly) { Stop-Install "$($failed.Count) preflight check(s) failed: $(($failed.name) -join '; ')." 'Apply the fix shown under each FAIL line, then run the installer again. Nothing has been changed yet.' }
+    if ($failed) {
+      Write-FixList $failed
+      $script:NextStep = "Fix the $($failed.Count) item(s) listed under FIX THESE AND RE-RUN, then run the installer again."
+      if (-not $PreflightOnly) { throw "$($failed.Count) preflight check(s) failed: $(($failed.name) -join '; '). Nothing has been changed yet." }
+    }
   }
   if ($PreflightOnly) {
     if ($WhatIf) {
@@ -335,6 +503,7 @@ try {
     $summary.result = if (@($script:Checks | Where-Object result -eq 'FAIL')) { 'preflight-failed' } else { 'preflight-ok' }
     $script:State.status = 'new'; Save-State
     $exitCode = if ($summary.result -eq 'preflight-ok') { 0 } else { 2 }
+    if ($exitCode -eq 0) { $script:NextStep = 'Preflight passed. Start the installer again without -PreflightOnly / -WhatIf to install.' }
     return
   }
 
@@ -389,6 +558,7 @@ try {
                         @('enableDenyDeletePolicy', 'EnableDenyDeletePolicy'), @('allowAzureCliClient', 'AllowAzureCliClient'))) {
       if (Get-Setting $pair[0] $null $false) { $deploy[$pair[1]] = $true }
     }
+    Write-Wait 'starting the Azure deployment - typically 10 to 20 minutes; every step prints a line'
     & (Join-Path $Root 'Deploy-AzureTerraformMcp.ps1') @deploy
     $script:State.data.mcpUrl = "https://$(Invoke-Cli az containerapp show -g $rg -n "ca-$prefixV" --query properties.configuration.ingress.fqdn -o tsv)/mcp"
     $script:State.data.approvalUrl = "https://$(Invoke-Cli az containerapp show -g $rg -n "ca-$prefixV-approval" --query properties.configuration.ingress.fqdn -o tsv)/"
@@ -433,15 +603,19 @@ try {
       }
     } catch { $ppResult.connector = "failed: $(("$_" -split "`n")[0])"; Write-Warning "Connector not created automatically. Follow out/agent-setup.md (2 minutes)." }
     if ($ppResult.connector -in 'created', 'updated' -and ($pp.Count -eq 0 -or $pp.shareWithGroups -ne $false)) {
-      if (Get-Command Set-AdminPowerAppConnectorRoleAssignment -ErrorAction SilentlyContinue) {
+      if (Connect-PpAdmin) {
+        $seconds = Get-Timeout 'PP' 60
+        Write-Wait "sharing the connector with the groups through the Power Platform admin module (up to $seconds seconds)"
         try {   # (c) share the connector with the requester and viewer groups
           $conn = @(Invoke-Cli pac connector list --environment $envUrl --json | ConvertFrom-Json) | Where-Object { ($_.DisplayName ?? $_.Name) -eq 'Azure Terraform MCP' } | Select-Object -First 1
-          foreach ($gid in $groups.requesters, $groups.viewers, $groups.admins) {
-            Set-AdminPowerAppConnectorRoleAssignment -ConnectorName ($conn.Name ?? $conn.ConnectorId) -EnvironmentName $script:PpEnv.id -PrincipalType Group -PrincipalObjectId $gid -RoleName CanView | Out-Null
-          }
+          Invoke-PpAdminCommand 'sharing the connector' @'
+param($Connector, $EnvironmentId, $GroupIds)
+$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $ConfirmPreference = 'None'
+foreach ($g in $GroupIds) { Set-AdminPowerAppConnectorRoleAssignment -ConnectorName $Connector -EnvironmentName $EnvironmentId -PrincipalType Group -PrincipalObjectId $g -RoleName CanView | Out-Null }
+'@ @{ Connector = ($conn.Name ?? $conn.ConnectorId); EnvironmentId = $script:PpEnv.id; GroupIds = @($groups.requesters, $groups.viewers, $groups.admins) } $seconds | Out-Null
           $ppResult.sharing = 'connector shared with requesters, viewers, admins (CanView)'
         } catch { $ppResult.sharing = "manual (sharing failed: $(("$_" -split "`n")[0]))" }
-      } else { $ppResult.sharing = 'manual (install module Microsoft.PowerApps.Administration.PowerShell to automate, or share in the maker portal)' }
+      } else { $ppResult.sharing = "manual ($($script:PpAdmin.reason)) - share the connector in the maker portal" }
     }
     $template = Get-Setting 'agentTemplateFile' $AgentTemplateFile $pp.agentTemplateFile
     if ($template -and $ppResult.connector -in 'created', 'updated') {
@@ -552,19 +726,22 @@ Log: $transcript
   }
   $script:State.status = 'succeeded'; Save-State
   $exitCode = if ($smoke -eq 'FAIL') { 3 } else { 0 }
+  $script:NextStep = if ($smoke -eq 'FAIL') { 'Installed, but the smoke test failed: read its output above, then run ./Test-TerraformMcp.ps1 again.' } else { 'Open out/agent-setup.md and finish the agent in Copilot Studio (about one minute).' }
 }
 catch {
   $summary.error = "$_"
   Write-Host ''
   Write-Host ' INSTALL STOPPED ' -ForegroundColor White -BackgroundColor Red
   Write-Host " $(("$_" -split "`n")[0])" -ForegroundColor Red
-  Write-Host ' Fix the problem and run the installer again: finished steps are skipped.' -ForegroundColor Yellow
+  if (-not $script:NextStep) { $script:NextStep = 'Fix the problem shown above and run the installer again (finished steps are skipped).' }
   Save-State
   $exitCode = 1
 }
 finally {
-  Write-Progress -Activity 'Azure Terraform MCP installer' -Completed
   if ($summary.result -ne 'succeeded') { try { $summary | ConvertTo-Json -Depth 8 | Set-Content (Join-Path $outDir 'install-summary.json') -Encoding utf8 } catch { } }
+  # the last line of every run: what to do next and where the log is
+  Write-Host ''
+  Write-Host " NEXT: $($script:NextStep ?? 'See the messages above.')  LOG: $transcript" -ForegroundColor $(if ($exitCode -eq 0) { 'Green' } else { 'Yellow' })
   try { Stop-Transcript | Out-Null } catch { }
   exit $exitCode      # inside finally on purpose: the early "return"s above must still set the exit code
 }
