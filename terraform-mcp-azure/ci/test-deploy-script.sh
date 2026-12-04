@@ -10,7 +10,7 @@ work="$(mktemp -d)"; trap 'rm -rf "$work"' EXIT
 cp -r "$root"/*.ps1 "$root/server" "$root/monitoring" "$work/" 2>/dev/null
 rm -rf "$work/server/tests"
 mkdir -p "$work/bin"; cp "$root/ci/fake-az/az" "$work/bin/az"; chmod +x "$work/bin/az"
-export PATH="$work/bin:$PATH"
+export PATH="$work/bin:$PATH" AZTFMCP_EXTENSION_DIR="$work/azext"      # never touch the real ~/.aztfmcp or ~/.azure
 SUB=11111111-1111-1111-1111-111111111111
 
 echo "== parse check"
@@ -77,13 +77,40 @@ assert len(api["api"]["preAuthorizedApplications"]) == 1 and api["api"]["preAuth
 PY
 unset FAKE_AZ_REPLICATION_LAG
 # the containerapp extension cannot be installed: three attempts, then the REAL az error plus the likely causes
-export FAKE_AZ_FAIL="extension add" FAKE_AZ_LOG="$work/ext.log" FAKE_AZ_STATE="$work/ext.state.json"; rm -rf "$work/out"
+export FAKE_AZ_NO_CORE_CONTAINERAPP=1 FAKE_AZ_FAIL="extension add" FAKE_AZ_LOG="$work/ext.log" FAKE_AZ_STATE="$work/ext.state.json"; rm -rf "$work/out"
 if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/ext.out" 2>&1); then
   echo "FAILED: script continued although the containerapp extension could not be installed"; exit 1
 fi
 grep -q "simulated failure of 'extension add'" "$work/ext.out" && grep -q "winget upgrade Microsoft.AzureCLI" "$work/ext.out" && grep -q "azcliprod.blob.core.windows.net" "$work/ext.out" \
   && [ "$(grep -c '"extension", "add"' "$work/ext.log")" = 3 ] && [ "$(grep -c '"extension", "remove"' "$work/ext.log")" = 1 ] && ! grep -q '"group", "create"' "$work/ext.log" \
   && echo "OK   extension failure: 3 attempts, real az error and likely causes shown, nothing deployed" || { echo "FAILED: extension failure handling"; tail -20 "$work/ext.out"; exit 1; }
+# an older CLI without built-in container app commands: the extension is installed once, into the private folder
+export FAKE_AZ_FAIL="" FAKE_AZ_LOG="$work/nocore.log" FAKE_AZ_STATE="$work/nocore.state.json"; rm -rf "$work/out"
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/nocore.out" 2>&1) || { echo "FAILED: no-core run"; tail -20 "$work/nocore.out"; exit 1; }
+[ "$(grep -c '"extension", "add"' "$work/nocore.log")" = 1 ] && grep -q "installing the 'containerapp' extension into $work/azext" "$work/nocore.out" && grep -q DONE "$work/nocore.out" \
+  && echo "OK   CLI without built-in container app commands: extension installed once into the private folder" || { echo "FAILED: no-core checks"; tail -20 "$work/nocore.out"; exit 1; }
+unset FAKE_AZ_NO_CORE_CONTAINERAPP
+# the reported failure: the user's own extensions folder is unreadable (PermissionError traceback on containerapp ...)
+export FAKE_AZ_BROKEN_GLOBAL_EXT=1 FAKE_AZ_LOG="$work/brokenglobal.log" FAKE_AZ_STATE="$work/brokenglobal.state.json"; rm -rf "$work/out"
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/brokenglobal.out" 2>&1) || { echo "FAILED: broken global extensions folder stopped the run"; tail -20 "$work/brokenglobal.out"; exit 1; }
+grep -q DONE "$work/brokenglobal.out" && ! grep -q '"extension", "add"' "$work/brokenglobal.log" && grep -q "extensions folder: $work/azext" "$work/brokenglobal.out" \
+  && echo "OK   unreadable user extensions folder: the private AZURE_EXTENSION_DIR is used, nothing is installed, the run completes" || { echo "FAILED: broken-global checks"; exit 1; }
+# ... and without the private folder the same machine fails, with the explanation in front of the traceback
+if (cd "$work" && AZTFMCP_USE_GLOBAL_EXTENSIONS=1 AZTFMCP_EXTENSION_DIR= "$PWSH" -NoLogo -NoProfile -Command 'Remove-Item Env:AZURE_EXTENSION_DIR -ErrorAction SilentlyContinue; ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId 11111111-1111-1111-1111-111111111111' > "$work/brokenhit.out" 2>&1); then
+  echo "FAILED: expected the PermissionError to stop the run when the private folder is switched off"; exit 1
+fi
+python3 - "$work/brokenhit.out" <<'PY' && echo "OK   PermissionError is explained (cause + exact fix) before the raw traceback" || { echo "FAILED: explanation"; tail -20 "$work/brokenhit.out"; exit 1; }
+import re, sys
+t = re.sub(r"\x1b\[[0-9;]*m", "", open(sys.argv[1]).read())
+assert "WHAT THIS MEANS: The Azure CLI cannot read one of its own files" in t and "takeown /f" in t and "icacls" in t, t[-1500:]
+assert "PermissionError: [Errno 13] Permission denied" in t and t.index("WHAT THIS MEANS") < t.index("Traceback (most recent call last)"), "raw text kept, after the explanation"
+PY
+unset FAKE_AZ_BROKEN_GLOBAL_EXT
+# the private folder itself is unreadable: it is emptied and the run continues
+export FAKE_AZ_LOG="$work/brokenprivate.log" FAKE_AZ_STATE="$work/brokenprivate.state.json"; rm -rf "$work/out"; mkdir -p "$work/azext/containerapp"; : > "$work/azext/containerapp/unreadable"
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/brokenprivate.out" 2>&1) || { echo "FAILED: broken private folder"; tail -20 "$work/brokenprivate.out"; exit 1; }
+grep -q "was unreadable and has been emptied" "$work/brokenprivate.out" && grep -q DONE "$work/brokenprivate.out" && [ ! -e "$work/azext/containerapp" ] \
+  && echo "OK   unreadable private extensions folder is emptied automatically, the run completes" || { echo "FAILED: broken-private checks"; exit 1; }
 export FAKE_AZ_VERSION=2.50.0 FAKE_AZ_FAIL="" FAKE_AZ_LOG="$work/old.log" FAKE_AZ_STATE="$work/old.state.json"
 if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/old.out" 2>&1); then echo "FAILED: old Azure CLI accepted"; exit 1; fi
 grep -q "Azure CLI 2.50.0 is too old" "$work/old.out" && grep -q "winget upgrade Microsoft.AzureCLI" "$work/old.out" && echo "OK   old Azure CLI is refused with the upgrade command" || { echo "FAILED: old CLI message"; exit 1; }

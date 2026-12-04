@@ -10,7 +10,7 @@ export POWERSHELL_TELEMETRY_OPTOUT=1 POWERSHELL_UPDATECHECK=Off AZTFMCP_RETRY_SE
 work="$(mktemp -d)"; trap '[ -n "${KEEP:-}" ] && echo "kept $work" || rm -rf "$work"' EXIT
 cp -r "$root"/*.ps1 "$root"/*.json "$root/server" "$root/monitoring" "$root/agent-instructions.md" "$work/"; rm -rf "$work/server/tests"
 mkdir -p "$work/bin"; cp "$root/ci/fake-az/az" "$root/ci/fake-az/pac" "$work/bin/"; chmod +x "$work/bin/"*
-export PATH="$work/bin:$PATH"
+export PATH="$work/bin:$PATH" AZTFMCP_EXTENSION_DIR="$work/azext"      # never touch the real ~/.aztfmcp or ~/.azure
 SUB=11111111-1111-1111-1111-111111111111
 python3 - "$work" <<'PY'
 import json, sys
@@ -67,9 +67,20 @@ fresh p; FAKE_AZ_LOGGED_OUT=1 FAKE_AZ_LOGIN_HANGS=1 AZTFMCP_SIGNIN_TIMEOUT_SECON
 FAKE_AZ_LOGGED_OUT=1 run loggedout 1 "${CFG[@]}"
 echo "== Azure CLI extension problems are visible and found early"
 fresh r; FAKE_AZ_VERSION=2.50.0 run oldcli 2 "${CFG[@]}" -PreflightOnly
-FAKE_AZ_FAIL="extension list-available" run extindex 2 "${CFG[@]}" -PreflightOnly
-FAKE_AZ_FAIL="extension add" run extfail 1 "${CFG[@]}"
-run extresume 0 "${CFG[@]}"
+FAKE_AZ_NO_CORE_CONTAINERAPP=1 FAKE_AZ_FAIL="extension list-available" run extindex 2 "${CFG[@]}" -PreflightOnly
+FAKE_AZ_NO_CORE_CONTAINERAPP=1 FAKE_AZ_FAIL="extension add" run extfail 1 "${CFG[@]}"
+FAKE_AZ_NO_CORE_CONTAINERAPP=1 run extresume 0 "${CFG[@]}"
+echo "== unreadable Azure CLI extensions folder (v2.3.4)"
+fresh s; FAKE_AZ_BROKEN_GLOBAL_EXT=1 run brokenglobal 0 "${CFG[@]}"
+FAKE_AZ_BROKEN_ALWAYS=1 run brokenalways 2 "${CFG[@]}" -PreflightOnly
+mkdir -p "$work/azext/containerapp"; : > "$work/azext/containerapp/unreadable"; run brokenprivate 0 "${CFG[@]}" -PreflightOnly
+echo "== resume keeps the answers; different answers are a second installation (v2.3.4)"
+fresh t; printf '2\n\n\ndev\nn\n\n2\n' > "$work/answers3.txt"
+FAKE_AZ_SUBS=2 FAKE_AZ_FAIL="acr build" STDIN="$work/answers3.txt" run wizfail 1 -SkipSmokeTest
+printf '\n' > "$work/enter.txt"; FAKE_AZ_SUBS=2 STDIN="$work/enter.txt" run wizresume 0 -SkipSmokeTest
+fresh u; FAKE_AZ_FAIL="acr build" run prefail 1 "${CFG[@]}"
+printf 'n\nn\n' > "$work/nn.txt"; STDIN="$work/nn.txt" run prefstop 1 "${INT[@]}" -Prefix other1
+printf 'n\ny\n' > "$work/ny.txt"; STDIN="$work/ny.txt" run prefsecond 0 "${INT[@]}" -Prefix other1
 fresh q; FAKE_PAC_LOGGED_OUT=1 run pacsignin 0 "${INT[@]}" -PreflightOnly
 FAKE_PAC_LOGGED_OUT=1 run pacloggedout 0 "${CFG[@]}" -PreflightOnly
 echo "ALL INSTALLER CHECKS PASSED"

@@ -77,9 +77,10 @@ function Stop-Install([string] $Problem, [string] $Fix) {
 }
 function Invoke-Cli([string] $Exe) {
   # run a native CLI, stdout only, throw on non-zero. (Never name a wrapper like the executable: PowerShell
-  # command names are case-insensitive and a function would shadow it.)
-  $path = (Get-Command $Exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+  # command names are case-insensitive and a function would shadow it.) az goes through the shared wrapper.
   $rest = $args
+  if ($Exe -eq 'az') { return (Invoke-AzCli @rest) }
+  $path = (Get-Command $Exe -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
   $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   try { $all = $null | & $path @rest 2>&1 } finally { $ErrorActionPreference = $previous }
   $code = $LASTEXITCODE
@@ -108,17 +109,8 @@ function Invoke-Interactive([string] $Exe, [string[]] $Arguments, [string] $What
   }
   if ($p.ExitCode -ne 0) { throw "$What failed (exit code $($p.ExitCode))" }
 }
-function Format-CliError([string] $Text, [int] $MaxLines = 20) {
-  # what a failed command printed: secrets blanked, empty lines dropped, at most $MaxLines lines
-  $t = $Text -replace '(?i)(--(?:client-)?(?:secret|password)\s+|(?:client_secret|clientsecret|password|pwd|sig)\s*[=:]\s*"?)[^\s"&]+', '$1***'
-  $secretFile = Join-Path (Join-Path $PSScriptRoot 'out') 'connector-client-secret.txt'
-  if (Test-Path $secretFile) { $known = "$(Get-Content -Raw $secretFile)".Trim(); if ($known.Length -ge 8) { $t = $t.Replace($known, '***') } }
-  $lines = @($t -split "\r?\n" | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ })
-  if (-not $lines) { return '(the command printed nothing - run it yourself with --debug to see why)' }
-  if ($lines.Count -gt $MaxLines) { $lines = @($lines | Select-Object -First $MaxLines) + "... ($($lines.Count - $MaxLines) more lines not shown)" }
-  $lines -join "`n"
-}
-function Get-Reason($Err) { (Format-CliError "$Err" 3) -replace "`n", ' | ' }   # short, one line, still with what the command said
+. (Join-Path $PSScriptRoot 'Common.AzCli.ps1')      # Invoke-AzCli, error text + explanations, private extension folder
+Initialize-AzExtensionDir
 function Test-Cli { try { Invoke-Cli @args | Out-Null; $true } catch { $false } }
 function Test-Command([string] $Name) { [bool](Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue) }
 function Test-Answer([string] $Value, [scriptblock] $Validate) {
@@ -138,6 +130,7 @@ function Read-Answer([string] $Question, [string] $Default, [scriptblock] $Valid
     $problem = Test-Answer $answer $Validate
     if (-not $problem) { return $answer }
     Write-Host "   Not accepted: $problem" -ForegroundColor Yellow
+    if ($try -ge 2 -and $Default) { Write-Host "   Press Enter to accept the default ($Default)." -ForegroundColor Cyan }
   }
   Stop-Install "No usable answer for '$Question' after 5 attempts." 'Start the installer again, or put the value in a config file (install.config.example.json).'
 }
@@ -186,6 +179,7 @@ function Get-Setting([string] $Name, $ParameterValue, $Default) {
   # precedence: command line > config file > default
   if ($null -ne $ParameterValue -and "$ParameterValue" -ne '' -and -not ($ParameterValue -is [switch] -and -not $ParameterValue)) { return $ParameterValue }
   if ($script:Config.Contains($Name) -and $null -ne $script:Config[$Name]) { return $script:Config[$Name] }
+  if ($script:Reuse -and $script:Reuse.Contains($Name) -and $null -ne $script:Reuse[$Name] -and "$($script:Reuse[$Name])" -ne '') { return $script:Reuse[$Name] }   # answers of the previous failed run
   $Default
 }
 function Get-State { if (Test-Path $stateFile) { Get-Content -Raw $stateFile | ConvertFrom-Json -AsHashtable } else { @{ status = 'new'; done = @{}; data = @{} } } }
@@ -287,10 +281,12 @@ New-Item -ItemType Directory -Force $logDir, $outDir | Out-Null
 $transcript = Join-Path $logDir ("install-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
 try { Start-Transcript -Path $transcript | Out-Null } catch { Write-Warning "No transcript: $_" }
 $script:State = Get-State
+$script:PreviousStatus = $script:State.status
+$script:Reuse = @{}
 $script:Resuming = ($script:State.status -eq 'failed') -and -not $Force -and -not $Uninstall -and -not $PreflightOnly
 if (-not $script:Resuming) { $script:State.done = @{} }
 $script:State.status = 'failed'      # until the last step says otherwise
-$summary = [ordered]@{ version = '2.3.3'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
+$summary = [ordered]@{ version = '2.3.4'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
 $exitCode = 1
 $script:NextStep = $null
 Write-Host ''
@@ -331,6 +327,13 @@ try {
       Invoke-Interactive az @('login', '--output', 'none') 'Azure sign-in'
       if (-not (Test-Cli az account show)) { Stop-Install 'Azure sign-in did not complete.' 'Run "az login" in this window, check it lists your subscription, then run the installer again.' }
     }
+    # ---- a failed run left its (non-secret) answers behind: continue with them instead of asking everything again
+    $script:Earlier = if ($script:PreviousStatus -eq 'failed' -and $script:State.data -and $script:State.data.answers) { $script:State.data.answers } else { $null }
+    if ($script:Earlier -and -not $Unattended) {
+      Write-Host '   The previous run did not finish. Its answers:' -ForegroundColor Cyan
+      Write-Host "     subscription $($script:Earlier.subscriptionId) | prefix $($script:Earlier.prefix) | region $($script:Earlier.location) | environments $(@($script:Earlier.environments) -join ', ')" -ForegroundColor Cyan
+      if (Read-YesNo 'Continue the previous run with the same answers?' $true) { $script:Reuse = $script:Earlier }
+    }
     Write-Wait 'reading your Azure subscriptions and regions'
     $subs = @(Invoke-Cli az account list --query "[?state=='Enabled'].{name:name, id:id, tenantId:tenantId}" -o json | ConvertFrom-Json)
     if (-not $subs) { Stop-Install 'No enabled Azure subscription is visible to this account.' 'Sign in with an account that has a subscription: az login --tenant <tenant>' }
@@ -339,7 +342,7 @@ try {
     Invoke-Cli az account set --subscription $script:Sub | Out-Null
     $script:Me = Invoke-Cli az ad signed-in-user show --query "{id:id, upn:userPrincipalName}" -o json | ConvertFrom-Json
     # every value is checked the moment it is read (typed, config file or command line), not later in preflight
-    $script:PrefixValue = Resolve-Value 'Prefix' (Get-Setting 'prefix' $Prefix $null) 'Short name prefix for all resources, 3-12 lowercase letters/digits, e.g. aztfmcp' 'aztfmcp' {
+    $script:PrefixValue = Resolve-Value 'Prefix' (Get-Setting 'prefix' $Prefix $null) 'Short name prefix for all resources, 3-12 lowercase letters/digits (it becomes part of storage, registry and app names, which Azure keeps short), e.g. aztfmcp' 'aztfmcp' {
       param($v) if ($v -cnotmatch '^[a-z][a-z0-9]{2,11}$') { 'use 3-12 lowercase letters or digits, starting with a letter, for example aztfmcp.' }
     } 'Set "prefix" to 3-12 lowercase letters or digits, starting with a letter, for example aztfmcp.'
     $script:Regions = @()
@@ -364,12 +367,12 @@ try {
     $script:Envs = @($envs -split '[,\s]+' | Where-Object { $_ })
     $script:Apply = [bool](Get-Setting 'enableApply' $EnableApply $false)
     $script:Destroy = [bool](Get-Setting 'enableDestroy' $EnableDestroy $false)
-    if (-not $Unattended -and -not $ConfigFile -and -not $EnableApply -and -not $PreflightOnly -and -not $Uninstall) {
+    if (-not $Unattended -and -not $ConfigFile -and -not $EnableApply -and -not $PreflightOnly -and -not $Uninstall -and $script:Reuse.Count -eq 0) {
       $script:Apply = Read-YesNo 'Allow approved changes now? (n = plan-only first, recommended)' $false
       if ($script:Apply) { $script:Destroy = Read-YesNo 'Also allow approved destroys?' $false }
     }
     $script:Approver2 = Get-Setting 'secondApproverUpn' $SecondApproverUpn $null
-    if (-not $script:Approver2 -and -not $Unattended -and -not $PreflightOnly -and -not $Uninstall -and -not $ApproverGroupId) {
+    if (-not $script:Approver2 -and -not $Unattended -and -not $PreflightOnly -and -not $Uninstall -and -not $ApproverGroupId -and $script:Reuse.Count -eq 0) {
       $script:Approver2 = Read-Answer 'Sign-in name (e-mail style, name@company.com) of a second person who may approve; empty = add later' '' {
         param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { 'that is not a sign-in name; it looks like name@company.com.' }
       }
@@ -391,6 +394,31 @@ try {
       } catch {
         Write-Warning "Power Platform: could not list or select an environment ($(Get-Reason $_)). The connector step will be skipped."
       }
+    }
+    # ---- different answers than the failed run: that is a SECOND installation, never a continuation
+    $e = $script:Earlier
+    if ($e -and -not $Uninstall -and ($e.prefix -ne $script:PrefixValue -or $e.subscriptionId -ne $script:Sub)) {
+      Write-Host ''
+      Write-Host ' DIFFERENT ANSWERS THAN THE PREVIOUS (UNFINISHED) RUN ' -ForegroundColor Black -BackgroundColor Yellow
+      Write-Host "   before: subscription $($e.subscriptionId), prefix $($e.prefix)      now: subscription $($script:Sub), prefix $($script:PrefixValue)" -ForegroundColor Yellow
+      Write-Host "   Continuing creates a SECOND, separate set of resources. The earlier run may have left behind (subscription $($e.subscriptionId)):" -ForegroundColor Yellow
+      Write-Host "     - resource groups rg-$($e.prefix) and $(@($e.environments | ForEach-Object { "rg-$($e.prefix)-$_" }) -join ', ') (locked ones carry the lock 'tfmcp-do-not-delete')" -ForegroundColor Yellow
+      Write-Host "     - custom roles 'Azure Terraform MCP Plan ($($e.prefix))', '... Apply ($($e.prefix))', '... Apply protected ($($e.prefix))'" -ForegroundColor Yellow
+      Write-Host "     - Entra app registrations $($e.prefix)-api, $($e.prefix)-connector, $($e.prefix)-approval" -ForegroundColor Yellow
+      Write-Host "   Remove them with:  Install.cmd -Uninstall -Prefix $($e.prefix) -SubscriptionId $($e.subscriptionId)   (it prints the commands for what it does not delete itself)" -ForegroundColor Yellow
+      Write-Host "   Or continue the earlier run instead: start the installer again and answer Y to 'Continue the previous run with the same answers?'" -ForegroundColor Yellow
+      if (-not $Unattended -and -not $PreflightOnly -and -not (Read-YesNo "Create a second, separate installation with prefix '$($script:PrefixValue)'?" $false)) {
+        Stop-Install 'Stopped: the answers differ from the previous unfinished run.' "Start the installer again and continue the previous run (prefix $($e.prefix)), or uninstall it first: Install.cmd -Uninstall -Prefix $($e.prefix) -SubscriptionId $($e.subscriptionId)"
+      }
+      $script:Resuming = $false; $script:State.done = @{ 'Prerequisites' = (Get-Date).ToString('s') }; $script:State.data = @{}      # nothing of the other installation is reused
+    } elseif ($e -and -not $Uninstall -and $e.location -and $e.location -ne $script:LocationValue) {
+      Write-Warning "The previous unfinished run used region $($e.location); resource groups that already exist stay there and Azure refuses to re-create them in $($script:LocationValue)."
+      if ($Unattended -or (Read-YesNo "Keep the earlier region $($e.location)? (recommended)" $true)) { $script:LocationValue = $e.location }
+    }
+    if (-not $PreflightOnly -and -not $Uninstall) {
+      # no secrets here: only what is needed to continue this run
+      $script:State.data.answers = @{ subscriptionId = $script:Sub; prefix = $script:PrefixValue; location = $script:LocationValue; environments = @($script:Envs)
+        enableApply = $script:Apply; enableDestroy = $script:Destroy; secondApproverUpn = $script:Approver2; ppEnvironment = $(if ($script:PpEnv) { $script:PpEnv.url }) }
     }
     Write-Host "   subscription $($script:Sub) | prefix $($script:PrefixValue) | region $($script:LocationValue) | environments $($script:Envs -join ', ')" -ForegroundColor Gray
     Write-Host "   apply=$($script:Apply) destroy=$($script:Destroy) | Power Platform environment: $(if ($script:PpEnv) { $script:PpEnv.name } else { '(none)' })" -ForegroundColor Gray
@@ -453,19 +481,31 @@ try {
     if ($regions -contains $script:LocationValue.ToLower()) { Add-Check 'Container Apps available in region' 'PASS' $script:LocationValue }
     else { Add-Check 'Container Apps available in region' 'FAIL' $script:LocationValue "Choose another region, for example: $(($regions | Select-Object -First 6) -join ', ')" }
 
-    # the deployment needs the containerapp CLI extension: find out NOW, not after the groups were created
+    # The deployment needs the container app commands: LOAD them now (az containerapp env create -h: this reads every
+    # installed extension, without network), not after the groups and roles were created. The scripts use their own
+    # extensions folder, so a broken %USERPROFILE%\.azure\cliextensions cannot stop the run.
     $cliVersion = ''; try { $cliVersion = "$((Invoke-Cli az version -o json | ConvertFrom-Json).'azure-cli')" } catch { }
     $cliOld = $cliVersion -match '^(\d+)\.(\d+)' -and ([int]$Matches[1] -lt 2 -or ([int]$Matches[1] -eq 2 -and [int]$Matches[2] -lt 60))
+    $extDir = $env:AZURE_EXTENSION_DIR
     if ($cliOld) { Add-Check 'Azure CLI extensions' 'FAIL' "Azure CLI $cliVersion is older than 2.60" 'Run: winget upgrade Microsoft.AzureCLI   (or: az upgrade). Open a NEW terminal and run the installer again.' }
-    elseif (Test-Cli az extension show --name containerapp) { Add-Check 'Azure CLI extensions' 'PASS' "Azure CLI $cliVersion, containerapp extension installed" }
     else {
-      Write-Wait 'checking that the containerapp CLI extension can be downloaded'
-      try {
-        $n = Invoke-Cli az extension list-available --query "[?name=='containerapp'] | length(@)" -o tsv
-        if ("$n" -match '^[1-9]') { Add-Check 'Azure CLI extensions' $(if ($cliVersion) { 'PASS' } else { 'WARN' }) "Azure CLI $(if ($cliVersion) { $cliVersion } else { '(version unknown)' }); containerapp extension is not installed yet and can be downloaded" 'It is installed in the deployment step. To do it now: az extension add --name containerapp --upgrade --yes' }
-        else { Add-Check 'Azure CLI extensions' 'FAIL' 'the extension index does not offer containerapp for this Azure CLI' 'Run: winget upgrade Microsoft.AzureCLI   then: az extension add --name containerapp --upgrade --yes' }
-      } catch {
-        Add-Check 'Azure CLI extensions' 'FAIL' "containerapp is not installed and the extension index cannot be read: $((Format-CliError ("$_" -replace '^[^\n]*\n', '') 3) -replace "`n", ' | ')" 'Usual causes: proxy / TLS inspection (set HTTPS_PROXY and REQUESTS_CA_BUNDLE=<company root certificate .pem>), or the firewall blocks azcliprod.blob.core.windows.net. Make this work, then re-run: az extension add --name containerapp --upgrade --yes'
+      Write-Wait 'loading the Azure CLI container app commands'
+      $ready = Get-ContainerAppReadiness
+      if ($ready.ok) { Add-Check 'Azure CLI extensions' 'PASS' "Azure CLI $cliVersion; container app commands load$(if ($ready.repaired) { ' (the private extensions folder was unreadable and has been emptied)' }); extensions folder: $extDir" }
+      elseif ($ready.missing) {
+        Write-Wait 'this Azure CLI has no built-in container app commands: checking that the containerapp extension can be downloaded'
+        try {
+          $n = Invoke-Cli az extension list-available --query "[?name=='containerapp'] | length(@)" -o tsv
+          if ("$n" -match '^[1-9]') { Add-Check 'Azure CLI extensions' 'PASS' "Azure CLI $cliVersion; the containerapp extension is not installed yet and can be downloaded" "It is installed into $extDir in the deployment step." }
+          else { Add-Check 'Azure CLI extensions' 'FAIL' 'the extension index does not offer containerapp for this Azure CLI' 'Run: winget upgrade Microsoft.AzureCLI   (2.84 has the container app commands built in), open a NEW terminal, run the installer again.' }
+        } catch {
+          Add-Check 'Azure CLI extensions' 'FAIL' "containerapp is not installed and the extension index cannot be read: $(Get-Reason ("$_" -replace '^[^\n]*\n', ''))" 'Easiest: winget upgrade Microsoft.AzureCLI (2.84 has the container app commands built in). Otherwise: proxy / TLS inspection (set HTTPS_PROXY and REQUESTS_CA_BUNDLE=<company root certificate .pem>), or the firewall blocks azcliprod.blob.core.windows.net.'
+        }
+      } else {
+        $permission = $ready.problem -match '(?i)PermissionError|\[Errno 13\]|Access is denied'
+        Add-Check 'Azure CLI extensions' 'FAIL' "the Azure CLI cannot load its commands: $(Get-Reason ($ready.problem -replace '^[^\n]*\n', ''))" $(if ($permission) {
+            "The CLI cannot read its extensions folder $extDir and it could not be emptied automatically. Close ALL other az / PowerShell windows, pause OneDrive sync and virus-scanner locks for that folder, then run:  takeown /f `"$extDir`" /r /d y   and   icacls `"$extDir`" /grant `"`${env:USERNAME}:(OI)(CI)F`" /t   and   Remove-Item -Recurse -Force `"$extDir`"   - then run the installer again."
+          } else { 'Run: winget upgrade Microsoft.AzureCLI   (or: az upgrade), open a NEW terminal, run the installer again. Details: az containerapp env create -h --debug' })
       }
     }
 
@@ -529,7 +569,7 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
 "@
     }
     $summary.result = if (@($script:Checks | Where-Object result -eq 'FAIL')) { 'preflight-failed' } else { 'preflight-ok' }
-    $script:State.status = 'new'; Save-State
+    $script:State.status = $(if ($script:PreviousStatus -eq 'failed') { 'failed' } else { 'new' }); Save-State      # a check-only run does not forget an unfinished install
     $exitCode = if ($summary.result -eq 'preflight-ok') { 0 } else { 2 }
     if ($exitCode -eq 0) { $script:NextStep = 'Preflight passed. Start the installer again without -PreflightOnly / -WhatIf to install.' }
     return

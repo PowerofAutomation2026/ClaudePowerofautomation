@@ -8,6 +8,7 @@ import sys
 
 work, scenario = pathlib.Path(sys.argv[1]), sys.argv[2]
 calls = [json.loads(line) for line in (work / f"{scenario}.log").read_text().splitlines() if line.strip()]
+calls = [c for c in calls if "-h" not in c]      # "containerapp env create -h" only loads the command table
 out = (work / f"{scenario}.out").read_text()
 SUB = "11111111-1111-1111-1111-111111111111"
 

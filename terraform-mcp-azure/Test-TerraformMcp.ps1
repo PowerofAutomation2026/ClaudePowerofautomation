@@ -25,6 +25,8 @@ param(
   [hashtable] $ExtraHeaders = @{}
 )
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'Common.AzCli.ps1')
+Initialize-AzExtensionDir      # same private Azure CLI extensions folder as the installer and the deploy script
 $failed = 0
 function Show([string] $What, [bool] $Ok, [string] $Detail = '') {
   if (-not $Ok) { $script:failed++ }

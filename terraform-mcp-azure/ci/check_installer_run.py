@@ -6,6 +6,7 @@ import sys
 
 work, name = pathlib.Path(sys.argv[1]), sys.argv[2]
 az = [json.loads(x) for x in (work / f"{name}.az.log").read_text().splitlines() if x.strip()]
+az = [c for c in az if "-h" not in c]      # "containerapp env create -h" only loads the command table
 pac = [json.loads(x) for x in (work / f"{name}.pac.log").read_text().splitlines() if x.strip()]
 out = re.sub(r"\x1b\[[0-9;]*m", "", (work / f"{name}.out").read_text())
 pp_file = work / f"{name}.pp.log"
@@ -109,7 +110,26 @@ if name == "blocked":
     expect(not changing and "Nothing has been changed yet" in out and "INSTALL STOPPED" in out, "failed preflight stops before any change")
     expect("FIX THESE AND RE-RUN (nothing has been changed)" in out and "-> Ask an Owner to run" in out, "one clear fix list")
     print("OK   blocked"); sys.exit(0)
-if name == "failure":
+if name == "brokenalways":
+    expect(not changing and summary["result"] == "preflight-failed", "found in preflight, before any change")
+    expect("FAIL  Azure CLI extensions - the Azure CLI cannot load its commands" in out and "Permission denied" in out, "the load test fails on the PermissionError")
+    expect("takeown /f" in out and "icacls" in out and "Close ALL other az / PowerShell windows" in out, "exact repair commands")
+    print("OK   brokenalways"); sys.exit(0)
+if name == "brokenprivate":
+    expect(summary["result"] == "preflight-ok" and "the private extensions folder was unreadable and has been emptied" in out and not (work / "azext" / "containerapp").exists(), "private folder repaired in preflight")
+    print("OK   brokenprivate"); sys.exit(0)
+if name == "prefstop":
+    expect("Continue the previous run with the same answers?" in out and "DIFFERENT ANSWERS THAN THE PREVIOUS (UNFINISHED) RUN" in out, "offer + warning")
+    for text in ("rg-aztfmcp and rg-aztfmcp-dev, rg-aztfmcp-test, rg-aztfmcp-prod", "'Azure Terraform MCP Plan (aztfmcp)'", "aztfmcp-api, aztfmcp-connector, aztfmcp-approval",
+                 "Install.cmd -Uninstall -Prefix aztfmcp -SubscriptionId 11111111-1111-1111-1111-111111111111", "SECOND, separate set of resources"):
+        expect(text in out, f"the warning names what the earlier prefix left behind: {text}")
+    expect(not changing and "INSTALL STOPPED" in out and not find(az, "role", "assignment", "list"), "declined: nothing is created, stops before preflight")
+    expect(json.loads((work / ".deploy-state" / "install-state.json").read_text())["data"]["answers"]["prefix"] == "aztfmcp", "the earlier answers are kept for the next run")
+    print("OK   prefstop"); sys.exit(0)
+if name in ("failure", "wizfail", "prefail"):
+    answers = json.loads((work / ".deploy-state" / "install-state.json").read_text())["data"]["answers"]
+    expect(answers["prefix"] == "aztfmcp" and answers["location"] == "eastus2" and answers["subscriptionId"].count("-") == 4 and "secret" not in json.dumps(answers).lower().replace("secondapproverupn", ""), f"non-secret answers saved for the resume: {answers}")
+if name in ("failure", "wizfail", "prefail"):
     expect("INSTALL STOPPED" in out and "run the installer again" in out and len(find(az, "ad", "group", "create")) == 4, "failure after the groups step")
     expect(json.loads((work / ".deploy-state" / "install-state.json").read_text())["status"] == "failed", "state says failed")
     expect(summary.get("result") == "failed" and "simulated failure" in summary.get("error", ""), "summary records the error")
@@ -148,9 +168,9 @@ else:
     expect("Sign-in mode: Manual" in setup and "Dynamic discovery" not in setup.split("## Alternative")[0], "agent-setup.md for manual mode")
 expect(not find(pac, "connector", "create") or "--api-definition-file" in find(pac, "connector", "create")[0], "pac arguments")
 
-if name in ("install", "install2", "resume", "extresume", "wizard", "wizard2", "pacfail", "manualmode"):
+if name in ("install", "install2", "resume", "extresume", "wizresume", "wizard", "wizard2", "pacfail", "manualmode"):
     created = [opt(c, "--display-name") for c in find(az, "ad", "group", "create")]
-    if name not in ("resume", "extresume"):
+    if name not in ("resume", "extresume", "wizresume"):
         expect(sorted(created) == ["Azure Terraform MCP Admins", "Azure Terraform MCP Approvers", "Azure Terraform MCP Requesters", "Azure Terraform MCP Viewers"], f"groups created: {created}")
         adds = find(az, "ad", "group", "member", "add")
         expect(len(adds) == (3 if not name.startswith("wizard") else 2), f"installer added to admins+requesters, second approver to approvers ({len(adds)})")
@@ -193,9 +213,21 @@ if name == "ppsp":
 if name == "ppskip":
     expect(not pp and "not checked (skipped on request (-SkipPowerPlatformAdmin))" in out, "-SkipPowerPlatformAdmin bypasses the module")
 if name == "install":
-    expect("PASS  Azure CLI extensions - Azure CLI 2.67.0" in out and len(find(az, "extension", "add")) == 1, "extension checked in preflight and installed once")
+    expect("PASS  Azure CLI extensions - Azure CLI 2.67.0; container app commands load" in out and not find(az, "extension", "add"), "container app commands are load-tested in preflight; nothing is installed for a CLI that has them built in")
+    expect(str(work / "azext") in out, "the private extensions folder is named")
 if name == "rerun":
-    expect("containerapp extension installed" in out and not find(az, "extension", "add"), "an installed extension is not installed again")
+    expect("container app commands load" in out and not find(az, "extension", "add"), "no extension is installed on a re-run")
+if name == "brokenglobal":
+    expect("PASS  Azure CLI extensions" in out and not find(az, "extension", "add") and len(find(az, "containerapp", "create")) == 2, "an unreadable user extensions folder does not affect the run (private AZURE_EXTENSION_DIR)")
+if name == "wizresume":
+    expect("Continue the previous run with the same answers?" in out and "prefix aztfmcp | region eastus2 | environments dev" in out, "the previous answers are shown and offered")
+    expect("Short name prefix" not in out and "Azure region name" not in out and "Number (1-" not in out and "Allow approved changes" not in out, "nothing is asked again")
+    expect(summary["subscriptionId"] == "33333333-3333-3333-3333-333333333333" and summary["prefix"] == "aztfmcp" and summary["environments"] == ["dev"], "same answers used")
+    expect(opt(find(pac, "connector", "create")[0], "--environment") == "https://platform.crm.dynamics.com", "same Power Platform environment")
+if name == "prefsecond":
+    expect("DIFFERENT ANSWERS THAN THE PREVIOUS (UNFINISHED) RUN" in out and summary["prefix"] == "other1", "confirmed: a second installation with the new prefix")
+    expect("already done in the previous (failed) run - skipped" not in out, "no step of the other installation is skipped")
+    expect(any(opt(c, "-n") == "rg-other1" for c in find(az, "group", "create")) and not find(az, "ad", "group", "create"), "new resource group; the Entra groups are reused by name")
 if name == "wizard2":
     for msg in ("use 3-12 lowercase letters", "'y' looks like a yes/no answer", "a region is one word", "this subscription has no region with that name", "'Dev', 'Env' is not usable", "Please answer y or n", "'yes' looks like a yes/no answer", "Type a number from 1 to 2"):
         expect(msg in out, f"re-prompt message: {msg}")

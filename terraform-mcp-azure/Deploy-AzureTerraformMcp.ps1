@@ -98,41 +98,15 @@ $env:AZURE_CORE_LOGIN_EXPERIENCE_V2 = 'off'
 # ---------------------------------------------------------------------------------------------
 # az wrapper. NOTE: it must NOT be called "Az" - PowerShell command names are case-insensitive and a
 # function wins over an executable, so `function Az { & az ... }` calls itself forever.
-$script:AzExe = $null
-function Format-CliError([string] $Text, [int] $MaxLines = 20) {
-  # what a failed command printed: secrets blanked, empty lines dropped, at most $MaxLines lines
-  $t = $Text -replace '(?i)(--(?:client-)?(?:secret|password)\s+|(?:client_secret|clientsecret|password|pwd|sig)\s*[=:]\s*"?)[^\s"&]+', '$1***'
-  $secretFile = Join-Path (Join-Path $PSScriptRoot 'out') 'connector-client-secret.txt'
-  if (Test-Path $secretFile) { $known = "$(Get-Content -Raw $secretFile)".Trim(); if ($known.Length -ge 8) { $t = $t.Replace($known, '***') } }
-  $lines = @($t -split "\r?\n" | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ })
-  if (-not $lines) { return '(the command printed nothing - run it yourself with --debug to see why)' }
-  if ($lines.Count -gt $MaxLines) { $lines = @($lines | Select-Object -First $MaxLines) + "... ($($lines.Count - $MaxLines) more lines not shown)" }
-  $lines -join "`n"
-}
-function Get-Reason($Err) { (Format-CliError "$Err" 3) -replace "`n", ' | ' }   # short, one line, still with what the command said
-function Invoke-AzCli {
-  # Runs az, throws on a non-zero exit code, returns stdout only (warnings on stderr never end up in values).
-  if (-not $script:AzExe) { $script:AzExe = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
-  $previous = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  try { $all = $null | & $script:AzExe @args 2>&1 } finally { $ErrorActionPreference = $previous }
-  $code = $LASTEXITCODE
-  $stdout = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
-  if ($code -ne 0) {
-    $stderr = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
-    throw "az $($args[0..([Math]::Min(3, $args.Count - 1))] -join ' ') ... failed (exit $code):`n$(Format-CliError "$stderr`n$stdout")"
-  }
-  $stdout.Trim()
-}
-function Test-AzCli {
-  # $true when the az command succeeds (used for "does it exist?" checks). Never throws.
-  try { Invoke-AzCli @args | Out-Null; $true } catch { $false }
-}
+# The wrapper itself (Invoke-AzCli, Test-AzCli, error text, private extension folder) lives in Common.AzCli.ps1.
+. (Join-Path $PSScriptRoot 'Common.AzCli.ps1')
+Initialize-AzExtensionDir
 function Invoke-WithRetry([scriptblock] $Action, [string] $What, [int] $Attempts = 8, [int] $DelaySeconds = 30) {
   for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
     try { return (& $Action) }
     catch {
-      if ($attempt -eq $Attempts) { throw }
+      # waiting does not help when the CLI itself is broken or the command line is wrong
+      if ($attempt -eq $Attempts -or "$_" -match '(?i)PermissionError|unexpected error|unrecognized arguments|is misspelled|WHAT THIS MEANS: (The Azure CLI|Your account|The TLS)') { throw }
       Write-Host "   waiting for Azure ($What, attempt $attempt of $Attempts): $(Get-Reason $_)" -ForegroundColor DarkGray
       Start-Sleep -Seconds $DelaySeconds
     }
@@ -170,43 +144,51 @@ if (-not (Get-Command az -CommandType Application -ErrorAction SilentlyContinue)
   } else { throw 'Install Azure CLI first: https://aka.ms/installazurecli' }
 }
 function Install-AzExtension([string] $Name) {
-  # Present -> nothing to do. Otherwise: add; on failure remove a possibly broken copy and add again; then a last
-  # attempt without preview versions. A final failure shows the real az error and the usual causes with commands.
+  # Azure CLI 2.84 has the container app commands built in, so normally NOTHING is installed: the commands are loaded
+  # once (-h, no network) with the private, empty extensions folder. Only a CLI without them gets the extension -
+  # into the private folder: add; on failure remove a partial copy and add again; then once more without previews.
   $cliVersion = ''
   try { $cliVersion = "$((Invoke-AzCli version -o json | ConvertFrom-Json).'azure-cli')" } catch { }
   if ($cliVersion -match '^(\d+)\.(\d+)' -and ([int]$Matches[1] -lt 2 -or ([int]$Matches[1] -eq 2 -and [int]$Matches[2] -lt 60))) {
     throw "Azure CLI $cliVersion is too old for the $Name extension (2.60 or newer is needed).`nFix: winget upgrade Microsoft.AzureCLI   (or: az upgrade), open a NEW terminal, run the installer again."
   }
-  if (Test-AzCli extension show --name $Name) { Write-Host "   Azure CLI extension '$Name' is installed" -ForegroundColor DarkGray; return }
-  Write-Host "   installing the Azure CLI extension '$Name' (downloads from azcliprod.blob.core.windows.net; up to a few minutes) ..." -ForegroundColor DarkGray
+  $ready = Get-ContainerAppReadiness
+  if ($ready.repaired) { Write-Host "   the private Azure CLI extensions folder was unreadable and has been emptied ($($env:AZURE_EXTENSION_DIR))" -ForegroundColor Yellow }
+  if ($ready.ok) { Write-Host "   container app commands load (Azure CLI $cliVersion; extensions folder: $(if ($env:AZURE_EXTENSION_DIR) { $env:AZURE_EXTENSION_DIR } else { 'default' }))" -ForegroundColor DarkGray; return }
+  if (-not $ready.missing) { throw "The Azure CLI cannot load its container app commands.`n$($ready.problem)" }
+  Write-Host "   this Azure CLI has no built-in container app commands: installing the '$Name' extension into $($env:AZURE_EXTENSION_DIR) (download; up to a few minutes) ..." -ForegroundColor DarkGray
   $errors = @()
   foreach ($attempt in @(@('--upgrade', '--yes', '--only-show-errors'), @('--upgrade', '--yes', '--only-show-errors'), @('--upgrade', '--yes', '--allow-preview', 'false'))) {
-    try { Invoke-AzCli extension add --name $Name @attempt | Out-Null; return }
+    try { Invoke-AzCli extension add --name $Name @attempt | Out-Null; $errors = @(); break }
     catch {
       $errors += "$_"
       if ($errors.Count -eq 1) { Write-Host "   first attempt failed; removing any partial copy and trying again ..." -ForegroundColor Yellow; try { Invoke-AzCli extension remove --name $Name | Out-Null } catch { } }
     }
+  }
+  if (-not $errors) {
+    $problem = Test-ContainerAppCommands
+    if (-not $problem) { return }
+    $errors = @($problem)
   }
   $extDir = if ($env:AZURE_EXTENSION_DIR) { $env:AZURE_EXTENSION_DIR } elseif ($IsWindows) { '%USERPROFILE%\.azure\cliextensions' } else { '~/.azure/cliextensions' }
   throw @"
 The Azure CLI extension '$Name' could not be installed (Azure CLI $cliVersion). What az said:
 $(Format-CliError ($errors[-1] -replace '^az extension add[^\n]*\n', '') 12)
 Likely causes, most common first:
-  1. Old Azure CLI:            winget upgrade Microsoft.AzureCLI      (then open a NEW terminal)
-  2. Broken or locked copy:    close other az / PowerShell windows, delete the folder $extDir\$Name, then: az extension add --name $Name --upgrade --yes
+  1. Old Azure CLI:            winget upgrade Microsoft.AzureCLI      (then open a NEW terminal) - 2.84 needs no extension at all
+  2. Broken or locked copy:    close other az / PowerShell windows, delete the folder $extDir, run the installer again
   3. Proxy / TLS inspection:   set HTTPS_PROXY, and REQUESTS_CA_BUNDLE to your company root certificate (.pem); test: az extension list-available --query "[?name=='$Name'].version | [0]"
   4. Blocked download:         allow azcliprod.blob.core.windows.net, pypi.org and files.pythonhosted.org on the firewall
   5. See the full reason:      az extension add --name $Name --upgrade --yes --debug
-When 'az extension show --name $Name' works, run the installer again.
 "@
 }
-Write-Host 'Checking the Azure CLI, its containerapp extension and your sign-in ...' -ForegroundColor DarkGray
+Write-Host 'Checking the Azure CLI, its container app commands and your sign-in ...' -ForegroundColor DarkGray
 Install-AzExtension 'containerapp'
 if (-not (Test-AzCli account show)) {
   # not captured, so the browser / device-code message of az login is visible
   Write-Host 'Not signed in to Azure: a browser window (or a code to type at a web page) appears now.' -ForegroundColor Cyan
-  if (-not $script:AzExe) { $script:AzExe = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
-  & $script:AzExe login --output none
+  $azLogin = @(Resolve-AzCommand); $azLoginExe = $azLogin[0]; $azLoginFirst = @($azLogin | Select-Object -Skip 1)
+  & $azLoginExe @azLoginFirst login --output none
   if ($LASTEXITCODE -ne 0) { throw 'az login failed. Run "az login" yourself, then run this script again.' }
 }
 Invoke-AzCli account set --subscription $SubscriptionId | Out-Null
@@ -216,7 +198,16 @@ if ($Destroy) {
   Write-Host "Deleting $rg (MCP, state storage, logs) and the app registrations. Workload resource groups are NOT deleted." -ForegroundColor Yellow
   if (Test-AzCli lock show --name $lockName --resource-group $rg) { Invoke-AzCli lock delete --name $lockName --resource-group $rg | Out-Null }
   Invoke-AzCli group delete -n $rg --yes --no-wait | Out-Null
-  Write-Host 'Not removed: locks/policies on workload resource groups and the custom role definitions (remove them deliberately).' -ForegroundColor Yellow
+  Write-Host @"
+Removed: the lock on $rg (then the group itself, in the background) and the three app registrations.
+NOT removed - they hold YOUR workloads. To remove them deliberately, per environment resource group (default name rg-$Prefix-<env>):
+  az lock delete --name $lockName --resource-group rg-$Prefix-<env>        (only locked environments, e.g. prod)
+  az group delete --name rg-$Prefix-<env> --yes
+and the custom roles (after their resource groups are gone):
+  az role definition delete --name "Azure Terraform MCP Plan ($Prefix)" --custom-role-only true
+  az role definition delete --name "Azure Terraform MCP Apply ($Prefix)" --custom-role-only true
+  az role definition delete --name "Azure Terraform MCP Apply protected ($Prefix)" --custom-role-only true
+"@ -ForegroundColor Yellow
   foreach ($n in "$Prefix-api", "$Prefix-connector", "$Prefix-approval") {
     $id = Invoke-AzCli ad app list --display-name $n --query '[0].appId' -o tsv
     if ($id) { Invoke-AzCli ad app delete --id $id | Out-Null }

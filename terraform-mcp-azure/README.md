@@ -105,6 +105,13 @@ preflight checks, creates the Entra groups, deploys to Azure, creates the Power 
 runs the smoke test and writes `out/install-summary.md`. `Install.cmd -PreflightOnly` changes nothing;
 `-Unattended -ConfigFile install.config.json` is for pipelines; `-Uninstall` removes the server.
 
+**v2.3.4:** fixes `PermissionError ... cliextensions\containerapp\...azext_metadata.json` at stage 5/9: the scripts use
+a private Azure CLI extensions folder and the CLI's built-in container app commands, preflight loads those commands for
+real, known error classes are explained in plain language before the raw text, a failed run keeps its answers
+("Continue the previous run with the same answers?"), and a changed prefix is flagged as a second installation.
+On Windows the scripts call the CLI's `python.exe -IBm azure.cli` directly instead of `az.cmd` (no cmd.exe quoting
+or length limits); `AZTFMCP_AZ_VIA_CMD=1` switches that off. Not run on Windows by the author.
+
 **v2.3.3:** fixes the Graph error at stage 3/9 (`preAuthorizedApplications ... Permission Id that cannot be found`):
 app registrations are configured in two steps with retries for Entra ID replication; the connector app is
 pre-authorized on the API app (no tenant-wide admin consent needed), the Azure CLI only with `-AllowAzureCliClient`.

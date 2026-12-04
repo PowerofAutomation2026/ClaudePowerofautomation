@@ -64,6 +64,29 @@ def answer(value):
 
 
 SUB = "11111111-1111-1111-1111-111111111111"
+# ---- container app commands and the extensions folder (v2.3.4)
+#  * FAKE_AZ_BROKEN_GLOBAL_EXT=1: the user's own extensions folder is unreadable - every containerapp command crashes
+#    with the real traceback UNLESS a private folder is used (AZURE_EXTENSION_DIR set).
+#  * a file "<AZURE_EXTENSION_DIR>/containerapp/unreadable" breaks the private folder until it is removed;
+#    FAKE_AZ_BROKEN_ALWAYS=1 cannot be repaired.
+#  * FAKE_AZ_NO_CORE_CONTAINERAPP=1: an older CLI without built-in container app commands (needs the extension).
+ext_dir = os.environ.get("AZURE_EXTENSION_DIR", "")
+if words[:1] == ["containerapp"]:
+    broken = (os.environ.get("FAKE_AZ_BROKEN_ALWAYS") or (os.environ.get("FAKE_AZ_BROKEN_GLOBAL_EXT") and not ext_dir)
+              or (ext_dir and os.path.exists(os.path.join(ext_dir, "containerapp", "unreadable"))))
+    if broken:
+        shown = os.path.join(ext_dir or r"C:\Users\KOKO\.azure\cliextensions", "containerapp", "azext_containerapp", "azext_metadata.json")
+        sys.stderr.write("ERROR: The command failed with an unexpected error. Here is the traceback:\n"
+                         f"ERROR: [Errno 13] Permission denied: '{shown}'\nTraceback (most recent call last):\n"
+                         '  File "azure/cli/core/__init__.py", line 409, in _update_command_table_from_extensions\n'
+                         '  File "azure/cli/core/extension/__init__.py", line 164, in get_metadata\n'
+                         f"PermissionError: [Errno 13] Permission denied: '{shown}'\n")
+        sys.exit(1)
+    if os.environ.get("FAKE_AZ_NO_CORE_CONTAINERAPP") and "extension|containerapp" not in state:
+        sys.stderr.write("ERROR: 'containerapp' is misspelled or not recognized by the system.\n")
+        sys.exit(2)
+if "-h" in args or "--help" in args:
+    answer("fake help")
 url = opt("--url", "--uri") or ""
 if words[:1] == ["version"]:
     answer(json.dumps({"azure-cli": os.environ.get("FAKE_AZ_VERSION", "2.67.0"), "extensions": {}}))
