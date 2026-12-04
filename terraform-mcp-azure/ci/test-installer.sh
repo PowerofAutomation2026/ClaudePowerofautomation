@@ -65,4 +65,6 @@ run badregion 1 -Unattended -ConfigFile ./bad.config.json
 run badprefix 1 "${CFG[@]}" -Prefix "My-Prefix"
 fresh p; FAKE_AZ_LOGGED_OUT=1 FAKE_AZ_LOGIN_HANGS=1 AZTFMCP_SIGNIN_TIMEOUT_SECONDS=3 run loginhang 1 "${INT[@]}"
 FAKE_AZ_LOGGED_OUT=1 run loggedout 1 "${CFG[@]}"
+fresh q; FAKE_PAC_LOGGED_OUT=1 run pacsignin 0 "${INT[@]}" -PreflightOnly
+FAKE_PAC_LOGGED_OUT=1 run pacloggedout 0 "${CFG[@]}" -PreflightOnly
 echo "ALL INSTALLER CHECKS PASSED"

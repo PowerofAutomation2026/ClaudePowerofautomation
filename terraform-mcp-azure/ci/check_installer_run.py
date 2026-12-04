@@ -69,6 +69,12 @@ if name == "blockedafterdlp":
     expect("Fix the 1 item(s)" in last, "the last line says to fix and re-run")
     print("OK   blockedafterdlp"); sys.exit(0)
 
+if name == "pacsignin":
+    expect(find(pac, "auth", "create") and "Power Platform sign-in: a browser window" in out and summary["result"] == "preflight-ok", "pac auth create is announced and run in the foreground")
+    print("OK   pacsignin"); sys.exit(0)
+if name == "pacloggedout":
+    expect(not find(pac, "auth", "create") and "pac is not signed in" in out and summary["result"] == "preflight-ok", "unattended never starts pac auth create")
+    print("OK   pacloggedout"); sys.exit(0)
 if name in ("preflight", "whatif", "badpreflight"):
     expect(not changing and not find(pac, "connector", "create"), "preflight changes nothing")
     expect("PASS  Subscription role" in out or "FAIL  Subscription role" in out, "PASS/FAIL list is printed")

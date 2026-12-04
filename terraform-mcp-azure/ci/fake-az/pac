@@ -17,6 +17,9 @@ cmd = " ".join(a for a in args[:2])
 if os.environ.get("FAKE_PAC_FAIL") and os.environ["FAKE_PAC_FAIL"] in cmd:
     sys.stderr.write(f"Error: simulated failure of pac {cmd}\n")
     sys.exit(1)
+if cmd == "auth list" and os.environ.get("FAKE_PAC_LOGGED_OUT"):
+    sys.stderr.write("No profiles were found on this computer.\n")
+    sys.exit(1)
 if cmd == "auth list":
     print("[1] * UNIVERSAL admin@contoso.com")
 elif cmd == "env list":
