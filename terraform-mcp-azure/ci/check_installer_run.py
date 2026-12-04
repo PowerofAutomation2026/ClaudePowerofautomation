@@ -75,6 +75,22 @@ if name == "pacsignin":
 if name == "pacloggedout":
     expect(not find(pac, "auth", "create") and "pac is not signed in" in out and summary["result"] == "preflight-ok", "unattended never starts pac auth create")
     print("OK   pacloggedout"); sys.exit(0)
+if name in ("oldcli", "extindex"):
+    expect(not changing and summary["result"] == "preflight-failed" and "FIX THESE AND RE-RUN" in out, "found in preflight, before any change")
+    if name == "oldcli":
+        expect("FAIL  Azure CLI extensions - Azure CLI 2.50.0 is older than 2.60" in out and "winget upgrade Microsoft.AzureCLI" in out, "old CLI: FAIL with the upgrade command")
+    else:
+        expect("FAIL  Azure CLI extensions - containerapp is not installed and the extension index cannot be read: ERROR: simulated failure of 'extension list-available'" in out and "REQUESTS_CA_BUNDLE" in out, "index not reachable: FAIL with the real az error")
+    print(f"OK   {name}"); sys.exit(0)
+if name == "extfail":
+    log_text = "".join(p.read_text() for p in logs)
+    for where, text in (("screen", out), ("log file", log_text)):
+        expect("ERROR: simulated failure of 'extension add'" in text, f"the real az error text is on the {where}")
+        expect("Likely causes" in text and "winget upgrade Microsoft.AzureCLI" in text and "files.pythonhosted.org" in text, f"likely causes with commands on the {where}")
+    expect(len(find(az, "extension", "add")) == 3 and len(find(az, "extension", "remove")) == 1, "add, remove + add, add without preview")
+    expect(len(find(az, "ad", "group", "create")) == 4 and not find(az, "group", "create") and not find(az, "containerapp", "create"), "stopped before any Azure resource")
+    expect("PASS  Azure CLI extensions" in out and "can be downloaded" in out, "preflight line present")
+    print("OK   extfail"); sys.exit(0)
 if name in ("preflight", "whatif", "badpreflight"):
     expect(not changing and not find(pac, "connector", "create"), "preflight changes nothing")
     expect("PASS  Subscription role" in out or "FAIL  Subscription role" in out, "PASS/FAIL list is printed")
@@ -128,14 +144,15 @@ else:
     expect("Sign-in mode: Manual" in setup and "Dynamic discovery" not in setup.split("## Alternative")[0], "agent-setup.md for manual mode")
 expect(not find(pac, "connector", "create") or "--api-definition-file" in find(pac, "connector", "create")[0], "pac arguments")
 
-if name in ("install", "install2", "resume", "wizard", "wizard2", "pacfail", "manualmode"):
+if name in ("install", "install2", "resume", "extresume", "wizard", "wizard2", "pacfail", "manualmode"):
     created = [opt(c, "--display-name") for c in find(az, "ad", "group", "create")]
-    if name != "resume":
+    if name not in ("resume", "extresume"):
         expect(sorted(created) == ["Azure Terraform MCP Admins", "Azure Terraform MCP Approvers", "Azure Terraform MCP Requesters", "Azure Terraform MCP Viewers"], f"groups created: {created}")
         adds = find(az, "ad", "group", "member", "add")
         expect(len(adds) == (3 if not name.startswith("wizard") else 2), f"installer added to admins+requesters, second approver to approvers ({len(adds)})")
     else:
         expect(not created and "already done in the previous (failed) run - skipped" in out, "resume skips the finished groups step")
+        expect(not find(az, "ad", "group", "member", "add") and len(find(az, "containerapp", "create")) == 2, "resume reuses the groups and continues with the Azure deployment")
 if name == "install":
     c = find(pac, "connector", "create")
     expect(len(c) == 1 and opt(c[0], "--solution-unique-name") == "AzureTerraformMcp" and opt(c[0], "--environment") == "https://platform.crm.dynamics.com", "connector created in the solution, in the chosen environment")
@@ -171,6 +188,10 @@ if name == "ppsp":
     expect("pp-s3cret-value" not in everything + out, "the service principal secret is in no output")
 if name == "ppskip":
     expect(not pp and "not checked (skipped on request (-SkipPowerPlatformAdmin))" in out, "-SkipPowerPlatformAdmin bypasses the module")
+if name == "install":
+    expect("PASS  Azure CLI extensions - Azure CLI 2.67.0" in out and len(find(az, "extension", "add")) == 1, "extension checked in preflight and installed once")
+if name == "rerun":
+    expect("containerapp extension installed" in out and not find(az, "extension", "add"), "an installed extension is not installed again")
 if name == "wizard2":
     for msg in ("use 3-12 lowercase letters", "'y' looks like a yes/no answer", "a region is one word", "this subscription has no region with that name", "'Dev', 'Env' is not usable", "Please answer y or n", "'yes' looks like a yes/no answer", "Type a number from 1 to 2"):
         expect(msg in out, f"re-prompt message: {msg}")

@@ -62,6 +62,25 @@ def answer(value):
 
 SUB = "11111111-1111-1111-1111-111111111111"
 url = opt("--url", "--uri") or ""
+if words[:1] == ["version"]:
+    answer(json.dumps({"azure-cli": os.environ.get("FAKE_AZ_VERSION", "2.67.0"), "extensions": {}}))
+if noun == "extension":
+    ext = f"extension|{name}"
+    if verb == "show":
+        if ext not in state:
+            sys.stderr.write(f"ERROR: The extension {name} is not installed.\n")
+            sys.exit(1)
+        answer("1.1.0b1")
+    if verb == "list-available":
+        answer("1")
+    if verb == "add":
+        state[ext] = True
+        save()
+        answer("")
+    if verb == "remove":
+        state.pop(ext, None)
+        save()
+        answer("")
 if words[:1] == ["login"]:
     if os.environ.get("FAKE_AZ_LOGIN_HANGS"):
         import time

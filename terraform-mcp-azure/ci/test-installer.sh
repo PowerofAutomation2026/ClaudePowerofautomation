@@ -65,6 +65,11 @@ run badregion 1 -Unattended -ConfigFile ./bad.config.json
 run badprefix 1 "${CFG[@]}" -Prefix "My-Prefix"
 fresh p; FAKE_AZ_LOGGED_OUT=1 FAKE_AZ_LOGIN_HANGS=1 AZTFMCP_SIGNIN_TIMEOUT_SECONDS=3 run loginhang 1 "${INT[@]}"
 FAKE_AZ_LOGGED_OUT=1 run loggedout 1 "${CFG[@]}"
+echo "== Azure CLI extension problems are visible and found early"
+fresh r; FAKE_AZ_VERSION=2.50.0 run oldcli 2 "${CFG[@]}" -PreflightOnly
+FAKE_AZ_FAIL="extension list-available" run extindex 2 "${CFG[@]}" -PreflightOnly
+FAKE_AZ_FAIL="extension add" run extfail 1 "${CFG[@]}"
+run extresume 0 "${CFG[@]}"
 fresh q; FAKE_PAC_LOGGED_OUT=1 run pacsignin 0 "${INT[@]}" -PreflightOnly
 FAKE_PAC_LOGGED_OUT=1 run pacloggedout 0 "${CFG[@]}" -PreflightOnly
 echo "ALL INSTALLER CHECKS PASSED"

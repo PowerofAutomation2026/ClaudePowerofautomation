@@ -62,6 +62,18 @@ if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps
   echo "FAILED: script continued after az acr build failed"; exit 1
 fi
 grep -q "simulated failure" "$work/fail.out" && ! grep -q "DONE" "$work/fail.out" && echo "OK   failure of az stops the script with the az error"
+# the containerapp extension cannot be installed: three attempts, then the REAL az error plus the likely causes
+export FAKE_AZ_FAIL="extension add" FAKE_AZ_LOG="$work/ext.log" FAKE_AZ_STATE="$work/ext.state.json"; rm -rf "$work/out"
+if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/ext.out" 2>&1); then
+  echo "FAILED: script continued although the containerapp extension could not be installed"; exit 1
+fi
+grep -q "simulated failure of 'extension add'" "$work/ext.out" && grep -q "winget upgrade Microsoft.AzureCLI" "$work/ext.out" && grep -q "azcliprod.blob.core.windows.net" "$work/ext.out" \
+  && [ "$(grep -c '"extension", "add"' "$work/ext.log")" = 3 ] && [ "$(grep -c '"extension", "remove"' "$work/ext.log")" = 1 ] && ! grep -q '"group", "create"' "$work/ext.log" \
+  && echo "OK   extension failure: 3 attempts, real az error and likely causes shown, nothing deployed" || { echo "FAILED: extension failure handling"; tail -20 "$work/ext.out"; exit 1; }
+export FAKE_AZ_VERSION=2.50.0 FAKE_AZ_FAIL="" FAKE_AZ_LOG="$work/old.log" FAKE_AZ_STATE="$work/old.state.json"
+if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/old.out" 2>&1); then echo "FAILED: old Azure CLI accepted"; exit 1; fi
+grep -q "Azure CLI 2.50.0 is too old" "$work/old.out" && grep -q "winget upgrade Microsoft.AzureCLI" "$work/old.out" && echo "OK   old Azure CLI is refused with the upgrade command" || { echo "FAILED: old CLI message"; exit 1; }
+unset FAKE_AZ_VERSION
 unset FAKE_AZ_FAIL
 run destroy -Destroy
 check "$work" destroy

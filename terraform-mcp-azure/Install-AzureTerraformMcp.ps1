@@ -51,6 +51,7 @@ $ErrorActionPreference = 'Stop'
 $ConfirmPreference = 'None'
 $ProgressPreference = 'SilentlyContinue'
 $env:AZURE_EXTENSION_USE_DYNAMIC_INSTALL = 'yes_without_prompt'
+$env:AZURE_EXTENSION_DYNAMIC_INSTALL_ALLOW_PREVIEW = 'true'
 $env:AZURE_CORE_DISABLE_CONFIRM_PROMPT = 'yes'
 $env:AZURE_CORE_LOGIN_EXPERIENCE_V2 = 'off'      # no "select a subscription" question after az login; the installer asks itself
 $script:Root = $PSScriptRoot
@@ -85,7 +86,7 @@ function Invoke-Cli([string] $Exe) {
   $stdout = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
   if ($code -ne 0) {
     $stderr = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
-    throw "$Exe $($rest[0..([Math]::Min(2, $rest.Count - 1))] -join ' ') failed (exit $code): $stderr $stdout"
+    throw "$Exe $($rest[0..([Math]::Min(2, $rest.Count - 1))] -join ' ') failed (exit $code):`n$(Format-CliError "$stderr`n$stdout")"
   }
   $stdout.Trim()
 }
@@ -107,6 +108,17 @@ function Invoke-Interactive([string] $Exe, [string[]] $Arguments, [string] $What
   }
   if ($p.ExitCode -ne 0) { throw "$What failed (exit code $($p.ExitCode))" }
 }
+function Format-CliError([string] $Text, [int] $MaxLines = 20) {
+  # what a failed command printed: secrets blanked, empty lines dropped, at most $MaxLines lines
+  $t = $Text -replace '(?i)(--(?:client-)?(?:secret|password)\s+|(?:client_secret|clientsecret|password|pwd|sig)\s*[=:]\s*"?)[^\s"&]+', '$1***'
+  $secretFile = Join-Path (Join-Path $PSScriptRoot 'out') 'connector-client-secret.txt'
+  if (Test-Path $secretFile) { $known = "$(Get-Content -Raw $secretFile)".Trim(); if ($known.Length -ge 8) { $t = $t.Replace($known, '***') } }
+  $lines = @($t -split "\r?\n" | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ })
+  if (-not $lines) { return '(the command printed nothing - run it yourself with --debug to see why)' }
+  if ($lines.Count -gt $MaxLines) { $lines = @($lines | Select-Object -First $MaxLines) + "... ($($lines.Count - $MaxLines) more lines not shown)" }
+  $lines -join "`n"
+}
+function Get-Reason($Err) { (Format-CliError "$Err" 3) -replace "`n", ' | ' }   # short, one line, still with what the command said
 function Test-Cli { try { Invoke-Cli @args | Out-Null; $true } catch { $false } }
 function Test-Command([string] $Name) { [bool](Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue) }
 function Test-Answer([string] $Value, [scriptblock] $Validate) {
@@ -252,7 +264,7 @@ else { Add-PowerAppsAccount -Endpoint prod | Out-Null }
     $script:PpAdmin.state = 'ready'; $script:PpAdmin.reason = ''
     return $true
   } catch {
-    if (-not $script:PpAdmin.reason) { $script:PpAdmin.reason = "sign-in failed: $(("$_" -split "`n")[0])" }
+    if (-not $script:PpAdmin.reason) { $script:PpAdmin.reason = "sign-in failed: $(Get-Reason $_)" }
     $script:PpAdmin.state = 'unavailable'
     return $false
   }
@@ -332,7 +344,7 @@ try {
     } 'Set "prefix" to 3-12 lowercase letters or digits, starting with a letter, for example aztfmcp.'
     $script:Regions = @()
     try { $script:Regions = @((Invoke-Cli az account list-locations --query '[].name' -o tsv) -split "`n" | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ }) }
-    catch { Write-Warning "Could not read the list of Azure regions ($(("$_" -split "`n")[0])); the region is only checked for its form." }
+    catch { Write-Warning "Could not read the list of Azure regions ($(Get-Reason $_)); the region is only checked for its form." }
     $regionExamples = (@('eastus2', 'westus2', 'westeurope', 'northeurope', 'uksouth', 'southeastasia') | Where-Object { -not $script:Regions -or $_ -in $script:Regions }) -join ', '
     if (-not $regionExamples) { $regionExamples = ($script:Regions | Select-Object -First 6) -join ', ' }
     $script:LocationValue = (Resolve-Value 'Azure region' (Get-Setting 'location' $Location $null) "Azure region name, e.g. $regionExamples" 'eastus2' {
@@ -377,7 +389,7 @@ try {
         $wanted = Get-Setting 'ppEnvironment' $PowerPlatformEnvironment $pp.environment
         $script:PpEnv = Select-FromList 'Power Platform environments' $ppEnvs { param($e) "$($e.name)  ($($e.url))" } $wanted
       } catch {
-        Write-Warning "Power Platform: could not list or select an environment ($(("$_" -split "`n")[0])). The connector step will be skipped."
+        Write-Warning "Power Platform: could not list or select an environment ($(Get-Reason $_)). The connector step will be skipped."
       }
     }
     Write-Host "   subscription $($script:Sub) | prefix $($script:PrefixValue) | region $($script:LocationValue) | environments $($script:Envs -join ', ')" -ForegroundColor Gray
@@ -441,6 +453,22 @@ try {
     if ($regions -contains $script:LocationValue.ToLower()) { Add-Check 'Container Apps available in region' 'PASS' $script:LocationValue }
     else { Add-Check 'Container Apps available in region' 'FAIL' $script:LocationValue "Choose another region, for example: $(($regions | Select-Object -First 6) -join ', ')" }
 
+    # the deployment needs the containerapp CLI extension: find out NOW, not after the groups were created
+    $cliVersion = ''; try { $cliVersion = "$((Invoke-Cli az version -o json | ConvertFrom-Json).'azure-cli')" } catch { }
+    $cliOld = $cliVersion -match '^(\d+)\.(\d+)' -and ([int]$Matches[1] -lt 2 -or ([int]$Matches[1] -eq 2 -and [int]$Matches[2] -lt 60))
+    if ($cliOld) { Add-Check 'Azure CLI extensions' 'FAIL' "Azure CLI $cliVersion is older than 2.60" 'Run: winget upgrade Microsoft.AzureCLI   (or: az upgrade). Open a NEW terminal and run the installer again.' }
+    elseif (Test-Cli az extension show --name containerapp) { Add-Check 'Azure CLI extensions' 'PASS' "Azure CLI $cliVersion, containerapp extension installed" }
+    else {
+      Write-Wait 'checking that the containerapp CLI extension can be downloaded'
+      try {
+        $n = Invoke-Cli az extension list-available --query "[?name=='containerapp'] | length(@)" -o tsv
+        if ("$n" -match '^[1-9]') { Add-Check 'Azure CLI extensions' $(if ($cliVersion) { 'PASS' } else { 'WARN' }) "Azure CLI $(if ($cliVersion) { $cliVersion } else { '(version unknown)' }); containerapp extension is not installed yet and can be downloaded" 'It is installed in the deployment step. To do it now: az extension add --name containerapp --upgrade --yes' }
+        else { Add-Check 'Azure CLI extensions' 'FAIL' 'the extension index does not offer containerapp for this Azure CLI' 'Run: winget upgrade Microsoft.AzureCLI   then: az extension add --name containerapp --upgrade --yes' }
+      } catch {
+        Add-Check 'Azure CLI extensions' 'FAIL' "containerapp is not installed and the extension index cannot be read: $((Format-CliError ("$_" -replace '^[^\n]*\n', '') 3) -replace "`n", ' | ')" 'Usual causes: proxy / TLS inspection (set HTTPS_PROXY and REQUESTS_CA_BUNDLE=<company root certificate .pem>), or the firewall blocks azcliprod.blob.core.windows.net. Make this work, then re-run: az extension add --name containerapp --upgrade --yes'
+      }
+    }
+
     $sub6 = $script:Sub.Replace('-', '').Substring(0, 6).ToLower()
     $sa = "st$prefixV$sub6"; if ($sa.Length -gt 24) { $sa = $sa.Substring(0, 24) }
     $acr = "acr$prefixV$sub6"
@@ -467,7 +495,7 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
           if ($dlp) { Add-Check 'DLP policies' 'WARN' "$($dlp.Count) policy(ies) apply: $($dlp -join ', ')" $byHand }
           else { Add-Check 'DLP policies' 'PASS' 'no data policy applies to this environment' }
         } catch {
-          $why = if ("$_" -like 'timed out*') { 'timed out - check Data policies by hand' } else { "could not be read ($(("$_" -split "`n")[0]))" }
+          $why = if ("$_" -like 'timed out*') { 'timed out - check Data policies by hand' } else { "could not be read ($(Get-Reason $_))" }
           Add-Check 'DLP policies' 'WARN' $why $byHand
         }
       } else {
@@ -589,7 +617,7 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
         Remove-Item $body -Force
       }
       $ppResult.solution = "ok ($solution)"
-    } catch { $ppResult.solution = "failed: $(("$_" -split "`n")[0])"; Write-Warning "Solution not created ($($ppResult.solution)). The connector is created outside a solution." }
+    } catch { $ppResult.solution = "failed: $(Get-Reason $_)"; Write-Warning "Solution not created ($($ppResult.solution)). The connector is created outside a solution." }
     try {   # (b) custom connector
       $existing = $null
       try { $existing = @(Invoke-Cli pac connector list --environment $envUrl --json | ConvertFrom-Json) | Where-Object { ($_.DisplayName ?? $_.Name) -eq 'Azure Terraform MCP' } | Select-Object -First 1 } catch { }
@@ -601,7 +629,7 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
         Invoke-Cli pac connector create --api-definition-file $swagger --api-properties-file $props --environment $envUrl @extra | Out-Null
         $ppResult.connector = 'created'
       }
-    } catch { $ppResult.connector = "failed: $(("$_" -split "`n")[0])"; Write-Warning "Connector not created automatically. Follow out/agent-setup.md (2 minutes)." }
+    } catch { $ppResult.connector = "failed: $(Get-Reason $_)"; Write-Warning "Connector not created automatically. Follow out/agent-setup.md (2 minutes)." }
     if ($ppResult.connector -in 'created', 'updated' -and ($pp.Count -eq 0 -or $pp.shareWithGroups -ne $false)) {
       if (Connect-PpAdmin) {
         $seconds = Get-Timeout 'PP' 60
@@ -614,7 +642,7 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
 foreach ($g in $GroupIds) { Set-AdminPowerAppConnectorRoleAssignment -ConnectorName $Connector -EnvironmentName $EnvironmentId -PrincipalType Group -PrincipalObjectId $g -RoleName CanView | Out-Null }
 '@ @{ Connector = ($conn.Name ?? $conn.ConnectorId); EnvironmentId = $script:PpEnv.id; GroupIds = @($groups.requesters, $groups.viewers, $groups.admins) } $seconds | Out-Null
           $ppResult.sharing = 'connector shared with requesters, viewers, admins (CanView)'
-        } catch { $ppResult.sharing = "manual (sharing failed: $(("$_" -split "`n")[0]))" }
+        } catch { $ppResult.sharing = "manual (sharing failed: $(Get-Reason $_))" }
       } else { $ppResult.sharing = "manual ($($script:PpAdmin.reason)) - share the connector in the maker portal" }
     }
     $template = Get-Setting 'agentTemplateFile' $AgentTemplateFile $pp.agentTemplateFile
@@ -623,7 +651,7 @@ foreach ($g in $GroupIds) { Set-AdminPowerAppConnectorRoleAssignment -ConnectorN
         $extra = if ($ppResult.solution -like 'ok*') { @('--solution', $solution) } else { @() }
         Invoke-Cli pac copilot create --schemaName 'aztf_azurePlatformAssistant' --templateFileName $template --displayName 'Azure Platform Assistant' --environment $envUrl @extra | Out-Null
         $ppResult.agent = 'created from template (open it once in Copilot Studio to check the tool connection, then publish)'
-      } catch { $ppResult.agent = "manual (pac copilot create failed: $(("$_" -split "`n")[0]))" }
+      } catch { $ppResult.agent = "manual (pac copilot create failed: $(Get-Reason $_))" }
     }
     Write-Host "   solution: $($ppResult.solution) | connector: $($ppResult.connector) | sharing: $($ppResult.sharing) | agent: $($ppResult.agent)" -ForegroundColor Gray
   }
@@ -732,7 +760,8 @@ catch {
   $summary.error = "$_"
   Write-Host ''
   Write-Host ' INSTALL STOPPED ' -ForegroundColor White -BackgroundColor Red
-  Write-Host " $(("$_" -split "`n")[0])" -ForegroundColor Red
+  # the WHOLE reason (what the failed command printed), not only its first line; the transcript records the same text
+  foreach ($line in ((Format-CliError "$_" 30) -split "`n")) { Write-Host " $line" -ForegroundColor Red }
   if (-not $script:NextStep) { $script:NextStep = 'Fix the problem shown above and run the installer again (finished steps are skipped).' }
   Save-State
   $exitCode = 1

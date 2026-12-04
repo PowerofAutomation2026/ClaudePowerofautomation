@@ -109,7 +109,9 @@ runs the smoke test and writes `out/install-summary.md`. `Install.cmd -Preflight
 used after an announced sign-in and with a time limit (`-SkipPowerPlatformAdmin` leaves it out; `-Unattended`
 never opens its sign-in window), `az login` / `pac auth create` are announced and time-limited, and region,
 prefix and environment names are checked the moment they are typed (a `y` is no longer accepted as a region).
-Tested against fake `az`/`pac` and a fake admin module only - not on Windows, not with the real module.
+A failed `az`/`pac` command now shows what the command printed (up to 30 lines, secrets blanked), the
+`containerapp` CLI extension is checked in preflight and installed with retries, and the last line of every
+run names the next step and the log file. Tested against fake `az`/`pac` and a fake admin module only - not on Windows, not with the real module.
 What it cannot do for you (Microsoft requires a person): paste the connector secret once, create/publish the
 agent in Copilot Studio, each user's first sign-in, licensing - see `out/agent-setup.md` after the run.
 A designed overview of the whole thing: [blog/index.html](blog/index.html).
