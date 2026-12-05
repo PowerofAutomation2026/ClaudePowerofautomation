@@ -101,12 +101,14 @@ $env:AZURE_CORE_LOGIN_EXPERIENCE_V2 = 'off'
 # The wrapper itself (Invoke-AzCli, Test-AzCli, error text, private extension folder) lives in Common.AzCli.ps1.
 . (Join-Path $PSScriptRoot 'Common.AzCli.ps1')
 Initialize-AzExtensionDir
-function Invoke-WithRetry([scriptblock] $Action, [string] $What, [int] $Attempts = 8, [int] $DelaySeconds = 30) {
+function Invoke-WithRetry([scriptblock] $Action, [string] $What, [int] $Attempts = 8, [int] $DelaySeconds = 30, [string] $RetryOn = '') {
   for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
     try { return (& $Action) }
     catch {
       # waiting does not help when the CLI itself is broken or the command line is wrong
       if ($attempt -eq $Attempts -or "$_" -match '(?i)PermissionError|unexpected error|unrecognized arguments|is misspelled|WHAT THIS MEANS: (The Azure CLI|Your account|The TLS)') { throw }
+      # -RetryOn: only this kind of error is worth waiting for; anything else is shown at once (not 8 times)
+      if ($RetryOn -and "$_" -notmatch $RetryOn) { throw }
       Write-Host "   waiting for Azure ($What, attempt $attempt of $Attempts): $(Get-Reason $_)" -ForegroundColor DarkGray
       Start-Sleep -Seconds $DelaySeconds
     }
@@ -651,6 +653,10 @@ $commonVars = @(
   'TOKEN_BROKER=auto', 'SHUTDOWN_GRACE_SECONDS=540'
 )
 if ($ApprovalRequireAmr) { $commonVars += "APPROVAL_REQUIRE_AMR=$ApprovalRequireAmr" }
+# What Azure answers while the AcrPull role of a new identity is not active yet (the image cannot be pulled), or while the
+# environment / identity is still being set up. Only these are retried; a container that does not start, a quota or a
+# refused setting is reported at once.
+$pullNotReady = '(?i)UNAUTHORIZED|authentication required|DENIED|pull|registry|AcrPull|ManagedIdentity|identity.{0,40}(not found|does not exist)|not ?ready|still (being )?provision|In ?Progress|Conflict|timed? ?out|temporar|try again'
 function Deploy-ContainerApp([string] $Name, [hashtable] $Identity, [string[]] $EnvVars, [int] $Min, [int] $Max, [string] $WebhookSecret, [string] $ConnectorSecret) {
   $vars = $EnvVars + "AZURE_CLIENT_ID=$($Identity.clientId)"
   $secretValues = @()
@@ -666,14 +672,14 @@ function Deploy-ContainerApp([string] $Name, [hashtable] $Identity, [string[]] $
   }
   $secretArgs = if ($secretValues) { @('--secrets') + $secretValues } else { @() }
   if (-not (Test-AzCli containerapp show -g $rg -n $Name)) {
-    Invoke-WithRetry -What 'AcrPull role propagation' -DelaySeconds $retrySeconds -Action {
+    Invoke-WithRetry -What 'AcrPull role propagation' -DelaySeconds $retrySeconds -RetryOn $pullNotReady -Action {
       Invoke-AzCli containerapp create -g $rg -n $Name --environment $envName --image $image --target-port 8080 --ingress $ingress --transport http `
         --min-replicas $Min --max-replicas $Max --cpu 1 --memory 2Gi --user-assigned $Identity.id `
         --registry-server "$acr.azurecr.io" --registry-identity $Identity.id @secretArgs --env-vars @vars | Out-Null
     }
   } else {
     Invoke-AzCli containerapp identity assign -g $rg -n $Name --user-assigned $Identity.id | Out-Null
-    Invoke-WithRetry -What 'AcrPull role propagation' -DelaySeconds $retrySeconds -Action {
+    Invoke-WithRetry -What 'AcrPull role propagation' -DelaySeconds $retrySeconds -RetryOn $pullNotReady -Action {
       Invoke-AzCli containerapp registry set -g $rg -n $Name --server "$acr.azurecr.io" --identity $Identity.id | Out-Null
     }
     if ($secretValues) { Invoke-AzCli containerapp secret set -g $rg -n $Name @secretArgs | Out-Null }
@@ -747,9 +753,13 @@ if ($AllowedCidrs) {
 # --- 8. scheduled jobs + monitoring ----------------------------------------------------------
 Write-Host '8/9 Scheduled jobs and monitoring' -ForegroundColor Cyan
 if ($EnableScheduledJobs) {
+  # The drift job runs with the read-only identity and the front-end role, but it serves no requests: it gets NO OAuth
+  # facade settings. (With CONNECTOR_AUTH=dynamic the server refuses to start without the connector secret and its
+  # public address - neither belongs in a job.)
+  $driftVars = $commonVars + 'TFMCP_ROLE=frontend' + "APPROVAL_BASE_URL=https://$approvalFqdn"
   $jobs = @(
     @{ name = "caj-$Prefix-reaper"; job = 'reaper'; cron = '*/15 * * * *'; mi = $applyMi; vars = $approvalVars + "AZURE_CLIENT_ID=$($applyMi.clientId)" },
-    @{ name = "caj-$Prefix-drift"; job = 'drift'; cron = $DriftCron; mi = $planMi; vars = $frontVars + "AZURE_CLIENT_ID=$($planMi.clientId)" })
+    @{ name = "caj-$Prefix-drift"; job = 'drift'; cron = $DriftCron; mi = $planMi; vars = $driftVars + "AZURE_CLIENT_ID=$($planMi.clientId)" })
   foreach ($j in $jobs) {
     $jobVars = $j.vars
     if (Test-AzCli containerapp job show -g $rg -n $j.name) {

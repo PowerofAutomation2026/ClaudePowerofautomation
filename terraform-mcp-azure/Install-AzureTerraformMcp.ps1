@@ -111,7 +111,11 @@ function Invoke-Interactive([string] $Exe, [string[]] $Arguments, [string] $What
 }
 . (Join-Path $PSScriptRoot 'Common.AzCli.ps1')      # Invoke-AzCli, error text + explanations, private extension folder
 Initialize-AzExtensionDir
-function Test-Cli { try { Invoke-Cli @args | Out-Null; $true } catch { $false } }
+function Test-Cli {
+  # $true when the command succeeds ("is it there / signed in?"). Never throws; az goes through Test-AzCli (no error file).
+  if ($args[0] -eq 'az') { $rest = @($args | Select-Object -Skip 1); return (Test-AzCli @rest) }
+  try { Invoke-Cli @args | Out-Null; $true } catch { $false }
+}
 function Test-Command([string] $Name) { [bool](Get-Command $Name -CommandType Application -ErrorAction SilentlyContinue) }
 function Test-Answer([string] $Value, [scriptblock] $Validate) {
   # returns $null when the value is acceptable, else the reason. "y"/"no" is never a value for a text question.
@@ -286,7 +290,7 @@ $script:Reuse = @{}
 $script:Resuming = ($script:State.status -eq 'failed') -and -not $Force -and -not $Uninstall -and -not $PreflightOnly
 if (-not $script:Resuming) { $script:State.done = @{} }
 $script:State.status = 'failed'      # until the last step says otherwise
-$summary = [ordered]@{ version = '2.3.4'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
+$summary = [ordered]@{ version = '2.3.5'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
 $exitCode = 1
 $script:NextStep = $null
 Write-Host ''
@@ -704,8 +708,16 @@ foreach ($g in $GroupIds) { Set-AdminPowerAppConnectorRoleAssignment -ConnectorN
     $cliAllowed = [bool](Get-Setting 'allowAzureCliClient' $null $false)
     $args2 = @{ SubscriptionId = $script:Sub; Prefix = $prefixV }
     if (-not $cliAllowed) { $args2.AnonymousOnly = $true; Write-Host '   anonymous checks only (the server accepts the connector app only; set allowAzureCliClient for the full test)' -ForegroundColor DarkGray }
-    & (Join-Path $Root 'Test-TerraformMcp.ps1') @args2
-    $script:SmokeResult = if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }
+    # The installation is complete at this point: a smoke test that cannot run is reported as FAIL, it never stops the
+    # installer before the summary and the setup guides are written.
+    try {
+      $global:LASTEXITCODE = 0
+      & (Join-Path $Root 'Test-TerraformMcp.ps1') @args2
+      $script:SmokeResult = if ($LASTEXITCODE -eq 0) { 'PASS' } else { 'FAIL' }
+    } catch {
+      Write-Warning "The smoke test could not run: $(Get-Reason $_)"
+      $script:SmokeResult = 'FAIL'
+    }
   }
   if ($script:SmokeResult) { $smoke = $script:SmokeResult }
   $summary.smokeTest = $smoke

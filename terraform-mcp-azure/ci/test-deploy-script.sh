@@ -49,6 +49,8 @@ cp "$work/out/connector-client-secret.txt" "$work/secret.before"
 (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -Environments dev,prod -EnableApply > "$work/rerun.out" 2>&1) \
     || { echo "FAILED: rerun"; tail -30 "$work/rerun.out"; exit 1; }
 check "$work" rerun
+# kept for ci/run_containerapp_handlers.py (the real CLI command code replays these calls)
+if [ -n "${HANDLER_LOG_DIR:-}" ]; then mkdir -p "$HANDLER_LOG_DIR"; cp "$work/default.log" "$work/manual.log" "$work/full.log" "$work/rerun.log" "$HANDLER_LOG_DIR/"; fi
 cat > "$work/envs.json" <<JSON
 {"sandbox": {"resource_group": "rg-custom-sbx", "allowed_locations": ["westeurope"], "enable_apply": true, "enable_destroy": true, "allow_ephemeral": true, "max_ttl_hours": 48},
  "prod": {"resource_group": "rg-custom-prod", "subscription_id": "33333333-3333-3333-3333-333333333333", "allowed_locations": ["westeurope", "northeurope"],
@@ -116,6 +118,55 @@ if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps
 grep -q "Azure CLI 2.50.0 is too old" "$work/old.out" && grep -q "winget upgrade Microsoft.AzureCLI" "$work/old.out" && echo "OK   old Azure CLI is refused with the upgrade command" || { echo "FAILED: old CLI message"; exit 1; }
 unset FAKE_AZ_VERSION
 unset FAKE_AZ_FAIL
+echo "== v2.3.5: what the real CLI and Azure do in stages 5-8"
+# the CLI's parallel module load loses one module on the first call: run the same command again, never install an extension for it
+export FAKE_AZ_LOAD_RACE=1; run loadrace -EnableScheduledJobs; unset FAKE_AZ_LOAD_RACE
+grep -q DONE "$work/loadrace.out" && ! grep -q '"extension", "add"' "$work/loadrace.log" && [ "$(grep -c '"containerapp", "env", "create", "-h"' "$work/loadrace.log")" = 2 ] \
+  && echo "OK   module-load race of the CLI: the command is run again, no extension is installed" || { echo "FAILED: load race"; tail -20 "$work/loadrace.out"; exit 1; }
+# the drift job gets no OAuth facade settings (the server would refuse to start in the job) - all scenarios with jobs
+python3 - "$work/loadrace.log" "$work/full.log" "$work/rerun.log" <<'PY' && echo "OK   scheduled jobs: reaper = approval role, drift = front-end role without CONNECTOR_* / PUBLIC_BASE_URL" || { echo "FAILED: job variables"; exit 1; }
+import json, sys
+n = 0
+for f in sys.argv[1:]:
+    for l in open(f):
+        a = json.loads(l)
+        if a[:2] == ["containerapp", "job"] and a[2] in ("create", "update"):
+            flag = "--env-vars" if "--env-vars" in a else "--replace-env-vars"
+            env = dict(x.split("=", 1) for x in a[a.index(flag) + 1:])
+            drift = a[a.index("-n") + 1].endswith("-drift")
+            assert env["TFMCP_ROLE"] == ("frontend" if drift else "approval"), env
+            assert not [k for k in env if k.startswith("CONNECTOR_") or k in ("PUBLIC_BASE_URL", "OAUTH_SCOPE", "REDIRECT_URIS")], sorted(env)
+            assert env["AZURE_CLIENT_ID"] and env["APPROVAL_BASE_URL" if drift else "APPROVAL_AUDIENCES"], env
+            n += 1
+assert n >= 4, n
+PY
+# AcrPull not active yet: only THAT is waited for
+export FAKE_AZ_PULL_FAILS=2; run pullwait; unset FAKE_AZ_PULL_FAILS
+grep -q DONE "$work/pullwait.out" && [ "$(grep -c 'waiting for Azure (AcrPull role propagation' "$work/pullwait.out")" = 2 ] \
+  && echo "OK   image pull before the AcrPull role is active: retried, then the run completes" || { echo "FAILED: pull wait"; tail -20 "$work/pullwait.out"; exit 1; }
+# a container that does not start: reported ONCE (not 8 times), readable, with the last line of the traceback, full text in a file
+export FAKE_AZ_CRASH="containerapp create" FAKE_AZ_SECRET_ECHO=fake-generated-secret-not-real FAKE_AZ_LOG="$work/crash.log" FAKE_AZ_STATE="$work/crash.state.json"; : > "$FAKE_AZ_LOG"; rm -rf "$work/out" "$work/.deploy-logs"
+if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/crash.out" 2>&1); then echo "FAILED: script continued after the container app could not be created"; exit 1; fi
+unset FAKE_AZ_CRASH FAKE_AZ_SECRET_ECHO
+python3 - "$work" <<'PY' && echo "OK   container that does not start: one attempt, explanation + first and LAST lines shown, spinner removed, full output saved without secrets" || { echo "FAILED: crash reporting"; tail -30 "$work/crash.out"; exit 1; }
+import json, pathlib, re, sys
+w = pathlib.Path(sys.argv[1])
+t = re.sub(r"\x1b\[[0-9;]*m", "", (w / "crash.out").read_text())
+calls = [json.loads(l) for l in (w / "crash.log").read_text().splitlines()]
+assert len([c for c in calls if c[:2] == ["containerapp", "create"]]) == 1, "a container that does not start is not retried"
+assert "waiting for Azure" not in t.split("6/9")[1], "no waiting loop for an error that waiting cannot fix"
+assert "WHAT THIS MEANS: The Azure CLI itself crashed" in t or "WHAT THIS MEANS: Azure created the container app" in t, t[-1500:]
+assert "THE-LAST-LINE-IS-THE-REASON" in t and "Traceback (most recent call last)" in t and "lines not shown" in t, "first and last lines of a long traceback are shown"
+assert "Running .." not in t, "the CLI's spinner is not part of the message"
+files = list((w / ".deploy-logs").glob("az-error-*.txt"))
+assert len(files) == 1, f"exactly one az-error file (existence checks leave none): {files}"
+full = files[0].read_text()
+assert "FULL OUTPUT: " + str(files[0]) in t and "frame59.py" in full and "Running .." not in full
+assert "fake-generated-secret-not-real" not in full and "fake-generated-secret-not-real" not in t and "fake-key-not-real" not in full, "no secret in the saved output"
+assert "started as: " in full and "exit code: 1" in full
+PY
+echo "== v2.3.5: how az is started on Windows (az.cmd by default; python.exe only where cmd.exe would damage an argument)"
+"$PWSH" -NoLogo -NoProfile -File "$root/ci/Test-AzCallPath.ps1" -Common "$root/Common.AzCli.ps1" -Work "$work/callpath"
 run destroy -Destroy
 check "$work" destroy
 # the older HCP Terraform variant: must at least run to completion against the fake CLI

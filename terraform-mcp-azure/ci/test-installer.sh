@@ -81,6 +81,16 @@ printf '\n' > "$work/enter.txt"; FAKE_AZ_SUBS=2 STDIN="$work/enter.txt" run wizr
 fresh u; FAKE_AZ_FAIL="acr build" run prefail 1 "${CFG[@]}"
 printf 'n\nn\n' > "$work/nn.txt"; STDIN="$work/nn.txt" run prefstop 1 "${INT[@]}" -Prefix other1
 printf 'n\ny\n' > "$work/ny.txt"; STDIN="$work/ny.txt" run prefsecond 0 "${INT[@]}" -Prefix other1
+echo "== smoke test (v2.3.5): it is tried again while the new address does not answer, and it never stops the installer"
+python3 - "$work" <<'PY'
+import json, sys
+w = sys.argv[1]
+cfg = json.load(open(f"{w}/install.config.json")); cfg.update(skipSmokeTest=False, allowAzureCliClient=True)
+json.dump(cfg, open(f"{w}/smoke.config.json", "w"))
+PY
+SMOKE=(-Unattended -ConfigFile ./smoke.config.json)
+fresh v; FAKE_AZ_FQDN=127.0.0.1:9 AZTFMCP_SMOKE_WAIT_SECONDS=0 NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 run smokefail 3 "${SMOKE[@]}"
+fresh w; FAKE_AZ_FQDN=EMPTY AZTFMCP_SMOKE_WAIT_SECONDS=0 run smokethrow 3 "${SMOKE[@]}"
 fresh q; FAKE_PAC_LOGGED_OUT=1 run pacsignin 0 "${INT[@]}" -PreflightOnly
 FAKE_PAC_LOGGED_OUT=1 run pacloggedout 0 "${CFG[@]}" -PreflightOnly
 echo "ALL INSTALLER CHECKS PASSED"

@@ -64,6 +64,38 @@ def answer(value):
 
 
 SUB = "11111111-1111-1111-1111-111111111111"
+# ---- behaviour of the real CLI and of Azure that the scripts must cope with (v2.3.5)
+#  * FAKE_AZ_LOAD_RACE=1: the first call of every top-level command loses the CLI's parallel module load (seen with the
+#    real 2.84: "Error loading command module ... deadlock detected by _ModuleLock") and is "not recognized"; the same
+#    command works when it is run again.
+#  * FAKE_AZ_PULL_FAILS=<n>: the first n "containerapp create" calls fail because the AcrPull role is not active yet.
+#  * FAKE_AZ_CRASH="<command words>": that command fails the way a container that does not start does - after the
+#    CLI's "/ Running .." spinner (hundreds of carriage returns on stderr), with a long Python traceback whose LAST
+#    line is the reason.
+#  * FAKE_AZ_FQDN=<host>: the address of the container apps (EMPTY = none).
+if os.environ.get("FAKE_AZ_LOAD_RACE") and words:
+    seen_key = f"loadrace|{words[0]}"
+    if seen_key not in state:
+        state[seen_key] = True
+        json.dump(state, open(state_path, "w", encoding="utf-8"))
+        sys.stderr.write(f"ERROR: Error loading command module '{words[0]}': deadlock detected by _ModuleLock('msrest.serialization') at 140375389810896\n"
+                         f"ERROR: '{words[0]}' is misspelled or not recognized by the system.\n")
+        sys.exit(2)
+if words[:2] == ["containerapp", "create"] and int(os.environ.get("FAKE_AZ_PULL_FAILS", "0")) > state.get("pullfails", 0):
+    state["pullfails"] = state.get("pullfails", 0) + 1
+    json.dump(state, open(state_path, "w", encoding="utf-8"))
+    sys.stderr.write("ERROR: Failed to provision revision for container app. Error details: The following field(s) are either invalid or missing. "
+                     "Field 'template.containers.image' is invalid with details: 'Invalid value: \"acr.azurecr.io/azure-terraform-mcp:1\": "
+                     "GET https:?scope=repository: UNAUTHORIZED: authentication required';\n")
+    sys.exit(1)
+crash = os.environ.get("FAKE_AZ_CRASH", "")
+if crash and crash in " ".join(words):
+    sys.stderr.write("".join(f"\r{t} Running .." for t in "/|\\-" * 150))
+    sys.stderr.write("ERROR: The command failed with an unexpected error. Here is the traceback:\nERROR: boom\nTraceback (most recent call last):\n")
+    sys.stderr.write("".join(f'  File "azure/cli/core/frame{i}.py", line {i}, in call{i}\n' for i in range(60)))
+    sys.stderr.write("azure.core.exceptions.HttpResponseError: (ContainerAppOperationError) Failed to provision revision for container app "
+                     f"'{opt('-n', '--name')}'. Error details: Container crashing: THE-LAST-LINE-IS-THE-REASON secret-in-output={os.environ.get('FAKE_AZ_SECRET_ECHO', 'none')}\n")
+    sys.exit(1)
 # ---- container app commands and the extensions folder (v2.3.4)
 #  * FAKE_AZ_BROKEN_GLOBAL_EXT=1: the user's own extensions folder is unreadable - every containerapp command crashes
 #    with the real traceback UNLESS a private folder is used (AZURE_EXTENSION_DIR set).
@@ -260,7 +292,8 @@ if verb == "show" or verb == "get-shared-keys":
         answer("")
     last = query.replace("]", "").split(".")[-1]
     if last == "fqdn":
-        answer(f"{name}.fakeenv.eastus2.azurecontainerapps.io")
+        fq = os.environ.get("FAKE_AZ_FQDN")
+        answer("" if fq == "EMPTY" else fq or f"{name}.fakeenv.eastus2.azurecontainerapps.io")
     if last in ("primarySharedKey", "password"):
         answer("fake-key-not-real")
     if last == "id" and noun not in ("ad app", "ad signed-in-user"):

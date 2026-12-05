@@ -50,6 +50,17 @@ if name == "ppblock":
     expect("WARN  DLP policies - timed out - check Data policies by hand" in out and "passed" in out and summary["result"] == "preflight-ok", "blocked DLP call times out and preflight still finishes")
     expect(out.index("A sign-in window may open") < out.index("WARN  DLP policies"), "announcement comes before the wait")
     print("OK   ppblock"); sys.exit(0)
+if name in ("smokefail", "smokethrow"):
+    expect(summary.get("result") == "succeeded" and summary.get("smokeTest") == "FAIL", f"installed, smoke test FAIL: {summary.get('result')} / {summary.get('smokeTest')}")
+    expect("INSTALLED" in out and "INSTALL STOPPED" not in out and (work / "out" / "install-summary.md").exists() and (work / "out" / "agent-setup.md").exists(),
+           "a failed smoke test does not stop the installer: summary and guides are written")
+    expect("the smoke test failed" in last, f"the last line says the smoke test failed: {last!r}")
+    if name == "smokefail":
+        expect(out.count("no answer from the server yet") == 11 and "anonymous POST is rejected (HTTP 0, expected 401)" in out, "no answer: tried 12 times, then reported")
+        expect(find(az, "account", "get-access-token") and find(az, "ad", "app", "list"), "the token for the authenticated checks is asked through the shared az wrapper")
+    else:
+        expect("The smoke test could not run" in out and "not found in rg-aztfmcp" in out, "a smoke test that cannot start is a warning with the reason")
+    print(f"OK   {name}"); sys.exit(0)
 if name in ("badregion", "badprefix", "loginhang", "loggedout"):
     expect(not changing and "INSTALL STOPPED" in out, "stops before any change")
     if name == "badregion":

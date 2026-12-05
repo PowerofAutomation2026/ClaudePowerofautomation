@@ -35,24 +35,35 @@ function Show([string] $What, [bool] $Ok, [string] $Detail = '') {
 
 if (-not $Url) {
   if (-not $SubscriptionId) { throw 'Give -SubscriptionId (and -Prefix), or -Url and -Token.' }
-  az account set --subscription $SubscriptionId | Out-Null
-  $fqdn = (az containerapp show -g "rg-$Prefix" -n "ca-$Prefix" --query properties.configuration.ingress.fqdn -o tsv)
+  Invoke-AzCli account set --subscription $SubscriptionId | Out-Null
+  $fqdn = try { Invoke-AzCli containerapp show -g "rg-$Prefix" -n "ca-$Prefix" --query properties.configuration.ingress.fqdn -o tsv } catch { '' }
   if (-not $fqdn) { throw "Container app ca-$Prefix not found in rg-$Prefix." }
   $Url = "https://$("$fqdn".Trim())/mcp"
 }
 # (PowerShell variable names are case-insensitive: do not reuse the -ApprovalUrl parameter name here)
 if ($SubscriptionId -and -not $ApprovalUrl) {
-  $afqdn = "$(az containerapp show -g "rg-$Prefix" -n "ca-$Prefix-approval" --query properties.configuration.ingress.fqdn -o tsv 2>$null)".Trim()
+  $afqdn = try { "$(Invoke-AzCli containerapp show -g "rg-$Prefix" -n "ca-$Prefix-approval" --query properties.configuration.ingress.fqdn -o tsv)".Trim() } catch { '' }
   if ($afqdn) { $ApprovalUrl = "https://$afqdn" }
 }
 if (-not $Token -and $SubscriptionId -and -not $AnonymousOnly) {
-  $apiId = "$(az ad app list --display-name "$Prefix-api" --query '[0].appId' -o tsv)".Trim()
-  $Token = "$(az account get-access-token --resource "api://$apiId" --query accessToken -o tsv)".Trim()
+  try {
+    $apiId = "$(Invoke-AzCli ad app list --display-name "$Prefix-api" --query '[0].appId' -o tsv)".Trim()
+    $Token = "$(Invoke-AzCli account get-access-token --resource "api://$apiId" --query accessToken -o tsv)".Trim()
+  } catch { Write-Host "      no token from the Azure CLI (the authenticated checks will fail): $(Get-Reason $_)" -ForegroundColor Yellow }
 }
 
 # 1. anonymous calls are rejected
-$anonResponse = try { Invoke-WebRequest $Url -Method Post -Body '{}' -ContentType 'application/json' -SkipHttpErrorCheck } catch { $null }
-$anon = if ($anonResponse) { [int]$anonResponse.StatusCode } else { 0 }
+# A brand-new container app can need a minute before its name resolves and its first revision takes traffic: no answer
+# at all (0) or an answer of the platform instead of the server (404, 502, 503, 504) is tried again for about 2 minutes.
+$waitSeconds = if ($env:AZTFMCP_SMOKE_WAIT_SECONDS) { [int]$env:AZTFMCP_SMOKE_WAIT_SECONDS } else { 10 }
+$anonResponse = $null; $anon = 0
+for ($try = 1; $try -le 12; $try++) {
+  $anonResponse = try { Invoke-WebRequest $Url -Method Post -Body '{}' -ContentType 'application/json' -SkipHttpErrorCheck -TimeoutSec 30 } catch { $null }
+  $anon = if ($anonResponse) { [int]$anonResponse.StatusCode } else { 0 }
+  if ($anon -notin 0, 404, 502, 503, 504 -or $try -eq 12) { break }
+  Write-Host "      (no answer from the server yet: HTTP $anon - attempt $try of 12, trying again in $waitSeconds seconds)" -ForegroundColor DarkGray
+  Start-Sleep -Seconds $waitSeconds
+}
 Show 'anonymous POST is rejected' ($anon -eq 401) "(HTTP $anon, expected 401)"
 
 # 1b. OAuth "Dynamic discovery": walk the same path an MCP client (Copilot Studio) takes, knowing only the URL

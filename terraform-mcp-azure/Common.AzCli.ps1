@@ -1,20 +1,36 @@
 # Shared by Install-AzureTerraformMcp.ps1, Deploy-AzureTerraformMcp.ps1 and Test-TerraformMcp.ps1 (dot-sourced).
 # One way to call the Azure CLI: stdout only, throw on failure with what the command printed, a plain-language
-# explanation for the usual causes, a private extension folder, and no cmd.exe between PowerShell and the CLI.
+# explanation for the usual causes, a private extension folder, and one decision about how az is started.
 
-function Format-CliError([string] $Text, [int] $MaxLines = 20) {
-  # what a failed command printed: secrets blanked, empty lines dropped, at most $MaxLines lines
-  $t = $Text -replace '(?i)(--(?:client-)?(?:secret|password)\s+|(?:client_secret|clientsecret|password|pwd|sig)\s*[=:]\s*"?)[^\s"&]+', '$1***'
+function Remove-CliNoise([string] $Text) {
+  # The CLI draws a "/ Running .." spinner on stderr while it waits for Azure (one carriage return per tick, no line
+  # ends) and uses ANSI colour codes: hundreds of them would bury the one line that matters.
+  $t = $Text -replace '\x1b\[[0-9;]*[A-Za-z]', ''
+  $t = $t -replace '(?:\r?[/|\\-] Running \.\.)+', ''
+  $t -replace '\r(?!\n)', "`n"
+}
+function Hide-Secrets([string] $Text) {
+  $t = $Text -replace '(?i)(--(?:client-)?(?:secret|password)\s+|(?:client_secret|clientsecret|password|pwd|sig|sharedKey|logs-workspace-key)\s*[=:]\s*"?|--logs-workspace-key\s+)[^\s"&]+', '$1***'
+  $t = $t -replace '(?i)((?:connector-secret|notify-webhook)=)\S+', '$1***'
   $secretFile = Join-Path (Join-Path $PSScriptRoot 'out') 'connector-client-secret.txt'
-  if (Test-Path $secretFile) { $known = "$(Get-Content -Raw $secretFile)".Trim(); if ($known.Length -ge 8) { $t = $t.Replace($known, '***') } }
+  if (Test-Path -LiteralPath $secretFile) { $known = "$(Get-Content -Raw -LiteralPath $secretFile)".Trim(); if ($known.Length -ge 8) { $t = $t.Replace($known, '***') } }
+  $t
+}
+function Format-CliError([string] $Text, [int] $MaxLines = 20) {
+  # what a failed command printed: secrets blanked, spinner and empty lines dropped, at most $MaxLines lines.
+  # A long text keeps its FIRST and its LAST lines: the last line of a Python traceback is the actual error.
+  $t = Hide-Secrets (Remove-CliNoise $Text)
   $lines = @($t -split "\r?\n" | ForEach-Object { $_.TrimEnd() } | Where-Object { $_ })
   if (-not $lines) { return '(the command printed nothing - run it yourself with --debug to see why)' }
-  if ($lines.Count -gt $MaxLines) { $lines = @($lines | Select-Object -First $MaxLines) + "... ($($lines.Count - $MaxLines) more lines not shown)" }
+  if ($lines.Count -gt $MaxLines) {
+    $head = [Math]::Max(1, [int][Math]::Floor($MaxLines / 2)); $tail = [Math]::Max(1, $MaxLines - $head)
+    $lines = @($lines | Select-Object -First $head) + "... ($($lines.Count - $head - $tail) lines not shown) ..." + @($lines | Select-Object -Last $tail)
+  }
   $lines -join "`n"
 }
 function Get-Reason($Err) {
   # short, one line, still with what the command said (the explanation lines are left out)
-  (Format-CliError ((("$Err" -split "`n") | Where-Object { $_ -notmatch '^(WHAT THIS MEANS|WHAT TO DO)' }) -join "`n") 3) -replace "`n", ' | '
+  (Format-CliError ((("$Err" -split "`n") | Where-Object { $_ -notmatch '^(WHAT THIS MEANS|WHAT TO DO|FULL OUTPUT)' }) -join "`n") 3) -replace "`n", ' | '
 }
 function Get-ErrorAdvice([string] $Text) {
   # Plain-language cause and exact fix for errors that are not about our arguments. Empty when nothing is recognised.
@@ -38,55 +54,143 @@ function Get-ErrorAdvice([string] $Text) {
   } elseif ($Text -match '(?i)InvalidTemplate|InvalidTemplateDeployment') {
     $cause = 'Azure refused a deployment template that ships with this package.'
     $fix = 'This is a defect in the package, not in your setup: send the lines below to the maintainer. To finish without it, re-run without the option of this step (for example monitoring: "enableMonitoring": false).'
+  } elseif ($Text -match '(?i)Failed to provision revision|ContainerAppOperationError|Container crashing|ContainerCrashing|Operation expired') {
+    $cause = 'Azure created the container app but its container did not start (or the image could not be pulled).'
+    $fix = 'The reason is in the app''s logs:  az containerapp logs show -g <resource group> -n <app> --type system --tail 50   and   --type console --tail 50  . Send those lines to the maintainer; then run the installer again (it continues where it stopped).'
+  } elseif ($Text -match '(?i)TasksOperationsNotAllowed|ACR Tasks requests for the registry') {
+    $cause = 'This subscription may not build images in Azure Container Registry (ACR Tasks are switched off for free, trial and some credit-based subscriptions).'
+    $fix = 'Use a pay-as-you-go or enterprise subscription, or ask Azure support to enable ACR Tasks for this subscription, then run the installer again.'
   } elseif ($Text -match '(?i)The command failed with an unexpected error|Traceback \(most recent call last\)') {
     $cause = 'The Azure CLI itself crashed (the lines below are its internal error, not a refusal by Azure).'
     $fix = 'Update it:  winget upgrade Microsoft.AzureCLI  (or  az upgrade ), open a NEW window and run the installer again. If it happens again, the last line of the trace names the file or module at fault.'
+  } elseif ($Text -match '(?i)MaxNumberOf\w*Environments\w*|quota|QuotaExceeded|exceeds? the (maximum|limit)|at capacity|CapacityHeavyUsage|SkuNotAvailable|not available in (this |the )?(region|location)') {
+    $cause = 'An Azure limit of this subscription or region was reached (quota), or the region cannot take this kind of resource right now.'
+    $fix = 'The line below names the limit. Delete what you no longer need or choose another region (start the installer again and answer the region question differently), or ask for a higher limit in the Azure portal > Quotas.'
   }
   if ($cause) { "WHAT THIS MEANS: $cause`nWHAT TO DO: $fix" } else { '' }
 }
 
-$script:AzCommand = $null
-function Resolve-AzCommand {
-  # On Windows "az" is az.cmd: every argument goes through cmd.exe, which damages & | ^ % < > and cuts command lines at
-  # 8191 characters. az.cmd only runs "<CLI>\python.exe -IBm azure.cli <arguments>", so that is called directly when
-  # it works (self-test). AZTFMCP_AZ_VIA_CMD=1 keeps the old way.
-  if ($script:AzCommand) { return $script:AzCommand }
-  $exe = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-  $script:AzCommand = @($exe)
-  if ($IsWindows -and $exe -match '(?i)\.cmd$' -and -not $env:AZTFMCP_AZ_VIA_CMD) {
-    $python = Join-Path (Split-Path (Split-Path $exe)) 'python.exe'
-    if (Test-Path $python) {
-      try {
-        $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-        try { $out = $null | & $python -IBm azure.cli version -o json 2>&1 } finally { $ErrorActionPreference = $previous }
-        if ($LASTEXITCODE -eq 0 -and "$out" -match 'azure-cli') {
-          if (-not $env:AZ_INSTALLER) { $env:AZ_INSTALLER = 'MSI' }
-          $script:AzCommand = @($python, '-IBm', 'azure.cli')
-        }
-      } catch { }
+# ---- how az is started --------------------------------------------------------------------------------------------
+# On Windows "az" is az.cmd, a two-line batch file that runs  "<CLI>\python.exe" -IBm azure.cli %*  . Going through it
+# is what every az user does, and it is what ran stages 1-4 of this deployment on a real machine - so it is the
+# DEFAULT. Its weakness is cmd.exe: an argument with & | < > ^ ( ) outside quotes, with % or ", or ending in a
+# backslash after a blank is changed or cut before the CLI sees it. Only a call with such an argument is started as
+# python.exe directly, and only after that way has proved itself on this machine (Test-AzPython: same CLI, same
+# extensions folder, same sign-in, and an argument full of special characters arrives unchanged).
+#   AZTFMCP_AZ_VIA_PYTHON=1  every call through python.exe (when the self-test passes)
+#   AZTFMCP_AZ_VIA_CMD=1     never python.exe
+$script:AzLauncher = $null      # path of az / az.cmd
+$script:AzPython = $null        # $null = not looked at yet, '' = not usable, else the path of the CLI's python.exe
+$script:AzPythonWhy = ''
+$script:AzOnWindows = [bool]$IsWindows
+$script:AzCmdWarned = $false
+$script:AzNoFailureFile = $false
+function Get-AzLauncher {
+  if (-not $script:AzLauncher) { $script:AzLauncher = (Get-Command az -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+  $script:AzLauncher
+}
+function Test-CmdUnsafeArgument([string] $Argument) {
+  # $true when cmd.exe (az.cmd) would not hand this argument to the CLI unchanged. PowerShell puts quotes around an
+  # argument with a blank; inside quotes & | < > ^ ( ) are safe.
+  if ($Argument -match '["%\r\n]') { return $true }
+  if ($Argument -match '\s') { return ($Argument -match '\\$') }
+  $Argument -match '[&|<>^()]'
+}
+function Invoke-AzRaw([string[]] $Prefix, [object[]] $Arguments) {
+  # @{ code; out; err } - stdout and stderr apart; stdin is empty, so a CLI that asks a question fails instead of
+  # waiting for an answer nobody sees. Native stderr never becomes a PowerShell error here.
+  $exe = $Prefix[0]; $first = @($Prefix | Select-Object -Skip 1)
+  $previous = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  $PSNativeCommandUseErrorActionPreference = $false      # local to this function (PowerShell 7.3+; harmless before)
+  try { $all = $null | & $exe @first @Arguments 2>&1; $code = $LASTEXITCODE } finally { $ErrorActionPreference = $previous }
+  @{ code = $code
+     out = (@($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n")
+     err = (@($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n") }
+}
+function Test-AzPython([string] $Python, [string] $Launcher) {
+  # '' when "<python.exe> -IBm azure.cli" is a full replacement for az.cmd on this machine, else the reason.
+  $py = @($Python, '-IBm', 'azure.cli')
+  try {
+    # (c) an argument with every character cmd.exe damages comes back unchanged (JMESPath literal, no network)
+    $probe = 'a b & c | d < e > f ^ g % h ( i ) "j" \'
+    $literal = '`"' + $probe.Replace('\', '\\').Replace('"', '\"') + '"`'
+    $r = Invoke-AzRaw $py @('version', '--query', $literal, '-o', 'tsv')
+    if ($r.code -ne 0) { return "python.exe -IBm azure.cli does not start (exit $($r.code))" }
+    if ($r.out.Trim() -cne $probe) { return 'an argument with special characters does not arrive unchanged' }
+    # (b) same CLI and same extensions as az.cmd sees (AZURE_EXTENSION_DIR is honoured the same way)
+    $viaPy = Invoke-AzRaw $py @('version', '-o', 'json'); $viaCmd = Invoke-AzRaw @($Launcher) @('version', '-o', 'json')
+    if ($viaPy.code -ne 0 -or (($viaPy.out -replace '\s', '') -cne ($viaCmd.out -replace '\s', ''))) { return 'it reports another CLI version or other extensions than az.cmd' }
+    # (a) same sign-in cache: both name the same subscription (or both are signed out)
+    $viaPy = Invoke-AzRaw $py @('account', 'show', '--query', 'id', '-o', 'tsv'); $viaCmd = Invoke-AzRaw @($Launcher) @('account', 'show', '--query', 'id', '-o', 'tsv')
+    if (($viaPy.code -eq 0) -ne ($viaCmd.code -eq 0) -or $viaPy.out.Trim() -ne $viaCmd.out.Trim()) { return 'it does not see the same Azure sign-in as az.cmd' }
+    ''
+  } catch { "self-test failed: $_" }
+}
+function Get-AzPython {
+  # path of the CLI's own python.exe when it is usable instead of az.cmd, else ''. Looked at once.
+  if ($null -ne $script:AzPython) { return $script:AzPython }
+  $script:AzPython = ''
+  $launcher = Get-AzLauncher
+  if (-not $script:AzOnWindows -or $launcher -notmatch '(?i)\.(cmd|bat)$') { $script:AzPythonWhy = 'az is not a batch file here'; return '' }
+  if ($env:AZTFMCP_AZ_VIA_CMD) { $script:AzPythonWhy = 'AZTFMCP_AZ_VIA_CMD is set'; return '' }
+  $python = Join-Path (Split-Path (Split-Path $launcher)) 'python.exe'      # <CLI>\wbin\az.cmd -> <CLI>\python.exe
+  if (-not (Test-Path -LiteralPath $python)) { $script:AzPythonWhy = "no python.exe next to the Azure CLI ($python)"; return '' }
+  $why = Test-AzPython $python $launcher
+  if ($why) { $script:AzPythonWhy = $why; return '' }
+  if (-not $env:AZ_INSTALLER) { $env:AZ_INSTALLER = 'MSI' }      # az.cmd sets it; the CLI only reports it
+  $script:AzPython = $python
+  $python
+}
+function Resolve-AzCommand([object[]] $Arguments = @()) {
+  # the command line prefix for this call: @('...\az.cmd') or @('...\python.exe', '-IBm', 'azure.cli')
+  $launcher = Get-AzLauncher
+  if (-not $script:AzOnWindows -or $launcher -notmatch '(?i)\.(cmd|bat)$' -or $env:AZTFMCP_AZ_VIA_CMD) { return @($launcher) }
+  $unsafe = @($Arguments | Where-Object { Test-CmdUnsafeArgument "$_" }).Count -gt 0
+  if ($unsafe -or $env:AZTFMCP_AZ_VIA_PYTHON) {
+    $python = Get-AzPython
+    if ($python) { return @($python, '-IBm', 'azure.cli') }
+    if ($unsafe -and -not $script:AzCmdWarned) {
+      $script:AzCmdWarned = $true
+      Write-Warning "An az argument contains characters that cmd.exe (az.cmd) may change, and the CLI's python.exe cannot be used instead ($($script:AzPythonWhy)). If the next step fails, that is why."
     }
   }
-  $script:AzCommand
+  @($launcher)
+}
+function Save-AzFailure([string] $Text) {
+  # the complete output of a failed az call, secrets blanked, next to the installer log. Returns the path or ''.
+  if ($script:AzNoFailureFile) { return '' }
+  try {
+    $dir = if ($env:AZTFMCP_LOG_DIR) { $env:AZTFMCP_LOG_DIR } else { Join-Path $PSScriptRoot '.deploy-logs' }
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    $file = Join-Path $dir ("az-error-{0}.txt" -f (Get-Date -Format 'yyyyMMdd-HHmmss-fff'))
+    Set-Content -LiteralPath $file -Value (Hide-Secrets (Remove-CliNoise $Text)) -Encoding utf8
+    $file
+  } catch { '' }
 }
 function Invoke-AzCli {
   # Runs az, throws on a non-zero exit code, returns stdout only (warnings on stderr never end up in values).
-  # stdin is empty: a CLI that asks a question fails instead of waiting for an answer nobody sees.
-  $cmd = @(Resolve-AzCommand); $exe = $cmd[0]; $first = @($cmd | Select-Object -Skip 1)
-  $previous = $ErrorActionPreference
-  $ErrorActionPreference = 'Continue'
-  try { $all = $null | & $exe @first @args 2>&1 } finally { $ErrorActionPreference = $previous }
-  $code = $LASTEXITCODE
-  $stdout = @($all | Where-Object { $_ -isnot [System.Management.Automation.ErrorRecord] }) -join "`n"
-  if ($code -ne 0) {
-    $stderr = @($all | Where-Object { $_ -is [System.Management.Automation.ErrorRecord] } | ForEach-Object { "$_" }) -join "`n"
-    $advice = Get-ErrorAdvice "$stderr`n$stdout"
-    throw "az $($args[0..([Math]::Min(3, $args.Count - 1))] -join ' ') ... failed (exit $code):`n$(if ($advice) { "$advice`n" })$(Format-CliError "$stderr`n$stdout")"
+  $prefix = @(Resolve-AzCommand $args)
+  $r = Invoke-AzRaw $prefix $args
+  # The CLI loads its command modules in parallel threads when its command index is missing or outdated (first call
+  # after an install / upgrade, or after the extensions folder changed) and sometimes one module loses that race:
+  # "Error loading command module '<x>': deadlock detected by _ModuleLock" and then "'<x>' is misspelled or not
+  # recognized". The index is rebuilt by that very call, so the same command works when it is run again.
+  for ($again = 1; $again -le 2 -and $r.code -ne 0 -and "$($r.err)`n$($r.out)" -match '(?i)Error loading command module|deadlock detected by _ModuleLock'; $again++) {
+    $r = Invoke-AzRaw $prefix $args
   }
-  $stdout.Trim()
+  if ($r.code -ne 0) {
+    $text = "$($r.err)`n$($r.out)"
+    $advice = Get-ErrorAdvice $text
+    $shown = Hide-Secrets (@($args | Select-Object -First 4 | ForEach-Object { "$_" }) -join ' ')
+    $file = Save-AzFailure "az $(Hide-Secrets (@($args | ForEach-Object { "$_" }) -join ' '))`nstarted as: $($prefix -join ' ')`nexit code: $($r.code)`n`n$text"
+    throw "az $shown ... failed (exit $($r.code)):`n$(if ($advice) { "$advice`n" })$(Format-CliError $text)$(if ($file) { "`nFULL OUTPUT: $file" })"
+  }
+  $r.out.Trim()
 }
 function Test-AzCli {
-  # $true when the az command succeeds (used for "does it exist?" checks). Never throws.
-  try { Invoke-AzCli @args | Out-Null; $true } catch { $false }
+  # $true when the az command succeeds (used for "does it exist?" checks). Never throws, leaves no az-error file.
+  $before = $script:AzNoFailureFile; $script:AzNoFailureFile = $true
+  try { Invoke-AzCli @args | Out-Null; $true } catch { $false } finally { $script:AzNoFailureFile = $before }
 }
 
 function Initialize-AzExtensionDir {

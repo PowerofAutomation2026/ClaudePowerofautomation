@@ -105,12 +105,21 @@ preflight checks, creates the Entra groups, deploys to Azure, creates the Power 
 runs the smoke test and writes `out/install-summary.md`. `Install.cmd -PreflightOnly` changes nothing;
 `-Unattended -ConfigFile install.config.json` is for pipelines; `-Uninstall` removes the server.
 
+**v2.3.5:** hardening of the stages that had never reached Azure (5-9). `az` is started the ordinary way again
+(`az.cmd`, as in v2.3.3 and earlier, which is what ran stages 1-4 on a real machine); the CLI's `python.exe` is used only
+for a call whose argument `cmd.exe` would damage (`&`, `|`, `%`, quotes, an unquoted bracket), and only after a
+self-test on your machine (`AZTFMCP_AZ_VIA_PYTHON=1` / `AZTFMCP_AZ_VIA_CMD=1` force one way). A failed `az` call now
+shows the first and the last lines of what the CLI printed, without its progress spinner, and writes the complete
+text to `.deploy-logs/az-error-<time>.txt`. A container app that does not start is reported once instead of being
+retried eight times; only "image cannot be pulled yet" is waited for. The CLI's own module-load race
+(`Error loading command module ... deadlock detected`) is retried. The drift job no longer receives the OAuth
+settings that made the server refuse to start in it. The smoke test waits for a new address to answer and can no
+longer stop the installer before the summary. Not run on Windows or against live Azure by the author.
+
 **v2.3.4:** fixes `PermissionError ... cliextensions\containerapp\...azext_metadata.json` at stage 5/9: the scripts use
 a private Azure CLI extensions folder and the CLI's built-in container app commands, preflight loads those commands for
 real, known error classes are explained in plain language before the raw text, a failed run keeps its answers
 ("Continue the previous run with the same answers?"), and a changed prefix is flagged as a second installation.
-On Windows the scripts call the CLI's `python.exe -IBm azure.cli` directly instead of `az.cmd` (no cmd.exe quoting
-or length limits); `AZTFMCP_AZ_VIA_CMD=1` switches that off. Not run on Windows by the author.
 
 **v2.3.3:** fixes the Graph error at stage 3/9 (`preAuthorizedApplications ... Permission Id that cannot be found`):
 app registrations are configured in two steps with retries for Entra ID replication; the connector app is
