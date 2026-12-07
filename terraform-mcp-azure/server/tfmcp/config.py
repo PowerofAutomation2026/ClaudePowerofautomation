@@ -177,6 +177,8 @@ class Settings:
     connector_client_id: str = ""           # the pre-registered Entra connector app
     connector_client_secret: str = field(default="", repr=False)   # injected server-side at /token; never returned or logged
     redirect_uris: list[str] = field(default_factory=list)          # exact-match allow-list
+    redirect_policy: str = "power-platform"  # power-platform: also the Power Platform consent redirect family; exact: only the list
+    facade_state_key: str = field(default="", repr=False)           # HMAC key for the signed OAuth state; never returned or logged
     oauth_scope: str = ""                   # api://<api-app-id>/access_as_user
     entra_base_url: str = "https://login.microsoftonline.com"       # fixed; override only for local tests
 
@@ -247,6 +249,9 @@ class Settings:
             base = f"https://{env['CONTAINER_APP_NAME']}.{env['CONTAINER_APP_ENV_DNS_SUFFIX']}"   # set by Container Apps
         redirects = csv("REDIRECT_URIS") or ["https://global.consent.azure-apim.net/redirect"]
         entra = env.get("ENTRA_BASE_URL", "https://login.microsoftonline.com").rstrip("/")
+        redirect_policy = env.get("REDIRECT_POLICY", "power-platform").lower()
+        if redirect_policy not in ("power-platform", "exact"):
+            raise ConfigError("REDIRECT_POLICY must be power-platform or exact")
         if connector_auth == "dynamic" and role in ("frontend", "all"):
             local = re.match(r"^http://(127\.0\.0\.1|localhost)(:\d+)?$", base)
             if auth_mode != "jwt":
@@ -256,6 +261,9 @@ class Settings:
             for key in ("CONNECTOR_CLIENT_ID", "CONNECTOR_CLIENT_SECRET", "OAUTH_SCOPE"):
                 if not env.get(key):
                     raise ConfigError(f"CONNECTOR_AUTH=dynamic needs {key}")
+            if len(env.get("FACADE_STATE_KEY", "")) < 32:
+                raise ConfigError("CONNECTOR_AUTH=dynamic needs FACADE_STATE_KEY (a random secret of at least 32 characters; "
+                                  "the deploy script generates it)")
             for uri in redirects:
                 if not re.match(r"^https://[A-Za-z0-9.-]+(:\d+)?(/[A-Za-z0-9._~/-]*)?$", uri) and not (local and uri.startswith("http://127.0.0.1")):
                     raise ConfigError(f"REDIRECT_URIS: '{uri}' must be an exact https URL without wildcard, query or fragment")
@@ -264,6 +272,7 @@ class Settings:
             connector_auth=connector_auth, public_base_url=base, connector_client_id=env.get("CONNECTOR_CLIENT_ID", ""),
             connector_client_secret=env.get("CONNECTOR_CLIENT_SECRET", ""), redirect_uris=redirects,
             oauth_scope=env.get("OAUTH_SCOPE", ""), entra_base_url=entra,
+            redirect_policy=redirect_policy, facade_state_key=env.get("FACADE_STATE_KEY", ""),
             process_role=role,
             rbac=env.get("RBAC", "enforce").lower(),
             role_groups={k: [g.lower() for g in v] for k, v in role_groups.items()},

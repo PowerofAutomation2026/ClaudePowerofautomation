@@ -41,6 +41,9 @@ param(
   [string] $SecondApproverUpn,
   [string] $PowerPlatformEnvironment,   # environment URL, id or display name
   [ValidateSet('', 'dynamic', 'manual')] [string] $ConnectorAuth = '',   # default dynamic (Copilot Studio 'Dynamic discovery')
+  [string[]] $ExtraRedirectUris,        # more exact OAuth redirect URIs the server accepts (dynamic mode)
+  [ValidateSet('', 'power-platform', 'exact')] [string] $RedirectPolicy = '',   # default power-platform (see SECURITY.md)
+  [switch] $RotateFacadeKey,            # new signing key for the OAuth facade
   [string] $AgentTemplateFile,          # optional: template from `pac copilot extract-template` to create the agent
   # still supported: bring your own groups instead of letting the installer create them
   [string] $RequesterGroupId, [string] $ApproverGroupId, [string] $ViewerGroupId, [string] $AdminGroupId
@@ -60,7 +63,7 @@ $logDir = Join-Path $Root '.deploy-logs'
 $stateFile = Join-Path (Join-Path $Root '.deploy-state') 'install-state.json'
 $KnownConfigKeys = @('subscriptionId', 'prefix', 'location', 'environments', 'allowedLocations', 'enableApply', 'enableDestroy',
   'lockEnvironments', 'groupNames', 'secondApproverUpn', 'monthlyBudgetUsd', 'enableScheduledJobs', 'enableMonitoring', 'alertEmail',
-  'privateNetworking', 'enableDenyDeletePolicy', 'allowAzureCliClient', 'powerPlatform', 'skipSmokeTest', 'connectorAuth', 'extraRedirectUris', 'skipPowerPlatformAdmin')
+  'privateNetworking', 'enableDenyDeletePolicy', 'allowAzureCliClient', 'powerPlatform', 'skipSmokeTest', 'connectorAuth', 'extraRedirectUris', 'redirectPolicy', 'skipPowerPlatformAdmin')
 $Steps = @('Prerequisites', 'Sign-in', 'Preflight checks', 'Entra groups', 'Azure deployment', 'Power Platform', 'Smoke test', 'Summary')
 
 # ------------------------------------------------------------------------------------------------- helpers
@@ -290,7 +293,7 @@ $script:Reuse = @{}
 $script:Resuming = ($script:State.status -eq 'failed') -and -not $Force -and -not $Uninstall -and -not $PreflightOnly
 if (-not $script:Resuming) { $script:State.done = @{} }
 $script:State.status = 'failed'      # until the last step says otherwise
-$summary = [ordered]@{ version = '2.3.5'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
+$summary = [ordered]@{ version = '2.3.6'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
 $exitCode = 1
 $script:NextStep = $null
 Write-Host ''
@@ -337,6 +340,13 @@ try {
       Write-Host '   The previous run did not finish. Its answers:' -ForegroundColor Cyan
       Write-Host "     subscription $($script:Earlier.subscriptionId) | prefix $($script:Earlier.prefix) | region $($script:Earlier.location) | environments $(@($script:Earlier.environments) -join ', ')" -ForegroundColor Cyan
       if (Read-YesNo 'Continue the previous run with the same answers?' $true) { $script:Reuse = $script:Earlier }
+    }
+    # ---- a finished installation exists (same folder): offer to update it in place with the same answers (upgrade)
+    $installed = if ($script:PreviousStatus -eq 'succeeded' -and $script:State.data -and $script:State.data.answers) { $script:State.data.answers } else { $null }
+    if ($installed -and -not $Unattended -and -not $Uninstall) {
+      Write-Host '   An installation made from this folder exists. Its answers:' -ForegroundColor Cyan
+      Write-Host "     subscription $($installed.subscriptionId) | prefix $($installed.prefix) | region $($installed.location) | environments $(@($installed.environments) -join ', ')" -ForegroundColor Cyan
+      if (Read-YesNo 'Update this installation with the same answers?' $true) { $script:Reuse = $installed }
     }
     Write-Wait 'reading your Azure subscriptions and regions'
     $subs = @(Invoke-Cli az account list --query "[?state=='Enabled'].{name:name, id:id, tenantId:tenantId}" -o json | ConvertFrom-Json)
@@ -620,7 +630,11 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
       RequesterGroupId = $groups.requesters; ApproverGroupId = $groups.approvers; ViewerGroupId = $groups.viewers; AdminGroupId = $groups.admins
       SkipPacConnector = $true; ConnectorAuth = $script:ConnAuth
     }
-    $extra = Get-Setting 'extraRedirectUris' $null $null; if ($extra) { $deploy.ExtraRedirectUris = $extra }
+    $extra = Get-Setting 'extraRedirectUris' $ExtraRedirectUris $null; if ($extra) { $deploy.ExtraRedirectUris = $extra }
+    $policy = Get-Setting 'redirectPolicy' $RedirectPolicy 'power-platform'
+    if ($policy -notin 'power-platform', 'exact') { Stop-Install "redirectPolicy must be 'power-platform' or 'exact' (found '$policy')." }
+    $deploy.RedirectPolicy = $policy
+    if ($RotateFacadeKey) { $deploy.RotateFacadeKey = $true }
     if ($script:Apply) { $deploy.EnableApply = $true }
     if ($script:Destroy) { $deploy.EnableDestroy = $true }
     foreach ($pair in @(@('lockEnvironments', 'LockEnvironments'), @('monthlyBudgetUsd', 'MonthlyBudgetUsd'), @('alertEmail', 'AlertEmail'))) {
@@ -737,6 +751,11 @@ $(if ($dynamic) { @"
 4. Create new connection > sign in.  Add to agent.
 5. Instructions: paste ``agent-instructions.md``.  Publish.
 6. Share the agent with "$($groupNames.requesters)" and "$($groupNames.viewers)" (Share > add the security groups).
+
+Upgrading from v2.3.5 or older, where "Create" failed with "RegisterDynamicClientAsync failed ... invalid_redirect_uri":
+delete the half-created tool (Tools > ... > Delete) and its connection (Power Apps > Connections), then do steps 2-4 again.
+If that error still appears, the refused redirect URI is the first thing in the error text; it is also in the server log
+(search for oauth_rejected). Re-run the installer with -ExtraRedirectUris followed by that URI.
 
 If the wizard has no "Dynamic discovery" option or it fails: use the FALLBACK section of
 ``out/copilot-studio-wizard-values.md`` (OAuth 2.0 > Manual), or the pre-built connector below.

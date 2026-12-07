@@ -13,6 +13,7 @@ from starlette.testclient import TestClient
 import server
 from conftest import ALICE, CONNECTOR, FakeTerraform, jwt_settings, mint, signing_key
 from tfmcp.config import ConfigError
+from tfmcp.oauth_facade import describe_uri, power_platform_redirect
 from tfmcp.storage import MemoryStore
 
 BASE = "https://mcp.contoso.example"
@@ -21,7 +22,12 @@ SECRET = "s3cr3t~Connector.Value-0123456789"
 SCOPE = "api://mcp-api/access_as_user"
 HEAD = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
 TENANT_URL = "https://login.microsoftonline.com/22222222-2222-2222-2222-222222222222/oauth2/v2.0"
-DYN = dict(CONNECTOR_AUTH="dynamic", PUBLIC_BASE_URL=BASE, CONNECTOR_CLIENT_ID=CONNECTOR, CONNECTOR_CLIENT_SECRET=SECRET, OAUTH_SCOPE=SCOPE)
+STATE_KEY = "k" * 20 + "0123456789abcdef0123456789abcdef"
+CALLBACK = f"{BASE}/oauth/callback"
+PER_CONNECTOR = "https://global.consent.azure-apim.net/redirect/cr1a2-5fazure-20terraform-20mcp-5f0123456789abcdef"
+REGIONAL = "https://europe-002.consent.azure-apim.net/redirect/cr1a2_azure-terraform.mcp"
+DYN = dict(CONNECTOR_AUTH="dynamic", PUBLIC_BASE_URL=BASE, CONNECTOR_CLIENT_ID=CONNECTOR, CONNECTOR_CLIENT_SECRET=SECRET, OAUTH_SCOPE=SCOPE,
+           FACADE_STATE_KEY=STATE_KEY)
 
 
 class Entra:
@@ -40,18 +46,55 @@ class Entra:
                      "scope": SCOPE, "client_secret": "must-not-pass", "foo": "bar"}
 
 
-@pytest.fixture
-def c():
+class Clock:
+    def __init__(self):
+        self.shift = 0.0
+
+    def __call__(self):
+        import time
+        return time.time() + self.shift
+
+
+def make(**over):
     class C:
         pass
     x = C()
-    x.settings = jwt_settings(TFMCP_ROLE="frontend", **DYN)
+    x.settings = jwt_settings(TFMCP_ROLE="frontend", **{**DYN, **over})
     x.rt = server.build(x.settings, data=MemoryStore(), state=MemoryStore(), audit_store=MemoryStore(), control=MemoryStore(),
                         tf=FakeTerraform(), price_fetch=lambda u, p: {"Items": []})
     x.log = io.StringIO()
     x.rt.audit.stream = x.log
     x.entra = Entra()
-    with TestClient(server.create_app(x.rt, fetch_jwks=lambda: signing_key()[1], oauth_post=x.entra), follow_redirects=False) as client:
+    x.clock = Clock()
+    x.app = server.create_app(x.rt, fetch_jwks=lambda: signing_key()[1], oauth_post=x.entra, oauth_clock=x.clock)
+    return x
+
+
+def events(x, kind=None):
+    out = [json.loads(line) for line in x.log.getvalue().splitlines()]
+    return [e for e in out if kind is None or e["type"] == kind]
+
+
+def sign_in(x, redirect=REDIRECT, state="st-123", entra_code="entra-code-1", **entra_answer):
+    """/authorize -> (Entra, played by the test) -> /oauth/callback. Returns the callback response."""
+    r = x.http.get("/authorize", params=auth_params(redirect_uri=redirect, state=state))
+    assert r.status_code == 302, r.text
+    q = {k: v[0] for k, v in parse_qs(urlsplit(r.headers["location"]).query).items()}
+    assert q["redirect_uri"] == CALLBACK
+    back = entra_answer or {"code": entra_code}
+    return x.http.get("/oauth/callback", params={**back, "state": q["state"]})
+
+
+def client_code(x, redirect=REDIRECT, entra_code="entra-code-1"):
+    r = sign_in(x, redirect=redirect, entra_code=entra_code)
+    assert r.status_code == 302, r.text
+    return parse_qs(urlsplit(r.headers["location"]).query)["code"][0]
+
+
+@pytest.fixture
+def c():
+    x = make()
+    with TestClient(x.app, follow_redirects=False) as client:
         x.http = client
         yield x
 
@@ -91,29 +134,40 @@ def test_full_discovery_flow_like_an_mcp_client(c):
     assert meta["registration_endpoint"] == f"{BASE}/register" and meta["code_challenge_methods_supported"] == ["S256"]
     assert meta["token_endpoint_auth_methods_supported"] == ["none"] and meta["response_types_supported"] == ["code"]
     assert meta["grant_types_supported"] == ["authorization_code", "refresh_token"]
-    # 4. dynamic client registration
-    reg = c.http.post("/register", json={"client_name": "Copilot Studio", "redirect_uris": [REDIRECT], "token_endpoint_auth_method": "client_secret_post"})
+    # 4. dynamic client registration - with the per-connector redirect URI Copilot Studio really sends
+    reg = c.http.post("/register", json={"client_name": "Copilot Studio", "redirect_uris": [PER_CONNECTOR], "token_endpoint_auth_method": "client_secret_post"})
     assert reg.status_code == 201 and reg.headers["cache-control"] == "no-store"
     body = reg.json()
-    assert body["client_id"] == CONNECTOR and body["token_endpoint_auth_method"] == "none" and body["redirect_uris"] == [REDIRECT]
-    assert "client_secret" not in body and SECRET not in reg.text
-    # 5. authorize -> redirect to Entra for OUR tenant with forced scope, PKCE and state; 'resource' dropped
-    r = c.http.get("/authorize", params=auth_params(scope="https://graph.microsoft.com/.default openid", resource=f"{BASE}/mcp"))
+    assert body["client_id"] == CONNECTOR and body["token_endpoint_auth_method"] == "none" and body["redirect_uris"] == [PER_CONNECTOR]
+    assert "client_secret" not in body and SECRET not in reg.text and STATE_KEY not in reg.text
+    # 5. authorize -> redirect to Entra for OUR tenant with forced scope and PKCE; 'resource' dropped.
+    #    Entra is sent back to OUR callback (the one URI registered in Entra); the client's URI and state are inside a signed state
+    r = c.http.get("/authorize", params=auth_params(redirect_uri=PER_CONNECTOR, scope="https://graph.microsoft.com/.default openid", resource=f"{BASE}/mcp"))
     assert r.status_code == 302
     loc = urlsplit(r.headers["location"])
     q = {k: v[0] for k, v in parse_qs(loc.query).items()}
     assert f"{loc.scheme}://{loc.netloc}{loc.path}" == f"{TENANT_URL}/authorize"
-    assert q == {"client_id": CONNECTOR, "response_type": "code", "redirect_uri": REDIRECT, "response_mode": "query",
-                 "scope": f"{SCOPE} offline_access", "state": "st-123", "code_challenge": pkce()[1], "code_challenge_method": "S256"}
-    # 6. token: proxied to the fixed Entra URL with the secret added server-side
-    r = c.http.post("/token", data=token_form(resource=f"{BASE}/mcp", client_secret="client-supplied", scope="https://graph.microsoft.com/.default"))
+    signed = q.pop("state")
+    assert q == {"client_id": CONNECTOR, "response_type": "code", "redirect_uri": CALLBACK, "response_mode": "query",
+                 "scope": f"{SCOPE} offline_access", "code_challenge": pkce()[1], "code_challenge_method": "S256"}
+    assert signed != "st-123" and STATE_KEY not in signed
+    # 5b. the user signs in; Entra redirects the browser to our callback, which sends it on to the client's own URI
+    r = c.http.get("/oauth/callback", params={"code": "entra.code-1", "state": signed, "session_state": "x"})
+    assert r.status_code == 302 and r.headers["cache-control"] == "no-store"
+    loc = urlsplit(r.headers["location"])
+    assert f"{loc.scheme}://{loc.netloc}{loc.path}" == PER_CONNECTOR
+    back = {k: v[0] for k, v in parse_qs(loc.query).items()}
+    assert set(back) == {"code", "state"} and back["state"] == "st-123" and back["code"] != "entra.code-1"
+    # 6. token: proxied to the fixed Entra URL with the secret added server-side and OUR callback as redirect_uri
+    r = c.http.post("/token", data=token_form(code=back["code"], redirect_uri=PER_CONNECTOR, resource=f"{BASE}/mcp", client_secret="client-supplied",
+                                              scope="https://graph.microsoft.com/.default"))
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     tok = r.json()
     assert set(tok) == {"access_token", "token_type", "expires_in", "refresh_token", "scope"}       # unknown fields are not passed on
     url, sent = c.entra.calls[0]
     assert url == f"{TENANT_URL}/token"
-    assert sent == {"client_id": CONNECTOR, "client_secret": SECRET, "grant_type": "authorization_code", "code": "code-xyz",
-                    "redirect_uri": REDIRECT, "code_verifier": pkce()[0], "scope": f"{SCOPE} offline_access"}
+    assert sent == {"client_id": CONNECTOR, "client_secret": SECRET, "grant_type": "authorization_code", "code": "entra.code-1",
+                    "redirect_uri": CALLBACK, "code_verifier": pkce()[0], "scope": f"{SCOPE} offline_access"}
     # 7. the token works on /mcp
     r = c.http.post("/mcp", headers={**HEAD, "Authorization": "Bearer " + tok["access_token"]}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert r.status_code == 200 and len(r.json()["result"]["tools"]) == 8
@@ -138,14 +192,40 @@ def test_no_tool_is_reachable_without_a_valid_token(c):
                                  "https://global.consent.azure-apim.net/redirect?x=1", "https://global.consent.azure-apim.net/redirect#frag",
                                  "https://global.consent.azure-apim.net.evil.example/redirect", "http://global.consent.azure-apim.net/redirect",
                                  "https://GLOBAL.consent.azure-apim.net/redirect", "https://global.consent.azure-apim.net/redirect/",
-                                 "javascript:alert(1)", "//evil.example", ""])
+                                 "javascript:alert(1)", "//evil.example", "",
+                                 # look-alikes of the Power Platform consent host
+                                 "https://consent.azure-apim.net.evil.com/redirect", "https://evil-consent.azure-apim.net/redirect",
+                                 "https://consent.azure-apim.net/redirect", "https://a.b.consent.azure-apim.net/redirect",
+                                 "https://global.consent.azure-apim.net.evil.com/redirect/x", "https://global.consent.azure-apim.netx/redirect",
+                                 "https://global.consent.azure-apim.net:8443/redirect", "https://global.consent.azure-apim.net:443/redirect",
+                                 "https://user@global.consent.azure-apim.net/redirect", "https://global.consent.azure-apim.net@evil.com/redirect",
+                                 "https://evil.com#@global.consent.azure-apim.net/redirect", "https://evil.com/?global.consent.azure-apim.net/redirect",
+                                 "https://evil.com\\@global.consent.azure-apim.net/redirect", "https://global.consent.azure-apim.net\\.evil.com/redirect",
+                                 # path tricks
+                                 "https://global.consent.azure-apim.net/redirect/..", "https://global.consent.azure-apim.net/redirect/.",
+                                 "https://global.consent.azure-apim.net/redirect/a/b", "https://global.consent.azure-apim.net/redirect/a/",
+                                 "https://global.consent.azure-apim.net/redirect/%2e%2e", "https://global.consent.azure-apim.net/redirect%2Fx",
+                                 "https://global.consent.azure-apim.net/redirect/a%2Fb", "https://global.consent.azure-apim.net/redirect/a;b",
+                                 "https://global.consent.azure-apim.net/redirectx", "https://global.consent.azure-apim.net//redirect",
+                                 "https://global.consent.azure-apim.net/Redirect", "https://global.consent.azure-apim.net/redirect/" + "a" * 129,
+                                 "https://global.consent.azure-apim.net/redirect/a b", "https://global.consent.azure-apim.net/redirect\n",
+                                 "https://global.consent.azure-apim.net/redirect/x\n", " https://global.consent.azure-apim.net/redirect",
+                                 # upper case, IDN and unicode look-alikes, odd labels
+                                 "HTTPS://global.consent.azure-apim.net/redirect", "https://Europe-002.consent.azure-apim.net/redirect",
+                                 "https://glob\u0430l.consent.azure-apim.net/redirect", "https://global.consent.azure-apim\uff0enet/redirect",
+                                 "https://global.consent.\u0430zure-apim.net/redirect", "https://global\u3002consent.azure-apim.net/redirect",
+                                 "https://-bad.consent.azure-apim.net/redirect", "https://bad-.consent.azure-apim.net/redirect",
+                                 "https://.consent.azure-apim.net/redirect", "https://" + "a" * 64 + ".consent.azure-apim.net/redirect",
+                                 "https://global.consent.azure-apim.net./redirect", "https://[::1]/redirect", "https://global_x.consent.azure-apim.net/redirect"])
 def test_redirect_uri_must_match_exactly_everywhere(c, uri):
     r = c.http.post("/register", json={"redirect_uris": [REDIRECT, uri]})
     assert r.status_code == 400 and r.json()["error"] == "invalid_redirect_uri"
+    assert not c.settings.redirect_policy == "exact" and not power_platform_redirect(uri)
     r = c.http.get("/authorize", params=auth_params(redirect_uri=uri))
     assert r.status_code == 400 and "location" not in r.headers            # never redirects to an unknown place
     r = c.http.post("/token", data=token_form(redirect_uri=uri))
     assert r.status_code == 400 and r.json()["error"] == "invalid_grant" and c.entra.calls == []
+    assert len(events(c, "oauth_rejected")) == 3 and all(e["refused_redirect_uris"] == [describe_uri(uri)] for e in events(c, "oauth_rejected"))
 
 
 @pytest.mark.parametrize("over,error", [
@@ -172,6 +252,7 @@ def test_authorize_never_redirects_anywhere_but_entra(c):
         assert r.status_code == 302 and r.headers["location"].startswith(f"{TENANT_URL}/authorize?")
         assert not set(extra) & set(parse_qs(urlsplit(r.headers["location"]).query)) - {"response_mode"}
         assert "evil.example" not in r.headers["location"] and "script" not in r.headers["location"]
+        assert parse_qs(urlsplit(r.headers["location"]).query)["redirect_uri"] == [CALLBACK]
     ok = c.http.get("/authorize", params={**auth_params(), "prompt": "login", "login_hint": "alice@contoso.com"})
     assert "prompt=login" in ok.headers["location"] and "login_hint=alice%40contoso.com" in ok.headers["location"]
 
@@ -202,15 +283,16 @@ def test_token_endpoint_input_handling(c):
 
 
 def test_entra_errors_and_outages_are_mapped_without_leaking(c):
+    code = client_code(c)
     c.entra.answer = (400, {"error": "invalid_grant", "error_description": "AADSTS70008: The provided authorization code has expired.", "trace_id": "t", "correlation_id": "x"})
-    r = c.http.post("/token", data=token_form())
+    r = c.http.post("/token", data=token_form(code=code))
     assert r.status_code == 400 and r.json() == {"error": "invalid_grant", "error_description": "AADSTS70008: The provided authorization code has expired."}
     c.entra.answer = (500, {"unexpected": True})
-    assert c.http.post("/token", data=token_form()).json()["error"] == "server_error"
+    assert c.http.post("/token", data=token_form(code=code)).json()["error"] == "server_error"
     c.entra.answer = (200, {"token_type": "Bearer"})                       # 200 without a token is not success
-    assert c.http.post("/token", data=token_form()).status_code == 400
+    assert c.http.post("/token", data=token_form(code=code)).status_code == 400
     c.entra.down = True
-    r = c.http.post("/token", data=token_form())
+    r = c.http.post("/token", data=token_form(code=code))
     assert r.status_code == 503 and r.json()["error"] == "temporarily_unavailable" and SECRET not in r.text
     assert SECRET not in c.log.getvalue()
 
@@ -219,7 +301,9 @@ def test_secret_codes_and_tokens_never_appear_in_responses_logs_or_audit(c):
     responses = [c.http.get(p).text for p in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/.well-known/openid-configuration")]
     responses.append(c.http.post("/register", json={"redirect_uris": [REDIRECT]}).text)
     responses.append(c.http.get("/authorize", params=auth_params()).headers["location"])
-    t = c.http.post("/token", data=token_form(code="super-secret-code", code_verifier="V" * 50))
+    code = client_code(c, entra_code="super-secret-code")
+    t = c.http.post("/token", data=token_form(code=code, code_verifier="V" * 50))
+    assert t.status_code == 200 and c.entra.calls[-1][1]["code"] == "super-secret-code"
     responses.append(t.text)
     responses.append(c.http.post("/token", data=token_form(client_id="x", code="super-secret-code")).text)
     c.entra.answer = (400, {"error": "invalid_client", "error_description": f"bad secret {SECRET}"})    # even if the IdP echoed it
@@ -227,20 +311,21 @@ def test_secret_codes_and_tokens_never_appear_in_responses_logs_or_audit(c):
     log = c.log.getvalue()
     blobs = "".join(v[0].decode() for v in c.rt.audit.store._data.values())
     for text in responses + [log, blobs]:
-        assert SECRET not in text
+        assert SECRET not in text and STATE_KEY not in text
     for text in (log, blobs):
         assert "super-secret-code" not in text and "rt-abc" not in text and t.json()["access_token"] not in text and "V" * 50 not in text
     events = [json.loads(line) for line in log.splitlines()]
-    assert {"oauth_client_registered", "oauth_token", "oauth_rejected"} <= {e["type"] for e in events}
+    assert {"oauth_client_registered", "oauth_token", "oauth_rejected", "oauth_callback"} <= {e["type"] for e in events}
     assert "repr" not in repr(c.settings) or SECRET not in repr(c.settings)
-    assert SECRET not in repr(c.settings)
+    assert SECRET not in repr(c.settings) and STATE_KEY not in repr(c.settings)
 
 
 def test_rate_limits_per_client_address(c):
     codes = [c.http.post("/register", json={"redirect_uris": [REDIRECT]}, headers={"X-Forwarded-For": "203.0.113.9"}).status_code for _ in range(12)]
     assert codes[:10] == [201] * 10 and codes[10:] == [429, 429]
     assert c.http.post("/register", json={"redirect_uris": [REDIRECT]}, headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 201
-    codes = [c.http.post("/token", data=token_form(), headers={"X-Forwarded-For": "203.0.113.9"}).status_code for _ in range(32)]
+    code = client_code(c)
+    codes = [c.http.post("/token", data=token_form(code=code), headers={"X-Forwarded-For": "203.0.113.9"}).status_code for _ in range(32)]
     assert codes.count(200) == 30 and codes[-1] == 429
     assert any(json.loads(line)["type"] == "oauth_rate_limited" for line in c.log.getvalue().splitlines())
 
@@ -250,7 +335,7 @@ def test_manual_mode_exposes_none_of_this_and_approval_service_is_unaffected():
                           control=MemoryStore(), tf=FakeTerraform())
     manual.audit.stream = io.StringIO()
     with TestClient(server.create_app(manual, fetch_jwks=lambda: signing_key()[1])) as http:
-        for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/authorize"):
+        for path in ("/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server", "/authorize", "/oauth/callback"):
             assert http.get(path).status_code == 401
         assert http.post("/register", json={}).status_code == 401 and http.post("/token", data={}).status_code == 401
         assert http.post("/mcp", json={}).headers["www-authenticate"] == "Bearer"
@@ -259,6 +344,7 @@ def test_manual_mode_exposes_none_of_this_and_approval_service_is_unaffected():
     back.audit.stream = io.StringIO()
     with TestClient(server.create_app(back, fetch_jwks=lambda: signing_key()[1])) as http:
         assert http.get("/.well-known/oauth-authorization-server").status_code == 404 and http.post("/token", data={}).status_code == 404
+        assert http.get("/oauth/callback?code=x&state=y").status_code == 404
         assert http.get("/api/pending", headers={"Authorization": "Bearer " + mint(ALICE)}).status_code == 401     # MCP-audience token still useless here
 
 
@@ -266,12 +352,180 @@ def test_dynamic_mode_configuration_is_validated():
     for bad in (dict(PUBLIC_BASE_URL="http://mcp.contoso.example"), dict(PUBLIC_BASE_URL="https://mcp.contoso.example/path"),
                 dict(PUBLIC_BASE_URL=""), dict(CONNECTOR_CLIENT_SECRET=""), dict(OAUTH_SCOPE=""), dict(AUTH_MODE="easyauth"),
                 dict(REDIRECT_URIS="https://*.example.com/cb"), dict(REDIRECT_URIS="http://example.com/cb"),
-                dict(REDIRECT_URIS="https://example.com/cb#x"), dict(REDIRECT_URIS="https://example.com/cb?a=1"), dict(CONNECTOR_AUTH="magic")):
+                dict(REDIRECT_URIS="https://example.com/cb#x"), dict(REDIRECT_URIS="https://example.com/cb?a=1"), dict(CONNECTOR_AUTH="magic"),
+                dict(FACADE_STATE_KEY=""), dict(FACADE_STATE_KEY="too-short"), dict(REDIRECT_POLICY="any"), dict(REDIRECT_POLICY="*")):
         with pytest.raises(ConfigError):
             jwt_settings(**{**DYN, **bad})
     s = jwt_settings(**{**DYN, "REDIRECT_URIS": "https://a.example/cb, https://b.example/cb", "PUBLIC_BASE_URL": ""},
                      CONTAINER_APP_NAME="ca-x", CONTAINER_APP_ENV_DNS_SUFFIX="happy.eastus2.azurecontainerapps.io")
     assert s.redirect_uris == ["https://a.example/cb", "https://b.example/cb"] and s.public_base_url == "https://ca-x.happy.eastus2.azurecontainerapps.io"
+
+
+@pytest.mark.parametrize("uri", [REDIRECT, PER_CONNECTOR, REGIONAL, "https://unitedstates-002.consent.azure-apim.net/redirect",
+                                 "https://global.consent.azure-apim.net/redirect/a", "https://global.consent.azure-apim.net/redirect/" + "a" * 128,
+                                 "https://global.consent.azure-apim.net/redirect/shared_azure-2dterraform-2dmcp-5f1234.v2"])
+def test_power_platform_redirect_family_is_accepted_end_to_end(c, uri):
+    assert c.settings.redirect_policy == "power-platform" and power_platform_redirect(uri)
+    assert c.http.post("/register", json={"redirect_uris": [uri]}).status_code == 201
+    code = client_code(c, redirect=uri)
+    assert c.http.post("/token", data=token_form(code=code, redirect_uri=uri)).status_code == 200
+    assert c.entra.calls[0][1]["redirect_uri"] == CALLBACK and c.entra.calls[0][1]["code"] == "entra-code-1"
+
+
+def test_exact_policy_accepts_only_the_listed_uris():
+    x = make(REDIRECT_POLICY="exact", REDIRECT_URIS=f"{REDIRECT},https://copilot.example/cb")
+    with TestClient(x.app, follow_redirects=False) as x.http:
+        for uri in (REDIRECT, "https://copilot.example/cb"):
+            assert x.http.post("/register", json={"redirect_uris": [uri]}).status_code == 201
+            assert x.http.get("/authorize", params=auth_params(redirect_uri=uri)).status_code == 302
+        for uri in (PER_CONNECTOR, REGIONAL, "https://copilot.example/cb/x"):
+            r = x.http.post("/register", json={"redirect_uris": [uri]})
+            assert r.status_code == 400 and r.json()["error"] == "invalid_redirect_uri" and "policy 'exact'" in r.json()["error_description"]
+            assert x.http.get("/authorize", params=auth_params(redirect_uri=uri)).status_code == 400
+            assert x.http.post("/token", data=token_form(redirect_uri=uri)).json()["error"] == "invalid_grant"
+    # the extra URIs also work under the default policy
+    y = make(REDIRECT_URIS=f"{REDIRECT},https://copilot.example/cb")
+    with TestClient(y.app, follow_redirects=False) as y.http:
+        assert y.http.post("/register", json={"redirect_uris": ["https://copilot.example/cb", PER_CONNECTOR]}).status_code == 201
+
+
+def test_refused_redirect_uri_is_shown_first_and_logged_without_query_or_secrets(c):
+    nasty = "https://user:pw@evil.example:8443/cb/<script>?code=topsecret&x=1#frag"
+    for r in (c.http.post("/register", json={"redirect_uris": [nasty]}), c.http.get("/authorize", params=auth_params(redirect_uri=nasty)),
+              c.http.post("/token", data=token_form(redirect_uri=nasty))):
+        text = r.json()["error_description"]
+        assert r.status_code == 400 and text.startswith("https://evil.example:8443/cb/_script_ is not an allowed redirect_uri")
+        assert "topsecret" not in r.text and "pw@" not in r.text and "frag" not in r.text and "<" not in text
+        assert "-ExtraRedirectUris" in text
+    rejected = events(c, "oauth_rejected")
+    assert [e["endpoint"] for e in rejected] == ["register", "authorize", "token"]
+    for e in rejected:
+        assert e["refused_redirect_uris"] == ["https://evil.example:8443/cb/_script_"] and e["redirect_policy"] == "power-platform"
+    assert "topsecret" not in c.log.getvalue() and "pw@" not in c.log.getvalue()
+    # odd input never breaks the answer
+    assert describe_uri(None) == "(not a string)" and describe_uri("") == "(empty)" and describe_uri("https://[bad/x?q=1") == "https://[bad/x"
+    assert len(describe_uri("https://a.example/" + "a" * 900)) == 203 and describe_uri("ht\x00tp s://x\u202e/é") == "ht_tp_s://x_/_"
+    r = c.http.post("/register", json={"redirect_uris": [{"a": 1}, 5, "https://evil.example/a", "https://evil.example/b", "https://evil.example/c"]})
+    assert r.status_code == 400 and r.json()["error_description"].startswith("(not a string), (not a string), https://evil.example/a is not")
+    assert c.http.post("/register", json={"redirect_uris": [REDIRECT] * 21}).status_code == 400
+    r = c.http.post("/register", json={"redirect_uris": ["https://GLOBAL.consent.azure-apim.net:443/redirect/X"]})
+    assert r.json()["error_description"].startswith("https://GLOBAL.consent.azure-apim.net:443/redirect/X is not")      # shown as written
+
+
+def _state_of(c, **over):
+    r = c.http.get("/authorize", params=auth_params(**over))
+    assert r.status_code == 302
+    return parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
+
+
+def _forge(payload: dict, key: str) -> str:
+    import hmac
+    body = base64.urlsafe_b64encode(json.dumps(payload, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    mac = base64.urlsafe_b64encode(hmac.new(key.encode(), ("authorize-state\n" + body).encode(), hashlib.sha256).digest()).rstrip(b"=").decode()
+    return f"{body}.{mac}"
+
+
+def _payload(state: str) -> dict:
+    body = state.split(".")[0]
+    return json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))
+
+
+def test_callback_only_redirects_with_a_valid_signed_state(c):
+    good = _state_of(c, redirect_uri=PER_CONNECTOR)
+    data = _payload(good)
+    assert data["ru"] == PER_CONNECTOR and data["st"] == "st-123" and data["cid"] == CONNECTOR and data["exp"] - data["iat"] == 600
+    assert data["cc"] == hashlib.sha256(pkce()[1].encode()).hexdigest()[:32]
+    body, mac = good.split(".")
+    evil = {**data, "ru": "https://evil.example/cb"}
+    other = _state_of(c, redirect_uri=REDIRECT)
+    bad_states = [
+        "", "x", "a.b", "a.b.c", body, body + ".", "." + mac, good[:-2] + ("AA" if not good.endswith("AA") else "BB"),
+        body[:-2] + ("AA" if not body.endswith("AA") else "BB") + "." + mac,
+        _forge(evil, "another-key-another-key-another-key-0000"),            # attacker signs with a key of their own
+        _forge(evil, STATE_KEY).split(".")[0] + "." + mac,                    # new payload, old signature
+        body + "." + other.split(".")[1],                                     # signature of a state for another redirect URI
+        _forge({**data, "cid": "someone-else"}, STATE_KEY),                   # correctly signed but for another client
+        _forge({**data, "v": 2}, STATE_KEY), _forge({**data, "exp": data["exp"] + 86400}, STATE_KEY),     # wrong version / stretched lifetime
+        _forge({**data, "st": 5}, STATE_KEY), _forge(["not", "a", "dict"], STATE_KEY), "st-123", "A" * 7000,
+    ]
+    for state in bad_states:
+        for extra in ({"code": "c"}, {"error": "access_denied"}):
+            r = c.http.get("/oauth/callback", params={**extra, "state": state})
+            assert r.status_code == 400 and "location" not in r.headers and r.json()["error"] == "invalid_request", state
+    assert c.http.get("/oauth/callback", params={"code": "c"}).status_code == 400                          # no state at all
+    assert c.http.get(f"/oauth/callback?code=c&state={good}&state={good}").status_code == 400            # two states
+    assert c.http.get("/oauth/callback", params={"state": good}).status_code == 400                        # neither code nor error
+    assert c.http.get(f"/oauth/callback?code=a&code=b&state={good}").status_code == 400
+    assert c.http.get("/oauth/callback", params={"state": good, "code": "A" * 5000}).status_code == 400
+    assert c.http.post("/oauth/callback", data={"state": good, "code": "c"}).status_code == 405
+    # request parameters cannot steer the target: only the signed redirect URI counts
+    r = c.http.get("/oauth/callback", params={"code": "c", "state": good, "redirect_uri": "https://evil.example/cb", "ru": "https://evil.example"},
+                   headers={"Host": "evil.example", "X-Forwarded-Host": "evil.example", "Referer": "https://evil.example/"})
+    assert r.status_code == 302 and r.headers["location"].startswith(PER_CONNECTOR + "?code=") and "evil.example" not in r.headers["location"]
+    assert r.headers["referrer-policy"] == "no-referrer"
+    assert SECRET not in c.log.getvalue() and STATE_KEY not in c.log.getvalue()
+
+
+def test_state_expires_after_ten_minutes(c):
+    state = _state_of(c)
+    c.clock.shift = 599
+    assert c.http.get("/oauth/callback", params={"code": "c", "state": state}).status_code == 302
+    c.clock.shift = 601
+    r = c.http.get("/oauth/callback", params={"code": "c", "state": state})
+    assert r.status_code == 400 and "expired" in r.json()["error_description"] and "location" not in r.headers
+    c.clock.shift = -120                                                        # a state "from the future" is not accepted either
+    assert c.http.get("/oauth/callback", params={"code": "c", "state": state}).status_code == 400
+
+
+def test_state_signed_with_another_key_or_for_a_stricter_policy_is_refused(c):
+    state = _state_of(c, redirect_uri=PER_CONNECTOR)
+    other = make(FACADE_STATE_KEY="z" * 40)                                      # e.g. after -RotateFacadeKey
+    with TestClient(other.app, follow_redirects=False) as http:
+        assert http.get("/oauth/callback", params={"code": "c", "state": state}).status_code == 400
+    strict = make(REDIRECT_POLICY="exact")                                      # same key, policy tightened in the meantime
+    with TestClient(strict.app, follow_redirects=False) as http:
+        r = http.get("/oauth/callback", params={"code": "c", "state": state})
+        assert r.status_code == 400 and "location" not in r.headers and r.json()["error_description"].startswith(PER_CONNECTOR)
+
+
+def test_callback_passes_identity_provider_errors_on_safely(c):
+    r = sign_in(c, redirect=PER_CONNECTOR, state="client state/1&x=y", error="access_denied",
+                error_description="AADSTS65004: User declined to consent.\r\nSet-Cookie: x=1 \u202e<b>", code="must-not-pass", extra="x")
+    assert r.status_code == 302 and "\r" not in r.headers["location"] and "\n" not in r.headers["location"]
+    loc = urlsplit(r.headers["location"])
+    assert f"{loc.scheme}://{loc.netloc}{loc.path}" == PER_CONNECTOR
+    q = {k: v[0] for k, v in parse_qs(loc.query).items()}
+    assert set(q) == {"error", "error_description", "state"} and q["error"] == "access_denied" and q["state"] == "client state/1&x=y"
+    assert q["error_description"] == "AADSTS65004: User declined to consent.  Set-Cookie: x=1  <b>"
+    r = sign_in(c, error="https://evil.example/?x", error_description="d" * 5000)
+    q = {k: v[0] for k, v in parse_qs(urlsplit(r.headers["location"]).query).items()}
+    assert q["error"] == "server_error" and len(q["error_description"]) == 300 and r.headers["location"].startswith(REDIRECT + "?")
+    assert [e["outcome"] for e in events(c, "oauth_callback")] == ["error", "error"]
+
+
+def test_code_is_bound_to_the_redirect_uri_used_at_authorize(c):
+    code = client_code(c, redirect=PER_CONNECTOR, entra_code="entra.code.with.dots")
+    assert code.startswith("f1.") and code.endswith(".entra.code.with.dots")
+    # the same code with another (allowed) redirect URI, a bare Entra code, or a changed code is refused before Entra is asked
+    for form in (token_form(code=code, redirect_uri=REDIRECT), token_form(code=code, redirect_uri=REGIONAL),
+                 token_form(code="entra.code.with.dots", redirect_uri=PER_CONNECTOR), token_form(code=code + "x", redirect_uri=PER_CONNECTOR),
+                 token_form(code="f1..entra.code.with.dots", redirect_uri=PER_CONNECTOR), token_form(code="f1.abc.", redirect_uri=PER_CONNECTOR)):
+        r = c.http.post("/token", data=form)
+        assert r.status_code == 400 and r.json()["error"] == "invalid_grant"
+    assert c.entra.calls == []
+    r = c.http.post("/token", data=token_form(code=code, redirect_uri=PER_CONNECTOR))
+    assert r.status_code == 200 and c.entra.calls[0][1]["code"] == "entra.code.with.dots" and c.entra.calls[0][1]["redirect_uri"] == CALLBACK
+    assert "entra.code.with.dots" not in c.log.getvalue()
+
+
+def test_any_replica_can_finish_a_sign_in_started_on_another(c):
+    state = _state_of(c, redirect_uri=PER_CONNECTOR)
+    replica = make()                                                            # same settings, nothing shared in memory
+    with TestClient(replica.app, follow_redirects=False) as http:
+        r = http.get("/oauth/callback", params={"code": "entra-code-9", "state": state})
+        assert r.status_code == 302
+        code = parse_qs(urlsplit(r.headers["location"]).query)["code"][0]
+    assert c.http.post("/token", data=token_form(code=code, redirect_uri=PER_CONNECTOR)).status_code == 200
 
 
 def test_approval_page_requests_its_own_scope_in_guid_form():

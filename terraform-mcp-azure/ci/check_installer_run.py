@@ -197,6 +197,30 @@ if name == "install":
     expect(any("--enable-apply" in x or "ENVIRONMENTS_B64" in " ".join(c) for c in deploys for x in c), "deploy script received the configuration")
     expect(len(find(az, "lock", "create")) == 2 and find(az, "policy", "assignment", "create"), "config switches reach the deploy script")
     expect(summary["smokeTest"] == "skipped", "smoke test skipped on request is reported as skipped")
+if name in ("upgrade", "upgradenew"):
+    def values(call, flag):
+        i, vals = call.index(flag) + 1, []
+        while i < len(call) and not call[i].startswith("--"):
+            vals.append(call[i]); i += 1
+        return vals
+    host = summary["mcpUrl"].split("/")[2]
+    expect(not find(az, "containerapp", "create") and not find(az, "ad", "group", "create"), "upgrade: nothing is created a second time (apps and groups are updated in place)")
+    upd = [c for c in find(az, "containerapp", "update") if "--replace-env-vars" in c and opt(c, "-n") == f"ca-{summary['prefix']}"]
+    expect(len(upd) == 1 and "FACADE_STATE_KEY=secretref:facade-state-key" in upd[0] and f"PUBLIC_BASE_URL=https://{host}" in upd[0], "upgrade: the running front-end gets the facade key reference and its public address")
+    sec = [c for c in find(az, "containerapp", "secret", "set") if any(a.startswith("facade-state-key=") for a in c)]
+    expect(len(sec) == 1 and az.index(sec[0]) < az.index(upd[0]), "upgrade: the facade key is stored as a Container Apps secret before the app is updated")
+    redirects = [values(c, "--web-redirect-uris") for c in find(az, "ad", "app", "update") if "--web-redirect-uris" in c]
+    expect(len(redirects) == 1 and f"https://{host}/oauth/callback" in redirects[0] and redirects[0][0] == "https://global.consent.azure-apim.net/redirect",
+           "upgrade: the server's own callback is registered on the connector app in Entra (manual-mode redirect kept)")
+    want_policy = "exact" if name == "upgrade" else "power-platform"
+    expect(f"REDIRECT_POLICY={want_policy}" in upd[0], f"upgrade: redirect policy {want_policy} reaches the server")
+    uris = [a for a in upd[0] if a.startswith("REDIRECT_URIS=")][0]
+    expect(("https://copilot.example/cb" in uris) == (name == "upgrade") and ("https://copilot.example/cb" in redirects[0]) == (name == "upgrade"), "upgrade: -ExtraRedirectUris of the installer reaches the server and Entra")
+    key = (work / "out" / "facade-state-key.txt").read_text()
+    expect(len(key) == 64 and key not in everything and key not in out, "upgrade: the facade key is in no summary, log or console output")
+    expect(f"https://{host}/oauth/callback" in out, "upgrade: the callback address is shown to the admin")
+    expect(bool(find(az, "ad", "app", "credential", "reset")) == (name == "upgradenew"), "connector secret: kept in the same folder, re-created when the out/ folder is gone")
+    print(f"OK   {name}: existing installation updated in place (facade key, callback redirect, redirect policy {want_policy})")
 if name == "rerun":
     expect(not find(az, "ad", "group", "create") and not find(az, "ad", "group", "member", "add"), "re-run creates no groups and adds nobody twice")
     expect(find(pac, "connector", "update") and not find(pac, "connector", "create"), "re-run updates the connector")
@@ -235,6 +259,14 @@ if name == "wizresume":
     expect("Short name prefix" not in out and "Azure region name" not in out and "Number (1-" not in out and "Allow approved changes" not in out, "nothing is asked again")
     expect(summary["subscriptionId"] == "33333333-3333-3333-3333-333333333333" and summary["prefix"] == "aztfmcp" and summary["environments"] == ["dev"], "same answers used")
     expect(opt(find(pac, "connector", "create")[0], "--environment") == "https://platform.crm.dynamics.com", "same Power Platform environment")
+if name == "wizupgrade":
+    expect("Update this installation with the same answers?" in out and "prefix aztfmcp | region eastus2 | environments dev" in out, "the answers of the finished installation are shown and offered")
+    expect("Short name prefix" not in out and "Azure region name" not in out and "Number (1-" not in out and "Allow approved changes" not in out, "nothing is asked again")
+    expect(summary["subscriptionId"] == "33333333-3333-3333-3333-333333333333" and summary["prefix"] == "aztfmcp" and summary["environments"] == ["dev"], "same answers used")
+    expect(not find(az, "containerapp", "create") and not find(az, "ad", "group", "create") and not find(az, "ad", "app", "credential", "reset"), "updated in place: no new apps, groups or connector secret")
+    front = [c for c in find(az, "containerapp", "update") if "--replace-env-vars" in c and opt(c, "-n") == "ca-aztfmcp"]
+    expect(len(front) == 1 and "FACADE_STATE_KEY=secretref:facade-state-key" in front[0] and "REDIRECT_POLICY=power-platform" in front[0], "the running front-end receives the new settings")
+    expect(any("/oauth/callback" in a for c in find(az, "ad", "app", "update") for a in c), "the callback is registered in Entra")
 if name == "prefsecond":
     expect("DIFFERENT ANSWERS THAN THE PREVIOUS (UNFINISHED) RUN" in out and summary["prefix"] == "other1", "confirmed: a second installation with the new prefix")
     expect("already done in the previous (failed) run - skipped" not in out, "no step of the other installation is skipped")

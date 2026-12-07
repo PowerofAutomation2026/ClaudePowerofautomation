@@ -44,11 +44,33 @@ run full -Environments dev,test,prod -EnableApply -EnableDestroy -ApproverGroupI
 check "$work" full
 # second run on the same state = in-place upgrade path; the connector secret must be kept
 export FAKE_AZ_STATE="$work/full.state.json" FAKE_AZ_LOG="$work/rerun.log"
-cp "$work/out/connector-client-secret.txt" "$work/secret.before"
+cp "$work/out/connector-client-secret.txt" "$work/secret.before"; cp "$work/out/facade-state-key.txt" "$work/key.before"
 : > "$FAKE_AZ_LOG"; echo "== scenario: rerun (in-place upgrade)"
 (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -Environments dev,prod -EnableApply > "$work/rerun.out" 2>&1) \
     || { echo "FAILED: rerun"; tail -30 "$work/rerun.out"; exit 1; }
 check "$work" rerun
+cmp -s "$work/out/facade-state-key.txt" "$work/key.before" && echo "OK   re-run keeps the facade state key" || { echo "FAILED: facade key changed on a plain re-run"; exit 1; }
+# v2.3.6 upgrade of an installation made by an older package: no key file yet -> one is generated, the running front-end
+# gets the new secret + settings in place, the callback is registered in Entra. Also: -RedirectPolicy exact.
+rm -f "$work/out/facade-state-key.txt"; export FAKE_AZ_LOG="$work/upgrade.log"; : > "$FAKE_AZ_LOG"; echo "== scenario: upgrade (existing installation, no facade key yet)"
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -Environments dev,prod -EnableApply -RedirectPolicy exact > "$work/upgrade.out" 2>&1) \
+    || { echo "FAILED: upgrade"; tail -30 "$work/upgrade.out"; exit 1; }
+check "$work" upgrade
+python3 - "$work/upgrade.log" <<'PY' && echo "OK   upgrade: secret set (connector secret + facade key) happens before the front-end is updated; no second app is created" || { echo "FAILED: upgrade order"; exit 1; }
+import json, sys
+calls = [json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+front = [c for c in calls if c[:1] == ["containerapp"] and "-n" in c and c[c.index("-n") + 1] == "ca-aztfmcp"]
+sec = [i for i, c in enumerate(front) if c[1:3] == ["secret", "set"] and any(a.startswith("facade-state-key=") for a in c)]
+upd = [i for i, c in enumerate(front) if c[1] == "update" and "--replace-env-vars" in c and "FACADE_STATE_KEY=secretref:facade-state-key" in c]
+assert sec and upd and sec[0] < upd[0], (sec, upd)
+assert not [c for c in calls if c[:2] == ["containerapp", "create"]]
+PY
+cp "$work/out/facade-state-key.txt" "$work/key.before"; export FAKE_AZ_LOG="$work/rotate.log"; : > "$FAKE_AZ_LOG"; echo "== scenario: rotate (-RotateFacadeKey)"
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -Environments dev,prod -EnableApply -RotateFacadeKey > "$work/rotate.out" 2>&1) \
+    || { echo "FAILED: rotate"; tail -30 "$work/rotate.out"; exit 1; }
+check "$work" rotate
+! cmp -s "$work/out/facade-state-key.txt" "$work/key.before" && cmp -s "$work/out/connector-client-secret.txt" "$work/secret.before" \
+  && echo "OK   -RotateFacadeKey replaces the facade key and keeps the connector secret" || { echo "FAILED: -RotateFacadeKey"; exit 1; }
 # kept for ci/run_containerapp_handlers.py (the real CLI command code replays these calls)
 if [ -n "${HANDLER_LOG_DIR:-}" ]; then mkdir -p "$HANDLER_LOG_DIR"; cp "$work/default.log" "$work/manual.log" "$work/full.log" "$work/rerun.log" "$HANDLER_LOG_DIR/"; fi
 cat > "$work/envs.json" <<JSON

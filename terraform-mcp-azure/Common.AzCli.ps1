@@ -11,9 +11,11 @@ function Remove-CliNoise([string] $Text) {
 }
 function Hide-Secrets([string] $Text) {
   $t = $Text -replace '(?i)(--(?:client-)?(?:secret|password)\s+|(?:client_secret|clientsecret|password|pwd|sig|sharedKey|logs-workspace-key)\s*[=:]\s*"?|--logs-workspace-key\s+)[^\s"&]+', '$1***'
-  $t = $t -replace '(?i)((?:connector-secret|notify-webhook)=)\S+', '$1***'
+  $t = $t -replace '(?i)((?:connector-secret|notify-webhook|facade-state-key)=)\S+', '$1***'
   $secretFile = Join-Path (Join-Path $PSScriptRoot 'out') 'connector-client-secret.txt'
-  if (Test-Path -LiteralPath $secretFile) { $known = "$(Get-Content -Raw -LiteralPath $secretFile)".Trim(); if ($known.Length -ge 8) { $t = $t.Replace($known, '***') } }
+  foreach ($file in $secretFile, (Join-Path (Join-Path $PSScriptRoot 'out') 'facade-state-key.txt')) {
+    if (Test-Path -LiteralPath $file) { $known = "$(Get-Content -Raw -LiteralPath $file)".Trim(); if ($known.Length -ge 8) { $t = $t.Replace($known, '***') } }
+  }
   $t
 }
 function Format-CliError([string] $Text, [int] $MaxLines = 20) {

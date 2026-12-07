@@ -21,7 +21,8 @@ locally signed tokens; none has been confirmed against live Entra ID / Azure. Re
 Copilot Studio's *Dynamic discovery* needs RFC 9728/8414 metadata and RFC 7591 client registration. Entra ID
 offers no registration endpoint and Easy Auth answers 401 without a challenge, so in `-ConnectorAuth dynamic` the
 MCP front-end serves a small facade (`tfmcp/oauth_facade.py`): `/.well-known/oauth-protected-resource`,
-`/.well-known/oauth-authorization-server`, `POST /register`, `GET /authorize`, `POST /token`.
+`/.well-known/oauth-authorization-server`, `POST /register`, `GET /authorize`, `GET /oauth/callback` (v2.3.6),
+`POST /token`.
 
 **What changes, honestly:**
 * Easy Auth on the front-end is set to *allow anonymous*, so it is **no longer a second layer in front of `/mcp`**.
@@ -29,8 +30,8 @@ MCP front-end serves a small facade (`tfmcp/oauth_facade.py`): `/.well-known/oau
   scope, age - unchanged and tested: every method without a valid token gets 401). A bug there would not be
   caught by the platform. Use `-ConnectorAuth manual` if you want Easy Auth in front and accept seven pasted values.
 * The facade endpoints are **unauthenticated by design**. What limits them: URLs built only from the configured
-  `PUBLIC_BASE_URL` (never the Host header); `redirect_uri` exact-match allow-list (default only Copilot
-  Studio's `https://global.consent.azure-apim.net/redirect`); one fixed client; PKCE S256 and `state` required;
+  `PUBLIC_BASE_URL` (never the Host header); the client `redirect_uri` must pass the redirect policy (below);
+  one fixed client; PKCE S256 and `state` required;
   scopes forced to the MCP scope; `resource` dropped; `/authorize` redirects only to Entra for your tenant;
   `/token` posts only to Entra's fixed token URL; 8 KB body limit; per-address rate limits (register 10/min,
   token 30/min, authorize 60/min); `no-store`; every registration, refusal and token exchange is logged
@@ -40,6 +41,39 @@ MCP front-end serves a small facade (`tfmcp/oauth_facade.py`): `/.well-known/oau
   secret for anyone presenting a valid authorization code + PKCE verifier for an allowed redirect URI. An
   attacker therefore still needs a real user sign-in at Entra *and* control of an allowed redirect URI to obtain
   a token. A compromised front-end container can read this secret (it could already see users' tokens).
+* **Redirect URIs and the server's own callback (v2.3.6).** Copilot Studio does not use one fixed redirect URI:
+  each connector gets its own (`https://global.consent.azure-apim.net/redirect/<connector>`, possibly on a
+  regional `<name>.consent.azure-apim.net` host). Entra ID only redirects to URIs registered on the app, so the
+  facade now sends Entra back to **its own** `https://<front-end>/oauth/callback` (the only dynamic-mode redirect
+  URI registered in Entra) and carries the client's redirect URI and `state` through the sign-in inside a
+  **signed `state`** (HMAC-SHA256, key `FACADE_STATE_KEY` = Container Apps secret `facade-state-key`, 10-minute
+  lifetime, bound to the client id; a hash of the PKCE challenge is included). The callback redirects **only** to
+  the URI inside a state it signed itself, after checking it against the policy again; with a missing, altered,
+  expired or foreign state it answers 400 and redirects nowhere. The code given to the client is bound (HMAC) to
+  that redirect URI, so `/token` still refuses a code presented with a different `redirect_uri`. Nothing is stored
+  server-side (works with several replicas). Limits, honestly: a signed state is **not single-use** (it can be
+  replayed within 10 minutes - it then carries an Entra code, which *is* single-use and useless without the PKCE
+  verifier); the PKCE-hash inside the state is informational, because the callback never sees the challenge -
+  Entra enforces PKCE.
+* **Redirect policy (`-RedirectPolicy`, default `power-platform`).** Which client redirect URIs the facade accepts:
+  * `power-platform`: `https://<one label>.consent.azure-apim.net/redirect` or `.../redirect/<one segment>` -
+    https only, lower-case host, no port, user info, query or fragment, segment `[A-Za-z0-9._-]{1,128}` - plus the
+    exact URIs of `-ExtraRedirectUris`. Compared as a raw string, never after URL normalisation.
+  * `exact`: only `https://global.consent.azure-apim.net/redirect` and `-ExtraRedirectUris`.
+
+  **The trade-off of `power-platform`:** that redirect family belongs to Power Platform as a whole, not to *your*
+  connector. Anyone - including a maker in **another tenant** - can build a connector whose redirect URI passes,
+  point it at this server and start a sign-in. What they do **not** get by that: a token requires a real Entra
+  sign-in **in your tenant** by one of your users (the facade only ever uses your tenant's endpoints); the code
+  goes to Microsoft's consent service, not to a host the attacker runs; the token has this API's audience and
+  scope only; it passes `/mcp` only with the connector app as `azp`; the user's own role applies; apply/destroy
+  still need the out-of-band approval. What remains: a user of yours who is tricked into completing a sign-in for
+  a foreign connector gives that connector's *connection* a token that acts as them on this API (a consent-phishing
+  shape; whether Power Platform's own session binding prevents it was **not verified**). We also rely on every
+  host under `consent.azure-apim.net` being operated by Microsoft - not verified beyond the domain being theirs.
+  To narrow it: `-RedirectPolicy exact` with `-ExtraRedirectUris <the URI your connector shows>` (the refused URI
+  is in the error text and in the log, see GUIDE.md); Conditional Access on the API app; `-SecurityGroupId`
+  (assignment required on the API app); the unchanged `azp` allow-list (connector app only).
 * It issues no tokens of its own: tokens come from Entra and are validated as before. The approval service has
   no facade and keeps its separate audience.
 * **Unverified:** the real Copilot Studio wizard (whether it insists on a client secret, how it treats

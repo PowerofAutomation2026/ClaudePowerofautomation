@@ -203,6 +203,7 @@ def run_scenario(label, files):
                 check(f"{app_name}: secret '{e['secretRef']}' referenced by {e['name']} exists", e["secretRef"] in secrets)
         if app_name == "ca-aztfmcp" and "CONNECTOR_AUTH" in env:
             check("front-end: connector secret is a secret reference", env.get("CONNECTOR_CLIENT_SECRET", {}).get("secretRef") == "connector-secret")
+            check("front-end: facade state key is a secret reference", env.get("FACADE_STATE_KEY", {}).get("secretRef") == "facade-state-key")
             check("front-end: PUBLIC_BASE_URL is its own address", re.fullmatch(r"https://[a-z0-9.-]+", env.get("PUBLIC_BASE_URL", {}).get("value", "")) is not None)
     auth = body_of("containerApps", "ca-aztfmcp/authConfigs/current")
     check("auth config written", auth is not None)

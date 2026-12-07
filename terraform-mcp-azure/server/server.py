@@ -57,6 +57,7 @@ def build(settings: Settings, *, data=None, state=None, audit_store=None, contro
         verify_integrity(HERE)      # refuses to start if templates or policies differ from integrity.json
     from tfmcp.sanitize import register_secret
     register_secret(settings.connector_client_secret)
+    register_secret(settings.facade_state_key)
     tf_env = {"ARM_USE_MSI": "true", "ARM_SUBSCRIPTION_ID": settings.subscription_id, "ARM_TENANT_ID": settings.tenant_id}
     if os.environ.get("AZURE_CLIENT_ID"):
         tf_env["ARM_CLIENT_ID"] = os.environ["AZURE_CLIENT_ID"]   # user-assigned managed identity
@@ -273,7 +274,7 @@ class _Refuse(Authenticator):
         raise AuthError("the approval channel needs AUTH_MODE=jwt and an approval audience")
 
 
-def create_app(rt: Runtime, fetch_jwks=None, oauth_post=None):
+def create_app(rt: Runtime, fetch_jwks=None, oauth_post=None, oauth_clock=None):
     """ASGI app for this process role. /mcp and the approval channel use DIFFERENT token audiences."""
     settings, audit = rt.settings, rt.audit
     mcp_app = approval_app = None
@@ -285,7 +286,7 @@ def create_app(rt: Runtime, fetch_jwks=None, oauth_post=None):
         if settings.connector_auth == "dynamic":
             from tfmcp.oauth_facade import FACADE_PATHS, OAuthFacade, challenge_header
 
-            facade_app = OAuthFacade(settings, audit, post=oauth_post).app()
+            facade_app = OAuthFacade(settings, audit, post=oauth_post, **({"clock": oauth_clock} if oauth_clock else {})).app()
             challenge = functools.partial(challenge_header, settings)
         inner = IdentityMiddleware(create_mcp(rt).streamable_http_app(), Authenticator(settings.auth_mode, validator),
                                    on_reject=lambda path, why: audit.emit({"type": "auth_rejected", "path": path, "reason": why}),

@@ -82,6 +82,12 @@ param(
   # manual : the v2.2 behaviour - Easy Auth returns 401, the maker pastes seven values and the client secret.
   [ValidateSet('dynamic', 'manual')] [string] $ConnectorAuth = 'dynamic',
   [string[]] $ExtraRedirectUris = @(),            # more exact redirect URIs to allow (the Copilot Studio one is always included)
+  # Which client redirect URIs the OAuth facade (dynamic mode) accepts:
+  # power-platform: the Power Platform consent redirect family - https://<name>.consent.azure-apim.net/redirect[/<connector>]
+  #                 (Copilot Studio gives every connector its own redirect URI) - plus -ExtraRedirectUris
+  # exact         : only https://global.consent.azure-apim.net/redirect and -ExtraRedirectUris (see SECURITY.md)
+  [ValidateSet('power-platform', 'exact')] [string] $RedirectPolicy = 'power-platform',
+  [switch] $RotateFacadeKey,                      # new signing key for the OAuth facade's state (sign-ins in progress must be restarted)
   [switch] $SkipPacConnector,                     # the installer creates the connector itself (inside a solution)
   [switch] $Destroy
 )
@@ -583,8 +589,36 @@ if ($RotateConnectorSecret -or -not (Test-Path $secretFile)) {
 } else {
   Write-Host '   keeping the existing connector client secret (use -RotateConnectorSecret to replace it)' -ForegroundColor DarkGray
 }
+# Signing key of the OAuth facade (dynamic mode): protects the "state" value that carries the client's redirect URI
+# through the Entra sign-in. Generated once, kept in the git-ignored out/ folder, handed to the app only as a
+# Container Apps secret. Losing or rotating it only means that sign-ins in progress (10 minutes) must be restarted.
+$facadeKeyFile = Join-Path $outDir 'facade-state-key.txt'
+if ($RotateFacadeKey -or $RotateConnectorSecret -or -not (Test-Path $facadeKeyFile) -or "$(Get-Content -Raw -Path $facadeKeyFile)".Trim().Length -lt 32) {
+  $keyBytes = [byte[]]::new(32)
+  $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($keyBytes) } finally { $rng.Dispose() }
+  Set-Content -Path $facadeKeyFile -Value (-join ($keyBytes | ForEach-Object { $_.ToString('x2') })) -NoNewline
+  $keyBytes = $null
+  Write-Host '   new signing key for the OAuth facade written to out/facade-state-key.txt' -ForegroundColor DarkGray
+}
 Confirm-ServicePrincipal $cliId | Out-Null
-Invoke-Transient -What 'connector redirect URIs' -Action { Invoke-AzCli ad app update --id $cliId --web-redirect-uris @redirectUris | Out-Null }      # exact redirect URIs, also enforced by the server
+# Redirect URIs of the connector app in Entra ID (type "web"):
+#  - https://global.consent.azure-apim.net/redirect (+ -ExtraRedirectUris): used by the MANUAL connector mode, where
+#    Copilot Studio talks to Entra directly;
+#  - https://<front-end>/oauth/callback: used by the DYNAMIC mode. The server's OAuth facade always sends Entra back to
+#    its own callback, so the per-connector redirect URIs of Copilot Studio never have to be registered in Entra.
+function Set-ConnectorRedirects([string] $FrontEndFqdn) {
+  $all = @($redirectUris)
+  if ($FrontEndFqdn) { $all += "https://$FrontEndFqdn/oauth/callback" }
+  Invoke-Transient -What 'connector redirect URIs' -Action { Invoke-AzCli ad app update --id $cliId --web-redirect-uris @all | Out-Null }
+}
+$frontEndFqdn = ''
+if ($ConnectorAuth -eq 'dynamic' -and (Test-AzCli containerapp show -g $rg -n $app)) {
+  # re-run / upgrade: the address is known, the callback is registered right away (it is registered again after stage 6
+  # on a first installation, when the address exists)
+  $frontEndFqdn = "$(Invoke-AzCli containerapp show -g $rg -n $app --query properties.configuration.ingress.fqdn -o tsv)".Trim()
+}
+Set-ConnectorRedirects $frontEndFqdn
 # The connector app is pre-authorized for the scope on the API app: its users get a token without a consent prompt and
 # without tenant-wide admin consent. The Azure CLI is pre-authorized ONLY with -AllowAzureCliClient (smoke test);
 # without the switch it is removed again, and the server refuses its tokens anyway (ALLOWED_CLIENT_IDS).
@@ -657,7 +691,7 @@ if ($ApprovalRequireAmr) { $commonVars += "APPROVAL_REQUIRE_AMR=$ApprovalRequire
 # environment / identity is still being set up. Only these are retried; a container that does not start, a quota or a
 # refused setting is reported at once.
 $pullNotReady = '(?i)UNAUTHORIZED|authentication required|DENIED|pull|registry|AcrPull|ManagedIdentity|identity.{0,40}(not found|does not exist)|not ?ready|still (being )?provision|In ?Progress|Conflict|timed? ?out|temporar|try again'
-function Deploy-ContainerApp([string] $Name, [hashtable] $Identity, [string[]] $EnvVars, [int] $Min, [int] $Max, [string] $WebhookSecret, [string] $ConnectorSecret) {
+function Deploy-ContainerApp([string] $Name, [hashtable] $Identity, [string[]] $EnvVars, [int] $Min, [int] $Max, [string] $WebhookSecret, [string] $ConnectorSecret, [string] $FacadeKey) {
   $vars = $EnvVars + "AZURE_CLIENT_ID=$($Identity.clientId)"
   $secretValues = @()
   if ($WebhookSecret) {
@@ -669,6 +703,11 @@ function Deploy-ContainerApp([string] $Name, [hashtable] $Identity, [string[]] $
     # used only by the /token proxy of the OAuth facade; a Container Apps secret, never a plain environment value
     $secretValues += "connector-secret=$ConnectorSecret"
     $vars += 'CONNECTOR_CLIENT_SECRET=secretref:connector-secret'
+  }
+  if ($FacadeKey) {
+    # signs the OAuth facade's state value; a Container Apps secret, never a plain environment value
+    $secretValues += "facade-state-key=$FacadeKey"
+    $vars += 'FACADE_STATE_KEY=secretref:facade-state-key'
   }
   $secretArgs = if ($secretValues) { @('--secrets') + $secretValues } else { @() }
   if (-not (Test-AzCli containerapp show -g $rg -n $Name)) {
@@ -705,18 +744,24 @@ if ($ApprovalAllowedCidrs) {
 # 6b. MCP front-end
 $frontVars = $commonVars + 'TFMCP_ROLE=frontend' + "APPROVAL_BASE_URL=https://$approvalFqdn"
 $connectorSecret = ''
+$facadeKey = ''
 $knownFqdn = ''
 if ($ConnectorAuth -eq 'dynamic') {
   $connectorSecret = (Get-Content -Raw -Path $secretFile).Trim()
-  $frontVars += @('CONNECTOR_AUTH=dynamic', "CONNECTOR_CLIENT_ID=$cliId", "OAUTH_SCOPE=api://$apiId/access_as_user", "REDIRECT_URIS=$($redirectUris -join ',')")
+  $facadeKey = (Get-Content -Raw -Path $facadeKeyFile).Trim()
+  $frontVars += @('CONNECTOR_AUTH=dynamic', "CONNECTOR_CLIENT_ID=$cliId", "OAUTH_SCOPE=api://$apiId/access_as_user", "REDIRECT_URIS=$($redirectUris -join ',')",
+    "REDIRECT_POLICY=$RedirectPolicy")
   if (Test-AzCli containerapp show -g $rg -n $app) { $knownFqdn = Invoke-AzCli containerapp show -g $rg -n $app --query properties.configuration.ingress.fqdn -o tsv }
   if ($knownFqdn) { $frontVars += "PUBLIC_BASE_URL=https://$knownFqdn" }
 }
-$fqdn = Deploy-ContainerApp $app $planMi $frontVars $MinReplicas $MaxReplicas $NotifyWebhookUrl $connectorSecret
-$connectorSecret = $null
+$fqdn = Deploy-ContainerApp $app $planMi $frontVars $MinReplicas $MaxReplicas $NotifyWebhookUrl $connectorSecret $facadeKey
+$connectorSecret = $null; $facadeKey = $null
 if ($ConnectorAuth -eq 'dynamic' -and -not $knownFqdn) {
   # the public address is only known after the first creation; all OAuth metadata is built from this value, never from a Host header
   Invoke-AzCli containerapp update -g $rg -n $app --set-env-vars "PUBLIC_BASE_URL=https://$fqdn" | Out-Null
+}
+if ($ConnectorAuth -eq 'dynamic' -and "$fqdn".Trim() -ne $frontEndFqdn) {
+  Set-ConnectorRedirects "$fqdn".Trim()      # first installation: now the address of the callback is known
 }
 if (-not $NoResourceLocks) {
   # The MCP's own resource group (state storage, registry, logs, apps) cannot be deleted while this lock exists.
@@ -850,8 +895,18 @@ $wizard = if ($ConnectorAuth -eq 'dynamic') { @"
 
 No client id, secret or URLs to paste: the server publishes its OAuth metadata and registers the connection itself.
 Each user signs in with their own account: approvals and the audit trail use that identity.
-If the wizard shows a redirect URL that is not in this list, re-run the deploy with -ExtraRedirectUris <that URL>:
+
+Redirect URIs (policy: $RedirectPolicy). Copilot Studio gives every connection its own redirect URI
+(https://global.consent.azure-apim.net/redirect/<connector name>, or the same on a regional
+<name>.consent.azure-apim.net host). $(if ($RedirectPolicy -eq 'power-platform') { 'The server accepts that whole family' } else { 'With the policy "exact" the server accepts ONLY the URIs below' }), and Entra ID only ever sees the server's own
+callback https://$fqdn/oauth/callback - nothing has to be added in Entra per connection.
+Exact URIs accepted in addition (-ExtraRedirectUris):
 $(($redirectUris | ForEach-Object { "  - $_" }) -join "`n")
+
+If "Create" fails with: RegisterDynamicClientAsync failed ... invalid_redirect_uri
+  the refused URI is the first thing in the error text, and it is in the server log:
+    az containerapp logs show -g $rg -n $app --tail 300 | Select-String oauth_rejected
+  (field refused_redirect_uris). Re-run the installer with -ExtraRedirectUris followed by that URI.
 
 ## FALLBACK: if your wizard has no "Dynamic discovery" option, or it fails
 
@@ -876,6 +931,7 @@ Approval page     : https://$approvalFqdn/   (separate Entra app $apprId, write 
 Environments      : $envSummary
 Entra API app     : $apiId   (scope api://$apiId/access_as_user)
 Connector client  : $cliId   (secret in out/connector-client-secret.txt - git-ignored)
+$(if ($ConnectorAuth -eq 'dynamic') { "OAuth callback    : https://$fqdn/oauth/callback   (the only redirect URI Entra uses in dynamic mode; client redirect policy: $RedirectPolicy)" } else { 'OAuth callback    : not used (manual connector mode)' })
 Replicas          : $MinReplicas-$MaxReplicas   Scheduled jobs: $([bool]$EnableScheduledJobs)   Monitoring: $([bool]$EnableMonitoring)
 Locks             : MCP resource group $(-not $NoResourceLocks); environments: $($LockEnvironments -join ', ')   Deny-delete policy: $([bool]$EnableDenyDeletePolicy)
 Roles             : custom role JSON in out/role-*.json; assign people via -RequesterGroupId / -ApproverGroupId / -ViewerGroupId / -AdminGroupId

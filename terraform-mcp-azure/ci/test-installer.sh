@@ -37,6 +37,10 @@ fresh a; run preflight 0 "${CFG[@]}" -PreflightOnly
 run whatif 0 "${CFG[@]}" -WhatIf
 run install 0 "${CFG[@]}"
 run rerun 0 "${CFG[@]}"
+# v2.3.6: upgrade of an existing installation. "upgrade" = same folder (out/ and state kept), with the new switches;
+# "upgradenew" = the new package was extracted into a NEW folder (no out/, no state), Azure and Entra already exist.
+run upgrade 0 "${CFG[@]}" -RedirectPolicy exact -ExtraRedirectUris https://copilot.example/cb
+rm -rf "$work/out" "$work/.deploy-state"; run upgradenew 0 "${CFG[@]}"
 fresh b; FAKE_AZ_FAIL="acr build" run failure 1 "${CFG[@]}"
 run resume 0 "${CFG[@]}"
 fresh c; FAKE_AZ_ROLES="Reader" run badpreflight 2 "${CFG[@]}" -PreflightOnly
@@ -78,6 +82,8 @@ echo "== resume keeps the answers; different answers are a second installation (
 fresh t; printf '2\n\n\ndev\nn\n\n2\n' > "$work/answers3.txt"
 FAKE_AZ_SUBS=2 FAKE_AZ_FAIL="acr build" STDIN="$work/answers3.txt" run wizfail 1 -SkipSmokeTest
 printf '\n' > "$work/enter.txt"; FAKE_AZ_SUBS=2 STDIN="$work/enter.txt" run wizresume 0 -SkipSmokeTest
+# v2.3.6: a FINISHED installation is updated in place with the same answers (one Enter) - the upgrade path of an admin
+FAKE_AZ_SUBS=2 STDIN="$work/enter.txt" run wizupgrade 0 -SkipSmokeTest
 fresh u; FAKE_AZ_FAIL="acr build" run prefail 1 "${CFG[@]}"
 printf 'n\nn\n' > "$work/nn.txt"; STDIN="$work/nn.txt" run prefstop 1 "${INT[@]}" -Prefix other1
 printf 'n\ny\n' > "$work/ny.txt"; STDIN="$work/ny.txt" run prefsecond 0 "${INT[@]}" -Prefix other1

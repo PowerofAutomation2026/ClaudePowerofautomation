@@ -117,9 +117,12 @@ tools/list (8 tools, none for approving), whoami, catalog -> PASS (your account 
 6. Add to agent, paste `agent-instructions.md` into Instructions
 
 `-ConnectorAuth dynamic` (default) makes the front-end serve the OAuth discovery + registration facade, stores the
-connector secret as a Container Apps secret for the `/token` proxy, sets `PUBLIC_BASE_URL`, registers the redirect
-URIs on the connector app (`-ExtraRedirectUris` adds more, exact https URLs only) and sets Easy Auth to allow
-anonymous (the server validates tokens itself). **Fallback** - if the wizard has no Dynamic discovery option or it
+connector secret as a Container Apps secret for the `/token` proxy, sets `PUBLIC_BASE_URL`, registers the server's own
+callback `https://<front-end>/oauth/callback` on the connector app (plus the manual-mode redirect URI and
+`-ExtraRedirectUris`, exact https URLs only), generates the state-signing key (`out/facade-state-key.txt`, Container
+Apps secret `facade-state-key`; `-RotateFacadeKey` replaces it) and sets Easy Auth to allow anonymous (the server
+validates tokens itself). `-RedirectPolicy power-platform` (default) accepts Copilot Studio's per-connector redirect
+URIs; `-RedirectPolicy exact` accepts only the listed ones (SECURITY.md explains the trade-off). **Fallback** - if the wizard has no Dynamic discovery option or it
 fails - is the Manual section of `out/copilot-studio-wizard-values.md`; it works against the same deployment.
 `-ConnectorAuth manual` restores the v2.2 behaviour exactly (Easy Auth returns 401, no facade, no secret in the app).
 The pre-built custom connector from the installer always uses the manual OAuth settings.

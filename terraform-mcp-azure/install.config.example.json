@@ -36,5 +36,6 @@
   "skipSmokeTest": false,
   "connectorAuth": "dynamic",
   "extraRedirectUris": [],
+  "redirectPolicy": "power-platform",
   "skipPowerPlatformAdmin": false
 }

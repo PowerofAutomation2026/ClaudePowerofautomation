@@ -75,11 +75,22 @@ if ($challenge -match 'resource_metadata="([^"]+)"') {
     $as = "$(@($prm.authorization_servers)[0])".TrimEnd('/')
     $meta = Invoke-RestMethod "$as/.well-known/oauth-authorization-server"
     Show 'discovery: authorization-server metadata' ($meta.registration_endpoint -and $meta.code_challenge_methods_supported -contains 'S256' -and $meta.token_endpoint_auth_methods_supported -contains 'none') "(issuer $($meta.issuer))"
-    $redirect = 'https://global.consent.azure-apim.net/redirect'
-    $reg = Invoke-RestMethod $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body (@{ client_name = 'smoke-test'; redirect_uris = @($redirect) } | ConvertTo-Json)
-    Show 'discovery: dynamic client registration' ([bool]$reg.client_id -and -not $reg.client_secret -and $reg.token_endpoint_auth_method -eq 'none') "(client $($reg.client_id), no secret returned)"
-    $bad = [int](Invoke-WebRequest $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body '{"redirect_uris":["https://evil.example/cb"]}' -SkipHttpErrorCheck).StatusCode
-    Show 'discovery: unknown redirect URI is refused' ($bad -eq 400) "(HTTP $bad, expected 400)"
+    # Copilot Studio gives every connector its own redirect URI: test with one of that shape
+    $redirect = 'https://global.consent.azure-apim.net/redirect/smoke-5ftest-5fconnector'
+    $regBody = @{ client_name = 'smoke-test'; redirect_uris = @($redirect) } | ConvertTo-Json
+    $regRaw = Invoke-WebRequest $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body $regBody -SkipHttpErrorCheck
+    if ([int]$regRaw.StatusCode -eq 400 -and "$($regRaw.Content)" -match "policy 'exact'") {
+      Write-Host "      (the server runs with -RedirectPolicy exact: per-connector redirect URIs are refused on purpose; testing with the plain one)" -ForegroundColor DarkGray
+      $redirect = 'https://global.consent.azure-apim.net/redirect'
+      $regBody = @{ client_name = 'smoke-test'; redirect_uris = @($redirect) } | ConvertTo-Json
+      $regRaw = Invoke-WebRequest $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body $regBody -SkipHttpErrorCheck
+    }
+    if ([int]$regRaw.StatusCode -ne 201) { throw "POST /register with $redirect answered HTTP $([int]$regRaw.StatusCode): $($regRaw.Content)" }
+    $reg = "$($regRaw.Content)" | ConvertFrom-Json
+    Show 'discovery: dynamic client registration (per-connector redirect URI)' ([bool]$reg.client_id -and -not $reg.client_secret -and $reg.token_endpoint_auth_method -eq 'none') "(client $($reg.client_id), no secret returned, redirect $redirect)"
+    $badRaw = Invoke-WebRequest $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body '{"redirect_uris":["https://global.consent.azure-apim.net.evil.example/redirect/x"]}' -SkipHttpErrorCheck
+    $bad = [int]$badRaw.StatusCode
+    Show 'discovery: look-alike redirect URI is refused and named in the error' ($bad -eq 400 -and "$($badRaw.Content)" -match 'evil\.example/redirect/x is not an allowed redirect_uri') "(HTTP $bad, expected 400)"
     $verifier = -join ((1..64) | ForEach-Object { [char](Get-Random -Minimum 97 -Maximum 123) })
     $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::ASCII.GetBytes($verifier))
     $codeChallenge = [Convert]::ToBase64String($hash).TrimEnd('=').Replace('+', '-').Replace('/', '_')
@@ -87,6 +98,10 @@ if ($challenge -match 'resource_metadata="([^"]+)"') {
     $r = Invoke-WebRequest $authUrl -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction SilentlyContinue
     $location = "$($r.Headers['Location'])"
     Show 'discovery: /authorize redirects to the tenant sign-in with PKCE' ([int]$r.StatusCode -eq 302 -and $location -match '/oauth2/v2\.0/authorize\?' -and $location -match 'code_challenge_method=S256') "($(($location -split '\?')[0]))"
+    $callback = "$as/oauth/callback"
+    Show 'discovery: Entra is sent back to the server''s own callback' ($location -match ('[?&]redirect_uri=' + [regex]::Escape([uri]::EscapeDataString($callback)) + '(&|$)')) "($callback - this is the redirect URI registered in Entra)"
+    $forged = [int](Invoke-WebRequest "$callback`?code=x&state=forged.state" -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction SilentlyContinue).StatusCode
+    Show 'discovery: the callback refuses a state it did not sign (no open redirect)' ($forged -eq 400) "(HTTP $forged, expected 400)"
     $noPkce = [int](Invoke-WebRequest ($authUrl -replace '&code_challenge=[^&]+', '') -MaximumRedirection 0 -SkipHttpErrorCheck -ErrorAction SilentlyContinue).StatusCode
     Show 'discovery: /authorize without PKCE is refused' ($noPkce -eq 400) "(HTTP $noPkce, expected 400)"
     if ($TokenCode) {

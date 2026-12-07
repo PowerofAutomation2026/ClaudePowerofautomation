@@ -11,6 +11,7 @@ calls = [json.loads(line) for line in (work / f"{scenario}.log").read_text().spl
 calls = [c for c in calls if "-h" not in c]      # "containerapp env create -h" only loads the command table
 out = (work / f"{scenario}.out").read_text()
 SUB = "11111111-1111-1111-1111-111111111111"
+RERUNS = ("rerun", "upgrade", "rotate")      # runs on an existing installation (in-place update)
 
 
 def find(*prefix):
@@ -68,7 +69,7 @@ expect(len(image_tags) == 2 and image_tags[1] == "azure-terraform-mcp:latest", f
 creates, updates = find("containerapp", "create"), [c for c in find("containerapp", "update") if "--image" in c]
 by_name = lambda cs: {opt(c, "-n"): c for c in cs}  # noqa: E731
 FRONT, BACK = f"ca-{'custom1' if scenario == 'file' else 'aztfmcp'}", f"ca-{'custom1' if scenario == 'file' else 'aztfmcp'}-approval"
-if scenario == "rerun":
+if scenario in RERUNS:
     expect(not creates and set(by_name(updates)) == {FRONT, BACK}, "second run must update both apps in place, not create")
     expect(find("containerapp", "identity", "assign") and find("containerapp", "registry", "set"), "identity/registry re-set on upgrade")
     app_call, back_call, flag = by_name(updates)[FRONT], by_name(updates)[BACK], "--replace-env-vars"
@@ -157,16 +158,34 @@ if dynamic:
     expect(env["OAUTH_SCOPE"] == f"api://{api_id}/access_as_user" and env["REDIRECT_URIS"].split(",")[0] == "https://global.consent.azure-apim.net/redirect", "scope and redirect allow-list")
     expect("--secrets" in app_call or find("containerapp", "secret", "set"), "connector secret stored as a Container Apps secret")
     expect("CONNECTOR_AUTH" not in back_env and "CONNECTOR_CLIENT_SECRET" not in back_env, "the approval service gets no facade and no connector secret")
-    if scenario == "rerun":
+    if scenario in RERUNS:
         expect(env.get("PUBLIC_BASE_URL", "").startswith("https://ca-") and not set_base, "re-run knows the public URL up front")
     else:
         expect(len(set_base) == 1 and opt(set_base[0], "-n") == FRONT, "public base URL set after the first creation")
         env["PUBLIC_BASE_URL"] = [a for a in set_base[0] if a.startswith("PUBLIC_BASE_URL=")][0].split("=", 1)[1]
     expect(env["PUBLIC_BASE_URL"] == f"https://{swagger_host()}", "PUBLIC_BASE_URL is the app's own address")
-    upd = find("ad", "app", "update")
+    upd = [c for c in find("ad", "app", "update") if "--web-redirect-uris" in c]
     expect(upd and "https://global.consent.azure-apim.net/redirect" in upd[0], "redirect URIs registered on the connector app")
+    # v2.3.6: Entra only ever redirects to the server's own callback; Copilot Studio's per-connector URIs need no registration
+    callback = f"https://{swagger_host()}/oauth/callback"
+    expect(multi(upd[-1], "--web-redirect-uris")[0] == "https://global.consent.azure-apim.net/redirect" and callback in multi(upd[-1], "--web-redirect-uris"),
+           f"the facade's own callback {callback} is registered on the connector app (next to the manual-mode redirect URI)")
+    if scenario in RERUNS:
+        expect(len(upd) == 1 and callback in upd[0], "re-run: the callback is registered at once, never removed in between")
+    else:
+        expect(len(upd) == 2 and not any("/oauth/callback" in a for a in upd[0]), "first run: callback registered as soon as the address exists")
+    expect(env["FACADE_STATE_KEY"] == "secretref:facade-state-key" and env["REDIRECT_POLICY"] == ("exact" if scenario == "upgrade" else "power-platform"),
+           "facade state key only as a secret reference; redirect policy passed to the server")
+    key = (work / "out" / "facade-state-key.txt").read_text()
+    expect(re.fullmatch(r"[0-9a-f]{64}", key), "facade state key: 32 random bytes in its own git-ignored file")
+    carriers = [c for c in calls if any(key in a for a in c)]
+    expect(carriers and all(a.startswith("facade-state-key=") for c in carriers for a in c if key in a) and key not in out,
+           "facade state key reaches az only as the value of the Container Apps secret 'facade-state-key' and is never printed")
+    expect("FACADE_STATE_KEY" not in back_env and "REDIRECT_POLICY" not in back_env, "the approval service gets no facade key")
 else:
     expect("CONNECTOR_AUTH" not in env and "CONNECTOR_CLIENT_SECRET" not in env and not set_base, "manual mode: no facade settings")
+    expect("FACADE_STATE_KEY" not in env and not any("facade-state-key=" in a or "/oauth/callback" in a for c in calls for a in c),
+           "manual mode: no facade key, no callback redirect URI")
 for name, cfg in envs.items():
     scope = f"/subscriptions/{cfg['subscription_id']}/resourceGroups/{cfg['resource_group']}"
     expect(any(r == (plan_role[0][0], scope) for r in roles) and any(r[1] == scope for r in apply_role), f"plan + apply roles on {scope}")
@@ -238,7 +257,7 @@ if scenario == "full":
     expect(env["REDIRECT_URIS"] == "https://global.consent.azure-apim.net/redirect,https://copilot.example/cb", "extra redirect URI")
     expect(opt(app_call, "--max-replicas") == "4", "max replicas")
 
-if scenario == "rerun":
+if scenario in RERUNS:
     expect(list(envs) == ["dev", "prod"] and "NOTIFY_WEBHOOK_URL" not in env, "re-run replaces the environment configuration")
 if scenario == "file":
     expect(list(envs) == ["sandbox", "prod"] and envs["prod"]["subscription_id"] == "33333333-3333-3333-3333-333333333333", "environments from file")
@@ -249,7 +268,8 @@ if scenario == "file":
 sys.path.insert(0, str(work / "server"))
 from tfmcp.config import Settings  # noqa: E402
 for e in (env, back_env):
-    settings = Settings.from_env({**e, "NOTIFY_WEBHOOK_URL": "https://x"})
+    real = {"FACADE_STATE_KEY": key} if dynamic and e is env else {}        # the secret reference is resolved by Container Apps
+    settings = Settings.from_env({**e, "NOTIFY_WEBHOOK_URL": "https://x", **real})
     expect(settings.connector_auth == ("dynamic" if dynamic and e is env else "manual"), "connector mode parsed by the server")
     expect(sorted(settings.environments) == sorted(envs), "server parses the generated configuration")
 print(f"OK   {scenario}: {len(calls)} az calls verified")
