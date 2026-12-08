@@ -105,6 +105,8 @@ preflight checks, creates the Entra groups, deploys to Azure, creates the Power 
 runs the smoke test and writes `out/install-summary.md`. `Install.cmd -PreflightOnly` changes nothing;
 `-Unattended -ConfigFile install.config.json` is for pipelines; `-Uninstall` removes the server.
 
+**v2.3.9:** fixes `terraform init failed: Error building ARM Config: please ensure you have installed Azure CLI ... executable file not found` on the first plan. Cause: Azure Container Apps sets `MSI_ENDPOINT` + `MSI_SECRET`; when both are present the Terraform 1.9 azurerm backend treats managed identity as unsupported App Service and silently falls back to Azure CLI auth (not in the image). The server now removes those two variables from Terraform's environment; Terraform uses the managed identity through `ARM_USE_MSI` + `ARM_MSI_ENDPOINT` (the local token broker). Upgrade: re-run `Install.cmd`.
+
 **v2.3.8:** fixes the sign-in from Copilot Studio ending with `AADSTS7000215: Invalid client secret provided` at the
 token exchange. Cause: the installer kept the connector client secret from `out/connector-client-secret.txt` on every
 re-run without ever asking Entra ID whether it is still a secret of the connector app - and `az ad app credential

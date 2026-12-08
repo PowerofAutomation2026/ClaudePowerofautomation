@@ -232,3 +232,19 @@ def test_blog_page_is_self_contained_and_honest():
         assert banned not in html.lower()
     # the token numbers on the page are the measured ones (README / test_tokens.py)
     assert '["Tool definitions",2117,902]' in html and '["Template catalog",4981,300]' in html
+
+
+def test_terraform_env_drops_app_service_msi_vars(tmp_path, monkeypatch):
+    """Container Apps sets MSI_ENDPOINT + MSI_SECRET; with both present the Terraform 1.9 azurerm backend skips
+    managed identity and falls back to Azure CLI ("az: executable file not found"). They must never reach Terraform."""
+    import sys
+    from tfmcp.terraform import TerraformRunner
+
+    monkeypatch.setenv("MSI_ENDPOINT", "http://localhost:42356/msi/token")
+    monkeypatch.setenv("MSI_SECRET", "s3cr3t")
+    script = tmp_path / "fake_tf.py"
+    script.write_text("import os, sys\nprint('|'.join(k for k in ('MSI_ENDPOINT','MSI_SECRET','ARM_USE_MSI','ARM_MSI_ENDPOINT') if k in os.environ))\n")
+    runner = TerraformRunner(sys.executable, {"ARM_USE_MSI": "true", "ARM_MSI_ENDPOINT": "http://127.0.0.1:1/metadata/identity/oauth2/token"})
+    code, out = runner.run([str(script)], tmp_path)
+    assert code == 0
+    assert out.strip() == "ARM_USE_MSI|ARM_MSI_ENDPOINT"

@@ -24,6 +24,9 @@ class Cancelled(RuntimeError):
     """The operation was interrupted (replica shutting down or it lost its lease)."""
 
 
+TERRAFORM_ENV_DROP = ("MSI_ENDPOINT", "MSI_SECRET")
+
+
 class TerraformRunner:
     def __init__(self, binary: str = "terraform", base_env: dict[str, str] | None = None) -> None:
         self.binary = binary
@@ -34,6 +37,12 @@ class TerraformRunner:
         """Run ``terraform <args>``; returns (exit code, combined output). On ``cancel`` Terraform gets
         SIGINT (it stops gracefully, writes state and releases its state lock), then SIGKILL after 60s."""
         full_env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_INPUT": "0", **self.base_env, **(env or {})}
+        # Azure Container Apps (like App Service) sets MSI_ENDPOINT + MSI_SECRET. When both are present the
+        # azurerm backend of Terraform 1.9 (go-azure-helpers) treats managed identity as "App Service, unsupported",
+        # silently skips it and falls back to Azure CLI auth ("executable file not found: az"). Terraform gets its
+        # managed-identity tokens through ARM_USE_MSI + ARM_MSI_ENDPOINT (the local token broker) instead.
+        for name in TERRAFORM_ENV_DROP:
+            full_env.pop(name, None)
         proc = subprocess.Popen([self.binary, *args], cwd=str(cwd), env=full_env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, start_new_session=True)
         chunks: list[str] = []
