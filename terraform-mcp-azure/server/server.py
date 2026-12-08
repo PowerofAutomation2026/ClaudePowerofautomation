@@ -286,7 +286,9 @@ def create_app(rt: Runtime, fetch_jwks=None, oauth_post=None, oauth_clock=None):
         if settings.connector_auth == "dynamic":
             from tfmcp.oauth_facade import FACADE_PATHS, OAuthFacade, challenge_header
 
-            facade_app = OAuthFacade(settings, audit, post=oauth_post, **({"clock": oauth_clock} if oauth_clock else {})).app()
+            facade = OAuthFacade(settings, audit, post=oauth_post, **({"clock": oauth_clock} if oauth_clock else {}))
+            rt.oauth_facade = facade        # main() lets it check the connector secret once at startup
+            facade_app = facade.app()
             challenge = functools.partial(challenge_header, settings)
         seen: dict[str, float] = {}
 
@@ -310,7 +312,7 @@ def create_app(rt: Runtime, fetch_jwks=None, oauth_post=None, oauth_clock=None):
         if facade_app is not None:
             async def mcp_app(scope, receive, send):     # discovery / OAuth endpoints are public by design; /mcp is not
                 path = scope.get("path", "")
-                if scope["type"] == "http" and path.startswith(FACADE_PATHS):
+                if scope["type"] == "http" and (path.startswith(FACADE_PATHS) or path == "/healthz"):
                     return await facade_app(scope, receive, send)
                 return await inner(scope, receive, send)
     if settings.process_role in ("approval", "all"):
@@ -382,6 +384,11 @@ def main(argv: list[str]) -> int:
     rt.audit.emit({"type": "startup", "version": __version__, "role": settings.process_role, "auth_mode": settings.auth_mode,
                    "rbac": settings.rbac, "worker": rt.engine.owner, "environments": sorted(settings.environments),
                    "templates": len(rt.service.catalog.names())})
+    if getattr(rt, "oauth_facade", None) is not None:
+        # v2.3.8: does Entra ID accept the connector secret this replica holds? Asked once, in the background (the
+        # start is never delayed or stopped by it); a rejected secret is one loud line in the log and on /healthz.
+        import threading
+        threading.Thread(target=rt.oauth_facade.check_connector_secret, name="connector-secret-check", daemon=True).start()
     # uvicorn handles SIGTERM/SIGINT itself and then RE-RAISES the signal with the previous handler. Install
     # no-op handlers first, otherwise the process dies before the graceful Terraform shutdown below runs.
     for sig in (signal.SIGTERM, signal.SIGINT):

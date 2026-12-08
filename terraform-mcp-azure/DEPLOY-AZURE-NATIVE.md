@@ -99,7 +99,7 @@ Storage data roles: front-end = Blob Data **Reader** on `tfstate` and `control`,
 | `-AuditRetentionDays`* (365) | immutability period of the audit container (created unlocked). |
 | `-PlanRoleExtraActions`* | extra actions for the read-only role. |
 | `-AllowAzureCliClient`* | also accept tokens issued to the Azure CLI - needed for `Test-TerraformMcp.ps1`; leave off in production. |
-| `-EnableScheduledJobs`, `-DriftCron`, `-EnableMonitoring -AlertEmail`, `-NotifyWebhookUrl`, `-MinReplicas`, `-MaxReplicas`, `-PrivateNetworking`, `-InternalIngress`, `-SecurityGroupId`, `-AllowedCidrs`, `-AuthMode`, `-RotateConnectorSecret`, `-Destroy` | as in v2.0. The webhook URL is now stored as a Container Apps secret. `-Destroy` removes the lock on `rg-<prefix>` first; locks, policies and role definitions on workload scopes are left for you to remove. |
+| `-EnableScheduledJobs`, `-DriftCron`, `-EnableMonitoring -AlertEmail`, `-NotifyWebhookUrl`, `-MinReplicas`, `-MaxReplicas`, `-PrivateNetworking`, `-InternalIngress`, `-SecurityGroupId`, `-AllowedCidrs`, `-AuthMode`, `-RotateConnectorSecret`, `-Destroy` | as in v2.0 (v2.3.8: the connector secret is checked against Entra ID on every run and replaced by itself when it is rejected or expires within 30 days; `-RotateConnectorSecret` replaces it in any case). The webhook URL is now stored as a Container Apps secret. `-Destroy` removes the lock on `rg-<prefix>` first; locks, policies and role definitions on workload scopes are left for you to remove. |
 
 ## 2. Smoke test
 ```powershell

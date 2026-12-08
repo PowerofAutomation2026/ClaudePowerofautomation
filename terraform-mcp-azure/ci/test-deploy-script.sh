@@ -12,6 +12,14 @@ rm -rf "$work/server/tests"
 mkdir -p "$work/bin"; cp "$root/ci/fake-az/az" "$work/bin/az"; chmod +x "$work/bin/az"
 export PATH="$work/bin:$PATH" AZTFMCP_EXTENSION_DIR="$work/azext"      # never touch the real ~/.aztfmcp or ~/.azure
 SUB=11111111-1111-1111-1111-111111111111
+# v2.3.8: the deploy script asks Entra ID (and the running server) about the connector secret over HTTP - both are
+# played by ci/fake-entra.py, which shares the valid secrets with the fake az (FAKE_ENTRA_DIR)
+export FAKE_ENTRA_DIR="$work/entra"; mkdir -p "$FAKE_ENTRA_DIR"
+python3 "$root/ci/fake-entra.py" "$FAKE_ENTRA_DIR" & entra_pid=$!
+trap 'kill $entra_pid 2>/dev/null || true; rm -rf "$work"' EXIT
+for _ in $(seq 1 100); do [ -s "$FAKE_ENTRA_DIR/port" ] && break; sleep 0.1; done
+export AZTFMCP_LOGIN_ENDPOINT="http://127.0.0.1:$(cat "$FAKE_ENTRA_DIR/port")" AZTFMCP_HEALTHZ_URL="http://127.0.0.1:$(cat "$FAKE_ENTRA_DIR/port")/healthz"
+export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"; export no_proxy="$NO_PROXY"
 
 echo "== parse check"
 "$PWSH" -NoLogo -NoProfile -File "$root/ci/Test-ScriptSyntax.ps1" -Path "$work"
@@ -96,6 +104,99 @@ cp "$work/out/facade-state-key.txt" "$work/key.before"; export FAKE_AZ_LOG="$wor
 check "$work" rotate
 ! cmp -s "$work/out/facade-state-key.txt" "$work/key.before" && cmp -s "$work/out/connector-client-secret.txt" "$work/secret.before" \
   && echo "OK   -RotateFacadeKey replaces the facade key and keeps the connector secret" || { echo "FAILED: -RotateFacadeKey"; exit 1; }
+echo "== v2.3.8: the connector client secret in out/ is checked against Entra ID on every run"
+again() {  # again <name> <deploy args...>: one more run on the installation of the scenario "full" (state and out/ kept)
+  local name="$1"; shift
+  export FAKE_AZ_LOG="$work/$name.log"; : > "$FAKE_AZ_LOG"; echo "== scenario: $name"
+  (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -Environments dev,prod -EnableApply "$@" > "$work/$name.out" 2>&1) \
+    || { echo "FAILED: $name"; tail -30 "$work/$name.out"; exit 1; }
+}
+grep -q "connector client secret: checked against Entra ID - accepted (valid until 20" "$work/rotate.out" && grep -q "accepted by Entra ID" "$work/default.out" \
+  && grep -q "could not be checked from this machine (/healthz: HTTP 404)" "$work/default.out" \
+  && echo "OK   a new secret and a kept secret are both confirmed by Entra ID; a server that cannot be reached is a note, not an error" || { echo "FAILED: secret check lines"; grep -n "secret" "$work/rotate.out" "$work/default.out"; exit 1; }
+# the reported failure: the copy in out/ is not a secret of the connector app any more (AADSTS7000215 at the token exchange)
+cp "$work/out/facade-state-key.txt" "$work/key.before"
+printf 'stale-secret-from-another-folder-0000' > "$work/out/connector-client-secret.txt"; echo ok > "$FAKE_ENTRA_DIR/healthz"
+again stale
+python3 - "$work" stale <<'PY' && echo "OK   stale secret: rejected by Entra ID -> a new one is appended, stored, handed to the front-end, confirmed; older ones removed afterwards; facade key kept" || { echo "FAILED: stale secret"; grep -n -i "secret" "$work/stale.out"; exit 1; }
+import json, pathlib, sys
+w, name = pathlib.Path(sys.argv[1]), sys.argv[2]
+out = (w / f"{name}.out").read_text()
+calls = [json.loads(l) for l in (w / f"{name}.log").read_text().splitlines() if l.strip()]
+secret = (w / "out" / "connector-client-secret.txt").read_text()
+assert "The stored connector client secret was rejected by Entra ID (AADSTS7000215); a new one is created." in out, out
+assert "written to out/connector-client-secret.txt (valid 1 year) and accepted by Entra ID" in out
+assert "the running server holds a connector client secret that Entra ID accepts" in out and "running server: ok" in out
+assert "NEW in this run: rejected by Entra ID (AADSTS7000215)" in out and "================ DONE ================" in out
+assert "stale-secret" not in out and secret not in out and secret.endswith("fake-generated-secret-not-real") and "stale" not in secret
+resets = [c for c in calls if c[:4] == ["ad", "app", "credential", "reset"]]
+assert len(resets) == 1 and "--append" in resets[0], resets
+front = [c for c in calls if c[:1] == ["containerapp"] and "-n" in c and c[c.index("-n") + 1] == "ca-aztfmcp"]
+sec = [i for i, c in enumerate(front) if c[1:3] == ["secret", "set"] and f"connector-secret={secret}" in c]
+upd = [i for i, c in enumerate(front) if c[1] == "update" and "--replace-env-vars" in c]
+assert sec and upd and sec[0] < upd[0], "the new secret is stored in the container app before the new revision is created"
+deletes = [i for i, c in enumerate(calls) if c[:4] == ["ad", "app", "credential", "delete"]]
+last_update = max(i for i, c in enumerate(calls) if c[:2] == ["containerapp", "update"] and "ca-aztfmcp" in c)
+assert deletes and min(deletes) > last_update, "older secrets are removed only AFTER the front-end has the new one"
+state = json.load(open(w / "full.state.json"))
+creds = [v for k, v in state.items() if k.startswith("cred|")][0]
+assert [c["secret"] for c in creds] == [secret], creds
+assert (w / "out" / "facade-state-key.txt").read_text() == (w / "key.before").read_text(), "an automatic repair keeps the facade key (existing connections keep working)"
+assert not [c for c in calls if c[:3] == ["containerapp", "revision", "restart"]]
+asked = [json.loads(l) for l in (w / "entra" / "requests.log").read_text().splitlines()]
+assert asked and all("fake-generated" not in json.dumps(a) and "stale-secret" not in json.dumps(a) for a in asked)
+PY
+# the running replicas still report a rejected secret (a secret is read when a replica starts): restart, ask again
+echo invalid > "$FAKE_ENTRA_DIR/healthz"; rm -f "$FAKE_ENTRA_DIR/restarted"; cp "$work/out/connector-client-secret.txt" "$work/secret.before"
+again serverstale
+grep -q "still reports a connector secret that Entra ID rejects (AADSTS7000215): restarting" "$work/serverstale.out" && grep -q '"containerapp", "revision", "restart", "-g", "rg-aztfmcp", "-n", "ca-aztfmcp", "--revision", "ca-aztfmcp--rev1"' "$work/serverstale.log" \
+  && grep -q "the running server holds a connector client secret that Entra ID accepts" "$work/serverstale.out" && cmp -s "$work/out/connector-client-secret.txt" "$work/secret.before" \
+  && ! grep -q '"credential", "reset"' "$work/serverstale.log" \
+  && echo "OK   running replicas with a rejected secret: active revision restarted, then confirmed; the valid secret in out/ is kept" || { echo "FAILED: serverstale"; grep -n -i "secret\|revision" "$work/serverstale.out"; exit 1; }
+# ... and when a restart does not help, the run still completes and says so
+echo expired > "$FAKE_ENTRA_DIR/healthz"
+again serverbad
+grep -q "holds a connector client secret that Entra ID REJECTS" "$work/serverbad.out" && grep -q "running server: expired" "$work/serverbad.out" && grep -q "================ DONE ================" "$work/serverbad.out" \
+  && ! grep -q '"credential", "delete"' "$work/serverbad.log" \
+  && echo "OK   a server that keeps reporting a rejected secret: clear warning, nothing is removed, the run completes" || { echo "FAILED: serverbad"; grep -n -i "secret" "$work/serverbad.out"; exit 1; }
+rm -f "$FAKE_ENTRA_DIR/healthz" "$FAKE_ENTRA_DIR/restarted"
+# Entra ID cannot be reached from the admin machine: a warning, never a new secret
+AZTFMCP_LOGIN_ENDPOINT=http://127.0.0.1:9 again netdown
+grep -q "could not be checked against Entra ID (no answer from http://127.0.0.1:9" "$work/netdown.out" && grep -q "It is kept as it is" "$work/netdown.out" && grep -q "NOT confirmed by Entra ID" "$work/netdown.out" \
+  && ! grep -q '"credential", "reset"' "$work/netdown.log" && ! grep -q '"credential", "delete"' "$work/netdown.log" && cmp -s "$work/out/connector-client-secret.txt" "$work/secret.before" && grep -q "================ DONE ================" "$work/netdown.out" \
+  && echo "OK   Entra ID not reachable: warning, the secret is neither replaced nor removed, the run completes" || { echo "FAILED: netdown"; grep -n -i "secret" "$work/netdown.out"; exit 1; }
+# the secret is still accepted but expires within 30 days: replaced now, not on the day it stops working
+python3 - "$work/full.state.json" <<'PY'
+import datetime, json, sys
+st = json.load(open(sys.argv[1]))
+for k, v in st.items():
+    if k.startswith("cred|"):
+        for c in v:
+            c["endDateTime"] = (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=10)).strftime("%Y-%m-%dT%H:%M:%SZ")
+json.dump(st, open(sys.argv[1], "w"))
+PY
+again expiring
+grep -q "expires on 20[0-9-]* (less than 30 days); a new one is created" "$work/expiring.out" && grep -q "and accepted by Entra ID" "$work/expiring.out" \
+  && ! cmp -s "$work/out/connector-client-secret.txt" "$work/secret.before" && [ "$(grep -c '"credential", "reset"' "$work/expiring.log")" = 1 ] && [ "$(grep -c '"credential", "delete"' "$work/expiring.log")" = 1 ] \
+  && echo "OK   a secret that expires within 30 days is replaced; the old one is removed after the front-end has the new one" || { echo "FAILED: expiring"; grep -n -i "secret" "$work/expiring.out"; exit 1; }
+# -RotateConnectorSecret while Entra ID needs a moment to know the new secret: asked again, never created twice
+cp "$work/out/connector-client-secret.txt" "$work/secret.before"
+FAKE_ENTRA_LAG=2 again rotatesecret -RotateConnectorSecret
+[ "$(grep -c 'waiting for Entra ID to accept the new connector client secret' "$work/rotatesecret.out")" = 2 ] && grep -q "new connector client secret (-RotateConnectorSecret) written" "$work/rotatesecret.out" \
+  && grep -q "and accepted by Entra ID" "$work/rotatesecret.out" && [ "$(grep -c '"credential", "reset"' "$work/rotatesecret.log")" = 1 ] && [ "$(grep -c '"credential", "delete"' "$work/rotatesecret.log")" = 1 ] \
+  && ! cmp -s "$work/out/connector-client-secret.txt" "$work/secret.before" \
+  && echo "OK   -RotateConnectorSecret: one new secret, Entra ID replication is waited for, the old secret is removed" || { echo "FAILED: rotatesecret"; grep -n -i "secret" "$work/rotatesecret.out"; exit 1; }
+# manual connector mode: a rejected copy is replaced too, but the other secrets of the app stay (the connector in Copilot
+# Studio may still use one of them) - they go only with -RotateConnectorSecret
+printf 'stale-secret-from-another-folder-0000' > "$work/out/connector-client-secret.txt"
+again manualstale -ConnectorAuth manual
+grep -q "rejected by Entra ID (AADSTS7000215); a new one is created" "$work/manualstale.out" && grep -q "paste the new secret into the connector" "$work/manualstale.out" \
+  && grep -q '"credential", "reset", "--id", "[0-9a-f-]*", "--append"' "$work/manualstale.log" && ! grep -q '"credential", "delete"' "$work/manualstale.log" \
+  && echo "OK   manual mode: a rejected copy is replaced (--append), other secrets of the app are left alone" || { echo "FAILED: manualstale"; grep -n -i "secret" "$work/manualstale.out"; exit 1; }
+again manualrotate -ConnectorAuth manual -RotateConnectorSecret
+[ "$(grep -c '"credential", "delete"' "$work/manualrotate.log")" = 2 ] && echo "OK   manual mode with -RotateConnectorSecret: the older secrets are removed" || { echo "FAILED: manualrotate"; grep -n -i "secret" "$work/manualrotate.out"; exit 1; }
+if grep -h '"credential", "reset"' "$work"/*.log | grep -v '"--append"' | grep -q .; then echo "FAILED: a credential reset without --append (it deletes every other secret of the app)"; exit 1; fi
+echo "OK   no run resets the connector app's secrets without --append"
 # kept for ci/run_containerapp_handlers.py (the real CLI command code replays these calls)
 if [ -n "${HANDLER_LOG_DIR:-}" ]; then mkdir -p "$HANDLER_LOG_DIR"; cp "$work/default.log" "$work/manual.log" "$work/full.log" "$work/rerun.log" "$HANDLER_LOG_DIR/"; fi
 cat > "$work/envs.json" <<JSON
@@ -192,7 +293,7 @@ export FAKE_AZ_PULL_FAILS=2; run pullwait; unset FAKE_AZ_PULL_FAILS
 grep -q DONE "$work/pullwait.out" && [ "$(grep -c 'waiting for Azure (AcrPull role propagation' "$work/pullwait.out")" = 2 ] \
   && echo "OK   image pull before the AcrPull role is active: retried, then the run completes" || { echo "FAILED: pull wait"; tail -20 "$work/pullwait.out"; exit 1; }
 # a container that does not start: reported ONCE (not 8 times), readable, with the last line of the traceback, full text in a file
-export FAKE_AZ_CRASH="containerapp create" FAKE_AZ_SECRET_ECHO=fake-generated-secret-not-real FAKE_AZ_LOG="$work/crash.log" FAKE_AZ_STATE="$work/crash.state.json"; : > "$FAKE_AZ_LOG"; rm -rf "$work/out" "$work/.deploy-logs"
+export FAKE_AZ_CRASH="containerapp create" FAKE_AZ_SECRET_ECHO=001~fake-generated-secret-not-real FAKE_AZ_LOG="$work/crash.log" FAKE_AZ_STATE="$work/crash.state.json"; : > "$FAKE_AZ_LOG"; rm -rf "$work/out" "$work/.deploy-logs"
 if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB > "$work/crash.out" 2>&1); then echo "FAILED: script continued after the container app could not be created"; exit 1; fi
 unset FAKE_AZ_CRASH FAKE_AZ_SECRET_ECHO
 python3 - "$work" <<'PY' && echo "OK   container that does not start: one attempt, explanation + first and LAST lines shown, spinner removed, full output saved without secrets" || { echo "FAILED: crash reporting"; tail -30 "$work/crash.out"; exit 1; }

@@ -222,7 +222,22 @@ if name in ("upgrade", "upgradenew"):
     expect(f"https://{host}/oauth/callback" in out, "upgrade: the callback address is shown to the admin")
     expect(bool(find(az, "ad", "app", "credential", "reset")) == (name == "upgradenew"), "connector secret: kept in the same folder, re-created when the out/ folder is gone")
     print(f"OK   {name}: existing installation updated in place (facade key, callback redirect, redirect policy {want_policy})")
+if name in ("stalesecret", "rotatesecret"):
+    # v2.3.8: what an admin does after "AADSTS7000215: Invalid client secret": run the installer again
+    resets = find(az, "ad", "app", "credential", "reset")
+    expect(len(resets) == 1 and "--append" in resets[0], f"{name}: exactly one new connector secret, appended (other secrets stay valid during the change)")
+    expect("stale" not in secret and secret.endswith("fake-generated-secret-not-real"), f"{name}: out/ holds the new secret")
+    front = [c for c in find(az, "containerapp", "secret", "set") if f"connector-secret={secret}" in c]
+    expect(len(front) == 1, f"{name}: the new secret reaches the front-end as a Container Apps secret")
+    expect(find(az, "ad", "app", "credential", "delete"), f"{name}: the older secrets are removed from the connector app")
+    expect("and accepted by Entra ID" in out and "stale-secret" not in out + everything, f"{name}: the new secret is confirmed by Entra ID; the old value is printed nowhere")
+    if name == "stalesecret":
+        expect("The stored connector client secret was rejected by Entra ID (AADSTS7000215); a new one is created." in out, "stalesecret: one clear line says what was wrong and what was done")
+    else:
+        expect("new connector client secret (-RotateConnectorSecret)" in out, "rotatesecret: -RotateConnectorSecret of the installer reaches the deploy script")
+    print(f"OK   {name}: the connector secret is replaced and handed to the server")
 if name == "rerun":
+    expect("connector client secret: checked against Entra ID - accepted" in out, "re-run: the stored secret is checked against Entra ID and kept")
     expect(not find(az, "ad", "group", "create") and not find(az, "ad", "group", "member", "add"), "re-run creates no groups and adds nobody twice")
     expect(find(pac, "connector", "update") and not find(pac, "connector", "create"), "re-run updates the connector")
     expect(not [c for c in find(az, "rest") if "POST" in c and "/api/data/" in " ".join(c)], "solution is reused")

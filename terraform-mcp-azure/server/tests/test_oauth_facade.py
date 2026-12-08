@@ -701,7 +701,64 @@ def test_wrong_connector_secret_at_entra_is_reported_as_such(c):
     c.entra.answer = (401, {"error": "invalid_client", "error_description": "AADSTS7000215: Invalid client secret provided."})
     r = c.http.post("/token", data=token_form(code=client_code(c)))
     assert r.status_code == 401 and r.json()["error"] == "invalid_client" and "-RotateConnectorSecret" in r.json()["error_description"]
+    assert "re-run Install.cmd" in r.json()["error_description"] and "replaces it automatically" in r.json()["error_description"]
     assert events(c, "oauth_token")[-1]["aadsts"] == "AADSTS7000215" and SECRET not in c.log.getvalue()
+    # v2.3.8: what the token exchange learned is visible on /healthz at once (no second request to Entra for a minute)
+    calls = len(c.entra.calls)
+    assert c.http.get("/healthz").json() == {"status": "ok", "connector_secret": "invalid", "connector_secret_error": "AADSTS7000215"}
+    assert len(c.entra.calls) == calls
+
+
+# v2.3.8: the server asks Entra ID itself whether the connector secret it holds is accepted (client credentials; the
+# token is thrown away) and shows the answer on /healthz - that is how the installer sees what the RUNNING replicas hold.
+def test_healthz_reports_whether_entra_accepts_the_connector_secret(c):
+    r = c.http.get("/healthz")
+    assert r.status_code == 200 and r.json() == {"status": "ok", "connector_secret": "ok"} and r.headers["cache-control"] == "no-store"
+    url, form = c.entra.calls[-1]
+    assert url == TENANT_URL + "/token" and form == {"client_id": CONNECTOR, "client_secret": SECRET, "grant_type": "client_credentials",
+                                                     "scope": "https://graph.microsoft.com/.default"}
+    assert c.http.get("/healthz").json()["connector_secret"] == "ok" and len(c.entra.calls) == 1, "an accepted secret is not asked about again"
+    assert events(c, "oauth_connector_secret")[-1]["outcome"] == "ok"
+    assert SECRET not in c.log.getvalue() and "access_token" not in r.text and "eyJ" not in c.log.getvalue() + r.text
+
+
+@pytest.mark.parametrize("code, state", [("AADSTS7000215", "invalid"), ("AADSTS7000222", "expired")])
+def test_healthz_and_log_say_loudly_that_the_connector_secret_is_rejected(c, code, state):
+    c.entra.answer = (401, {"error": "invalid_client", "error_description": f"{code}: Invalid client secret provided. Trace ID: 0"})
+    r = c.http.get("/healthz")
+    assert r.status_code == 200 and r.json() == {"status": "ok", "connector_secret": state, "connector_secret_error": code}
+    event = events(c, "oauth_connector_secret")[-1]
+    assert event["outcome"] == "connector_secret_invalid" and event["severity"] == "error" and event["aadsts"] == code
+    assert "re-run Install.cmd" in event["hint"] and "Copilot Studio" in event["effect"] and SECRET not in c.log.getvalue()
+    # asked again only after a minute; a repaired secret (new revision in real life) is then seen
+    c.entra.answer = None
+    assert c.http.get("/healthz").json()["connector_secret"] == state and len(c.entra.calls) == 1
+    c.clock.shift += 61
+    assert c.http.get("/healthz").json() == {"status": "ok", "connector_secret": "ok"} and len(c.entra.calls) == 2
+
+
+def test_healthz_does_not_blame_the_secret_for_other_problems(c):
+    c.entra.answer = (400, {"error": "unauthorized_client", "error_description": "AADSTS700016: Application was not found in the directory."})
+    assert c.http.get("/healthz").json() == {"status": "ok", "connector_secret": "unknown", "connector_secret_error": "AADSTS700016"}
+    assert events(c, "oauth_connector_secret")[-1]["outcome"] == "not confirmed"
+    c.entra.down = True
+    c.clock.shift += 61
+    r = c.http.get("/healthz")
+    assert r.status_code == 200 and r.json() == {"status": "ok", "connector_secret": "unknown"}
+    assert events(c, "oauth_connector_secret")[-1]["error"] == "TimeoutError" and SECRET not in c.log.getvalue()
+
+
+def test_a_successful_token_exchange_marks_the_secret_as_accepted(c):
+    r = c.http.post("/token", data=token_form(code=client_code(c)))
+    assert r.status_code == 200
+    calls = len(c.entra.calls)
+    assert c.http.get("/healthz").json() == {"status": "ok", "connector_secret": "ok"} and len(c.entra.calls) == calls
+
+
+def test_manual_mode_healthz_is_unchanged():
+    x = make(CONNECTOR_AUTH="manual")
+    with TestClient(x.app) as http:
+        assert http.get("/healthz").json() == {"status": "ok"} and not x.entra.calls
 
 
 def test_mcp_refusals_say_what_is_wrong_with_the_token(c):

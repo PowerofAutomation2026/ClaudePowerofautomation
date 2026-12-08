@@ -105,6 +105,22 @@ preflight checks, creates the Entra groups, deploys to Azure, creates the Power 
 runs the smoke test and writes `out/install-summary.md`. `Install.cmd -PreflightOnly` changes nothing;
 `-Unattended -ConfigFile install.config.json` is for pipelines; `-Uninstall` removes the server.
 
+**v2.3.8:** fixes the sign-in from Copilot Studio ending with `AADSTS7000215: Invalid client secret provided` at the
+token exchange. Cause: the installer kept the connector client secret from `out/connector-client-secret.txt` on every
+re-run without ever asking Entra ID whether it is still a secret of the connector app - and `az ad app credential
+reset` (used whenever that file was missing, e.g. a run from another folder) deletes every other secret of the app. A
+stale copy was then handed to the server forever. Now: (1) **every run checks the stored secret against Entra ID**
+(a client-credentials request from the admin machine) and replaces it by itself when Entra ID rejects it
+(AADSTS7000215 / 7000222) or when it expires within 30 days; no answer from Entra ID is a warning, never a rotation;
+(2) new secrets are **added** (`--append`) and the older ones are removed only after the front-end runs with the new
+one; (3) the server asks Entra ID itself at start and shows the result on **`/healthz`** (`connector_secret`: ok /
+invalid / expired / unknown) and in the sign-in log (`oauth_connector_secret`); the deploy script and the smoke test
+read it, and the deploy script restarts the active revision if the running replicas still hold a rejected secret;
+(4) `Install.cmd -RotateConnectorSecret` exists now (the server's error text named a switch the installer did not have).
+**Upgrade:** extract over the existing folder, run `Install.cmd`, same answers; look for the "connector client secret"
+line in step 3. An existing Copilot Studio connection keeps working; a connection that was never created: just retry.
+Tested with unit tests and the fake Azure CLI / fake Entra ID only - not against a live tenant.
+
 **v2.3.7:** two changes.
 *Sign-in from Copilot Studio (Dynamic discovery).* v2.3.6 got the registration through, but the admin still saw an
 "authentication issue" (exact text unknown when this was written). The OAuth facade was reviewed against how a Power

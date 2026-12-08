@@ -6,6 +6,7 @@ rem  1. unblocks the downloaded files, 2. installs PowerShell 7 if it is missing
 rem  3. starts Install-AzureTerraformMcp.ps1 under PowerShell 7 and passes all arguments on.
 rem  Examples:  Install.cmd            Install.cmd -PreflightOnly
 rem             Install.cmd -Unattended -ConfigFile install.config.json        Install.cmd -Uninstall
+rem             Install.cmd -RotateConnectorSecret     (new connector client secret; a rejected one is replaced without it)
 rem  NOTE: this file was reviewed, not executed - the build environment had no Windows.
 rem ============================================================================================
 setlocal

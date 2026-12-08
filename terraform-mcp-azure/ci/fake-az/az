@@ -299,8 +299,62 @@ if noun == "containerapp logs" and verb == "show":
         print('not json at all {')
         print('{"app": "azure-terraform-mcp", "type": "auth_rejected", "path": "/mcp", "reason": "missing bearer token", "ts": "2026-12-08T10:00:00.000+00:00"}')
     sys.exit(0)
-if noun == "ad app credential" and verb == "reset":
-    answer("fake-generated-secret-not-real")
+# v2.3.8: client secrets of an app registration behave like Entra ID: `credential reset` WITHOUT --append deletes every
+# other secret, with --append it adds one; `credential list` shows keyId / hint (first three characters) / endDateTime,
+# never a value. With FAKE_ENTRA_DIR the valid secrets are also written where ci/fake-entra.py answers token requests.
+#   FAKE_ENTRA_LAG=<n>          a new secret is rejected by the fake Entra for its first n requests (replication)
+#   FAKE_AZ_SECRET_DAYS=<n>     a new secret expires in n days instead of 365
+if noun == "ad app credential":
+    import datetime
+    app_id = opt("--id") or ""
+    creds = state.get("cred|" + app_id, [])
+
+    def publish():
+        state["cred|" + app_id] = creds
+        save()
+        d = os.environ.get("FAKE_ENTRA_DIR")
+        if d:
+            path = os.path.join(d, "secrets.json")
+            try:
+                known = json.load(open(path, encoding="utf-8"))
+            except (OSError, ValueError):
+                known = {}
+            lag = {e["secret"]: e.get("lag", 0) for e in known.get(app_id, [])}
+            known[app_id] = [{"secret": c["secret"], "lag": lag.get(c["secret"], c.pop("newlag", 0))} for c in creds]
+            json.dump(known, open(path, "w", encoding="utf-8"))
+        for c in creds:
+            c.pop("newlag", None)
+        state["cred|" + app_id] = creds
+        save()
+
+    if verb == "reset":
+        n = state.get("credcount", 0) + 1
+        state["credcount"] = n
+        secret = f"{n:03d}~fake-generated-secret-not-real"
+        end = datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=int(os.environ.get("FAKE_AZ_SECRET_DAYS", "365")))
+        if "--append" not in args:
+            creds = []
+        creds.append({"keyId": guid(f"key{app_id}{n}"), "displayName": opt("--display-name") or "", "hint": secret[:3], "secret": secret,
+                      "endDateTime": end.strftime("%Y-%m-%dT%H:%M:%SZ"), "newlag": int(os.environ.get("FAKE_ENTRA_LAG", "0") or 0)})
+        publish()
+        answer(secret if query == "password" else json.dumps({"appId": app_id, "password": secret, "tenant": "22222222-2222-2222-2222-222222222222"}))
+    if verb == "list":
+        answer(json.dumps([{"customKeyIdentifier": None, "displayName": c["displayName"], "endDateTime": c["endDateTime"], "hint": c["hint"],
+                            "keyId": c["keyId"], "secretText": None, "startDateTime": "2026-01-01T00:00:00Z"} for c in creds]))
+    if verb == "delete":
+        key_id = opt("--key-id")
+        if key_id not in [c["keyId"] for c in creds]:
+            sys.stderr.write(f"ERROR: There is no password credential associated with key ID '{key_id}'.\n")
+            sys.exit(1)
+        creds = [c for c in creds if c["keyId"] != key_id]
+        publish()
+        answer("")
+if noun == "containerapp revision" and verb == "list":
+    answer(f"{name}--rev1" if f"containerapp|{name}" in state else "")
+if noun == "containerapp revision" and verb == "restart":
+    if os.environ.get("FAKE_ENTRA_DIR"):
+        open(os.path.join(os.environ["FAKE_ENTRA_DIR"], "restarted"), "w").close()
+    answer('"Restart succeeded"')
 if noun == "ad sp" and verb == "create":
     state[key] = True
     save()

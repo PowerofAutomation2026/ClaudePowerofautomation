@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
   Smoke test for a deployed Terraform MCP server (both variants): an anonymous call must get 401; an
-  authenticated MCP initialize + tools/list must succeed; on the Azure-native server it also calls
+  authenticated MCP initialize + tools/list must succeed; in dynamic connector mode the OAuth discovery path is
+  walked and the server must report that Entra ID accepts its connector client secret; on the Azure-native server it also calls
   whoami and catalog (read-only tools) and checks that no approval tool is exposed.
   The Azure CLI token only works if the server was deployed with -AllowAzureCliClient (the connector's
   client id is the only one accepted otherwise) and your account has a role (viewer / requester / admin).
@@ -75,6 +76,22 @@ if ($challenge -match 'resource_metadata="([^"]+)"') {
     $as = "$(@($prm.authorization_servers)[0])".TrimEnd('/')
     $meta = Invoke-RestMethod "$as/.well-known/oauth-authorization-server"
     Show 'discovery: authorization-server metadata' ($meta.registration_endpoint -and $meta.code_challenge_methods_supported -contains 'S256' -and $meta.token_endpoint_auth_methods_supported -contains 'none' -and $meta.token_endpoint_auth_methods_supported -contains 'client_secret_post' -and $meta.token_endpoint_auth_methods_supported -contains 'client_secret_basic') "(issuer $($meta.issuer))"
+    # v2.3.8: the server asks Entra ID itself whether the connector client secret it holds is accepted and says so on
+    # /healthz. A rejected secret is the cause of "AADSTS7000215: Invalid client secret" at the end of the sign-in.
+    # The server looks again one minute after a rejection (a brand-new secret needs a moment), so this waits as well.
+    $secretState = ''; $secretCode = ''
+    for ($try = 1; $try -le 8; $try++) {
+      $health = try { Invoke-RestMethod "$as/healthz" -TimeoutSec 20 } catch { $null }
+      $secretState = "$($health.connector_secret)"; $secretCode = "$($health.connector_secret_error)"
+      if ($secretState -notin 'invalid', 'expired' -or $try -eq 8) { break }
+      Write-Host "      (the server reports a connector secret that Entra ID rejects: $secretCode - attempt $try of 8, asking again in $waitSeconds seconds)" -ForegroundColor DarkGray
+      Start-Sleep -Seconds $waitSeconds
+    }
+    if ($secretState -in 'ok', 'invalid', 'expired') {
+      Show 'the connector client secret held by the server is accepted by Entra ID' ($secretState -eq 'ok') "(/healthz: $secretState$(if ($secretCode) { " $secretCode" }))$(if ($secretState -ne 'ok') { ' - run Install.cmd again: it checks the secret against Entra ID and replaces it' })"
+    } else {
+      Write-Host "      (the server could not tell whether Entra ID accepts its connector secret: /healthz says '$secretState' $secretCode)" -ForegroundColor DarkGray
+    }
     # Copilot Studio gives every connector its own redirect URI: test with one of that shape
     $redirect = 'https://global.consent.azure-apim.net/redirect/smoke-5ftest-5fconnector'
     $regBody = @{ client_name = 'smoke-test'; redirect_uris = @($redirect); token_endpoint_auth_method = 'none' } | ConvertTo-Json

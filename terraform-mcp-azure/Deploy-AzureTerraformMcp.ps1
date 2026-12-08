@@ -23,8 +23,9 @@
 .NOTES
   Guardrails: the managed identity is Contributor ONLY on each environment's resource group; only
   curated templates can be deployed; inputs are schema-validated; plans are policy-checked.
-  Re-running is safe: it updates in place. The connector client secret is created once and kept
-  (use -RotateConnectorSecret to replace it).
+  Re-running is safe: it updates in place. The connector client secret is kept as long as Entra ID accepts it:
+  every run asks Entra ID directly; a rejected, expired or soon-expiring secret is replaced automatically
+  (-RotateConnectorSecret replaces it in any case).
   This script was parse-checked and executed end-to-end against a FAKE az CLI (ci/fake-az).
   It has NOT been run against a live Azure tenant: try it in a sandbox subscription first.
 #>
@@ -80,7 +81,7 @@ param(
   [string] $SecurityGroupId,                      # only members of this Entra group may call the server
   [ValidateSet('jwt', 'easyauth')] [string] $AuthMode = 'jwt',   # jwt: the server re-validates the token itself; easyauth: trust Easy Auth headers
   [string[]] $AllowedCidrs,                       # ingress IP allow-list
-  [switch] $RotateConnectorSecret,
+  [switch] $RotateConnectorSecret,                # new connector client secret in any case (a rejected or expiring one is replaced without it)
   # dynamic: Copilot Studio's "OAuth 2.0 > Dynamic discovery" - the maker pastes only the server URL. The MCP front-end then
   #          serves the OAuth discovery/registration/authorize/token facade and is reachable anonymously (it validates tokens itself).
   # manual : the v2.2 behaviour - Easy Auth returns 401, the maker pastes seven values and the client secret.
@@ -590,14 +591,112 @@ $secretFile = Join-Path $outDir 'connector-client-secret.txt'
 # confidential client: its redirect URI is of type "web" (the Power Platform / Copilot Studio connector redirect)
 $cliApp = Get-OrCreateApp $cliName @('--web-redirect-uris', 'https://global.consent.azure-apim.net/redirect')
 $cliId = $cliApp.appId
-if ($RotateConnectorSecret -or -not (Test-Path $secretFile)) {
-  # written straight to a git-ignored file; never echoed, never placed in the swagger or in app settings
-  $newSecret = Invoke-Transient -What 'connector client secret' -Action { Invoke-AzCli ad app credential reset --id $cliId --display-name 'copilot-studio' --years 1 --query password -o tsv }
+# ---- connector client secret (v2.3.8) --------------------------------------------------------------------------
+# The file in out/ is only a COPY of a secret that lives in Entra ID. The copy goes stale when anything else replaces
+# the secrets of the app (a run from another folder, the Entra portal, an expired secret) - and then every sign-in
+# from Copilot Studio fails at the token exchange with AADSTS7000215. So the copy is never trusted: every run asks
+# Entra ID whether it accepts it, and replaces it when it does not.
+Confirm-ServicePrincipal $cliId | Out-Null      # a client-credentials request needs the service principal
+function Test-EntraClientSecret([string] $ClientId, [string] $Secret) {
+  # Asks Entra ID directly (not through az) whether it accepts this client secret: a client-credentials request for
+  # Microsoft Graph; the token is thrown away. Returns @{ state; code; detail } with state
+  #   ok        Entra ID issued a token,
+  #   rejected  ONLY AADSTS7000215 (not a secret of this app) or AADSTS7000222 (expired),
+  #   unknown   no answer (network, proxy) or any other answer - never a reason to replace the secret.
+  # The secret is sent in the request body only; it is never printed. AZTFMCP_LOGIN_ENDPOINT: tests (ci/fake-entra.py).
+  $base = if ($env:AZTFMCP_LOGIN_ENDPOINT) { $env:AZTFMCP_LOGIN_ENDPOINT.TrimEnd('/') } else { 'https://login.microsoftonline.com' }
+  try {
+    $r = Invoke-WebRequest "$base/$tenantId/oauth2/v2.0/token" -Method Post -ContentType 'application/x-www-form-urlencoded' -SkipHttpErrorCheck -TimeoutSec 30 `
+      -Body @{ grant_type = 'client_credentials'; client_id = $ClientId; client_secret = $Secret; scope = 'https://graph.microsoft.com/.default' }
+  } catch { return @{ state = 'unknown'; code = ''; detail = "no answer from $base ($((("$($_.Exception.Message)" -split "`n")[0]).Replace($Secret, '***')))" } }
+  $json = try { "$($r.Content)" | ConvertFrom-Json } catch { $null }
+  if ([int]$r.StatusCode -eq 200 -and $json.access_token) { return @{ state = 'ok'; code = ''; detail = '' } }
+  $text = "$($json.error_description)".Replace($Secret, '***')
+  $code = if ($text -match 'AADSTS\d{4,7}') { $Matches[0] } else { '' }
+  $detail = if ($text) { (($text -split "`r?`n")[0] -replace '\s*Trace ID:.*$', '') } else { "HTTP $([int]$r.StatusCode)" }
+  @{ state = $(if ($code -in 'AADSTS7000215', 'AADSTS7000222') { 'rejected' } else { 'unknown' }); code = $code; detail = $detail }
+}
+function Get-ConnectorCredentials {
+  # the 'copilot-studio' secrets on the connector app: keyId, hint (first three characters), endDateTime - Entra ID
+  # never returns a secret value. @() when the list cannot be read.
+  try { @(Invoke-AzCli ad app credential list --id $cliId -o json | ConvertFrom-Json | Where-Object { $_.displayName -eq 'copilot-studio' }) } catch { @() }
+}
+function Select-CurrentCredential([object[]] $Credentials, [string] $Secret) {
+  # the entries that can be the stored secret (Entra ID shows the first three characters of every secret as "hint")
+  @($Credentials | Where-Object { $_.hint -and $Secret.StartsWith("$($_.hint)", [StringComparison]::Ordinal) })
+}
+function Remove-OldConnectorSecrets {
+  # Removes every OTHER 'copilot-studio' secret of the connector app. Called only when nothing uses them any more:
+  # in dynamic mode after the front-end has received the current secret, in manual mode only with -RotateConnectorSecret.
+  # Nothing is removed when the current secret cannot be told apart (list not readable, not replicated yet).
+  $current = "$(Get-Content -Raw -Path $secretFile)".Trim()
+  $all = @(Get-ConnectorCredentials)
+  $keep = @(Select-CurrentCredential $all $current)
+  $current = $null
+  if (-not $keep) { return }
+  $removed = 0
+  foreach ($old in @($all | Where-Object { $_.keyId -notin @($keep | ForEach-Object { $_.keyId }) })) {
+    try { Invoke-AzCli ad app credential delete --id $cliId --key-id $old.keyId | Out-Null; $removed++ }
+    catch { Write-Warning "An older connector client secret (key id $($old.keyId)) could not be removed from the connector app: $(Get-Reason $_)" }
+  }
+  if ($removed) { Write-Host "   removed $removed older connector client secret(s) from the connector app (nothing uses them any more)" -ForegroundColor DarkGray }
+}
+$secretWhy = ''                    # why a new secret is created ('' = the stored one is kept)
+$connectorSecretIsNew = $false
+$connectorSecretAccepted = $false  # Entra ID accepted the secret in out/ during THIS run
+if ($RotateConnectorSecret) { $secretWhy = '-RotateConnectorSecret' }
+elseif (-not (Test-Path $secretFile) -or -not "$(Get-Content -Raw -Path $secretFile)".Trim()) { $secretWhy = 'no secret is stored in out/ yet' }
+else {
+  $stored = "$(Get-Content -Raw -Path $secretFile)".Trim()
+  $check = Test-EntraClientSecret $cliId $stored
+  if ($check.state -eq 'rejected') {
+    $secretWhy = "rejected by Entra ID ($($check.code))"
+    Write-Host "   The stored connector client secret was rejected by Entra ID ($($check.code)); a new one is created." -ForegroundColor Yellow
+  } elseif ($check.state -eq 'unknown') {
+    Write-Warning "The connector client secret could not be checked against Entra ID ($($check.detail)). It is kept as it is. If Copilot Studio cannot sign in (AADSTS7000215), run the installer again."
+  } else {
+    $connectorSecretAccepted = $true
+    $ends = @(Select-CurrentCredential (Get-ConnectorCredentials) $stored | ForEach-Object { try { [datetime]$_.endDateTime } catch { } } | Sort-Object)
+    if ($ends -and $ends[-1].ToUniversalTime() -lt (Get-Date).ToUniversalTime().AddDays(30)) {
+      $secretWhy = "it expires on $($ends[-1].ToUniversalTime().ToString('yyyy-MM-dd'))"
+      $connectorSecretAccepted = $false
+      Write-Host "   The stored connector client secret expires on $($ends[-1].ToUniversalTime().ToString('yyyy-MM-dd')) (less than 30 days); a new one is created." -ForegroundColor Yellow
+    } else {
+      Write-Host "   connector client secret: checked against Entra ID - accepted$(if ($ends) { " (valid until $($ends[-1].ToUniversalTime().ToString('yyyy-MM-dd')))" }); kept" -ForegroundColor DarkGray
+    }
+  }
+  $stored = $null
+}
+if ($secretWhy) {
+  # --append: the secrets that exist stay valid. A plain "credential reset" deletes ALL other secrets of the app, also
+  # the one the running server (or a manually configured connector) still uses. That is also why a retry is harmless:
+  # every successful call adds one secret, the value of the last call is the one that is stored, and the others are
+  # removed below once nothing uses them. Written straight to a git-ignored file; never echoed, never placed in the
+  # swagger or in app settings.
+  $newSecret = "$(Invoke-Transient -What 'connector client secret' -Action { Invoke-AzCli ad app credential reset --id $cliId --append --display-name 'copilot-studio' --years 1 --query password -o tsv })".Trim()
+  if (-not $newSecret) { throw 'Entra ID returned no client secret for the connector app (az ad app credential reset printed nothing).' }
   Set-Content -Path $secretFile -Value $newSecret -NoNewline
+  $connectorSecretIsNew = $true
+  # A new secret is not known to every Entra ID server at once: asked again for up to about two minutes.
+  $check = $null
+  for ($attempt = 1; $attempt -le 9; $attempt++) {
+    $check = Test-EntraClientSecret $cliId $newSecret
+    if ($check.state -eq 'ok' -or ($check.state -eq 'unknown' -and -not $check.code) -or $attempt -eq 9) { break }
+    Write-Host "   waiting for Entra ID to accept the new connector client secret (attempt $attempt of 9): $($check.code)" -ForegroundColor DarkGray
+    Start-Sleep -Seconds ([Math]::Min($graphDelay * $attempt, 20))
+  }
   $newSecret = $null
-  Write-Host '   new connector client secret written to out/connector-client-secret.txt (valid 1 year)' -ForegroundColor DarkGray
-} else {
-  Write-Host '   keeping the existing connector client secret (use -RotateConnectorSecret to replace it)' -ForegroundColor DarkGray
+  $connectorSecretAccepted = $check.state -eq 'ok'
+  if ($connectorSecretAccepted) {
+    Write-Host "   new connector client secret ($secretWhy) written to out/connector-client-secret.txt (valid 1 year) and accepted by Entra ID" -ForegroundColor Green
+  } else {
+    Write-Host "   new connector client secret ($secretWhy) written to out/connector-client-secret.txt (valid 1 year)" -ForegroundColor DarkGray
+    Write-Warning "Entra ID has not confirmed the new connector client secret yet ($($check.detail)). The deployment continues; if Copilot Studio cannot sign in a few minutes from now (AADSTS7000215), run the installer again."
+  }
+  if ($ConnectorAuth -ne 'dynamic') {
+    Write-Host '   manual connector mode: paste the new secret into the connector (Copilot Studio > the tool > Edit > Security > Client secret).' -ForegroundColor Yellow
+    if ($RotateConnectorSecret) { Remove-OldConnectorSecrets }
+  }
 }
 # Signing key of the OAuth facade (dynamic mode): protects the "state" value that carries the client's redirect URI
 # through the Entra sign-in. Generated once, kept in the git-ignored out/ folder, handed to the app only as a
@@ -611,7 +710,6 @@ if ($RotateFacadeKey -or $RotateConnectorSecret -or -not (Test-Path $facadeKeyFi
   $keyBytes = $null
   Write-Host '   new signing key for the OAuth facade written to out/facade-state-key.txt' -ForegroundColor DarkGray
 }
-Confirm-ServicePrincipal $cliId | Out-Null
 # Redirect URIs of the connector app in Entra ID (type "web"):
 #  - https://global.consent.azure-apim.net/redirect (+ -ExtraRedirectUris): used by the MANUAL connector mode, where
 #    Copilot Studio talks to Entra directly;
@@ -824,6 +922,56 @@ Invoke-AzCli containerapp auth microsoft update -g $rg -n $app --client-id $apiI
 $anonymousAction = if ($ConnectorAuth -eq 'dynamic') { 'AllowAnonymous' } else { 'Return401' }
 Invoke-AzCli containerapp auth update -g $rg -n $app --enabled true --unauthenticated-client-action $anonymousAction --yes | Out-Null
 
+# v2.3.8: does the RUNNING front-end hold a connector secret that Entra ID accepts? The server asks Entra ID itself and
+# shows the answer on /healthz (ok | invalid | expired | unknown). A Container Apps secret is read when a replica
+# starts: every run deploys a new image tag and with it a new revision, so the replicas normally hold the current
+# value. If they report a rejected secret all the same, the active revision(s) are restarted once.
+$serverSecretState = ''
+if ($ConnectorAuth -eq 'dynamic' -and -not $InternalIngress) {
+  function Get-ServerSecretState {
+    # AZTFMCP_HEALTHZ_URL: tests (ci/fake-entra.py)
+    $healthUrl = if ($env:AZTFMCP_HEALTHZ_URL) { $env:AZTFMCP_HEALTHZ_URL } else { "https://$("$fqdn".Trim())/healthz" }
+    try {
+      $r = Invoke-WebRequest $healthUrl -SkipHttpErrorCheck -TimeoutSec 20
+      $json = try { "$($r.Content)" | ConvertFrom-Json } catch { $null }
+      if ($json.connector_secret) { return @{ state = "$($json.connector_secret)"; code = "$($json.connector_secret_error)" } }
+      @{ state = 'unreachable'; code = "HTTP $([int]$r.StatusCode)" }
+    } catch { @{ state = 'unreachable'; code = 'no answer' } }
+  }
+  function Wait-ServerSecretState {
+    # 'invalid' is asked about again for about two minutes: the server looks again after one minute, and a new secret
+    # needs a moment until every Entra ID server knows it. No answer at all is tried four times only.
+    $state = $null
+    for ($attempt = 1; $attempt -le 9; $attempt++) {
+      $state = Get-ServerSecretState
+      if ($state.state -eq 'ok' -or $attempt -eq 9 -or ($state.state -eq 'unreachable' -and $attempt -ge 4)) { break }
+      Start-Sleep -Seconds $graphDelay
+    }
+    $state
+  }
+  $server = Wait-ServerSecretState
+  if ($server.state -in 'invalid', 'expired') {
+    Write-Host "   The running server still reports a connector secret that Entra ID rejects ($($server.code)): restarting its active revision(s)." -ForegroundColor Yellow
+    try {
+      $active = @("$(Invoke-AzCli containerapp revision list -g $rg -n $app --query '[?properties.active].name' -o tsv)" -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+      foreach ($revision in $active) { Invoke-AzCli containerapp revision restart -g $rg -n $app --revision $revision | Out-Null }
+      $server = Wait-ServerSecretState
+    } catch { Write-Warning "The active revision(s) of $app could not be restarted: $(Get-Reason $_)" }
+  }
+  $serverSecretState = $server.state
+  if ($server.state -eq 'ok') {
+    Write-Host '     the running server holds a connector client secret that Entra ID accepts (checked by the server itself: /healthz)' -ForegroundColor Green
+  } elseif ($server.state -in 'invalid', 'expired') {
+    Write-Warning "The running server holds a connector client secret that Entra ID REJECTS ($($server.code)). Copilot Studio cannot sign in until this is repaired: run the installer again in a few minutes (it checks and replaces the secret); if the warning stays, run it with -RotateConnectorSecret."
+  } else {
+    Write-Host "     the connector secret of the running server could not be checked from this machine (/healthz: $(if ($server.code) { $server.code } else { $server.state })); the copy in out/ was checked against Entra ID in step 3" -ForegroundColor DarkGray
+  }
+}
+if ($ConnectorAuth -eq 'dynamic' -and $serverSecretState -notin 'invalid', 'expired' -and ($connectorSecretAccepted -or $RotateConnectorSecret)) {
+  # the front-end runs with the current secret: the older ones (kept alive by --append during the change) can go
+  Remove-OldConnectorSecrets
+}
+
 if ($SecurityGroupId) {
   Write-Host '     restricting access to the Entra group (needs Entra ID P1)' -ForegroundColor Cyan
   $apiSp = Confirm-ServicePrincipal $apiId
@@ -975,7 +1123,7 @@ Approval page     : https://$approvalFqdn/   (separate Entra app $apprId, write 
 Environments      : $envSummary
 Approval          : every apply/destroy needs one click on the approval page after a fresh sign-in (never in the chat). $(if ($twoPersonEnvs) { "Second person required in: $($twoPersonEnvs -join ', '); elsewhere the requester approves their own plan." } else { 'The requester approves their own plan (two-person rule: -RequireSecondApprover).' })
 Entra API app     : $apiId   (scope api://$apiId/access_as_user)
-Connector client  : $cliId   (secret in out/connector-client-secret.txt - git-ignored)
+Connector client  : $cliId   (secret in out/connector-client-secret.txt - git-ignored; $(if ($connectorSecretIsNew) { "NEW in this run: $secretWhy" } else { 'kept' }), $(if ($connectorSecretAccepted) { 'accepted by Entra ID' } else { 'NOT confirmed by Entra ID - see the warning above' })$(if ($serverSecretState) { "; running server: $serverSecretState" }))
 $(if ($ConnectorAuth -eq 'dynamic') { "OAuth callback    : https://$fqdn/oauth/callback   (the only redirect URI Entra uses in dynamic mode; client redirect policy: $RedirectPolicy)" } else { 'OAuth callback    : not used (manual connector mode)' })
 Replicas          : $MinReplicas-$MaxReplicas   Scheduled jobs: $([bool]$EnableScheduledJobs)   Monitoring: $([bool]$EnableMonitoring)
 Locks             : MCP resource group $(-not $NoResourceLocks); environments: $($LockEnvironments -join ', ')   Deny-delete policy: $([bool]$EnableDenyDeletePolicy)

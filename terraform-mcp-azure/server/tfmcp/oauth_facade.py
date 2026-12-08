@@ -47,6 +47,7 @@ from typing import Callable
 from urllib.parse import parse_qsl, unquote_plus, urlencode, urlsplit
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.requests import Request
 from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Route
@@ -61,6 +62,12 @@ NO_STORE = {"Cache-Control": "no-store", "Pragma": "no-cache", "X-Content-Type-O
 LIMITS = {"register": 30, "authorize": 120, "callback": 120, "token": 300, "metadata": 300}
 STATE_TTL = 600                 # seconds a sign-in may take between /authorize and /oauth/callback
 CALLBACK_PATH = "/oauth/callback"
+# Self-check of the connector secret (v2.3.8): a client-credentials request with the secret this process holds. The
+# token Entra returns is thrown away (it is an app-only token for Microsoft Graph without any permission); only
+# "accepted" / "rejected" is kept. Shown on /healthz so the installer can see what the RUNNING replicas hold.
+SECRET_CHECK_SCOPE = "https://graph.microsoft.com/.default"
+SECRET_RECHECK_SECONDS = 60
+SECRET_REJECTED = {"AADSTS7000215": "invalid", "AADSTS7000222": "expired"}
 # The Power Platform consent redirect family. Matched against the raw string (never a parsed/normalised form):
 # https, lower-case host "<one label>.consent.azure-apim.net", no userinfo/port/query/fragment,
 # path /redirect or /redirect/<one segment>.
@@ -107,8 +114,10 @@ AADSTS_HINTS = {
     "50011": "the redirect URI is not registered on the connector app: re-run the installer (it registers <server>/oauth/callback)",
     "700016": "the connector app registration was not found in this tenant: re-run the installer",
     "7000218": "Entra ID expected a client secret: re-run the installer (it stores the connector secret in the server)",
-    "7000215": "the connector client secret stored in the server is wrong: re-run the installer with -RotateConnectorSecret",
-    "7000222": "the connector client secret has expired: re-run the installer with -RotateConnectorSecret",
+    "7000215": "the connector client secret stored in the server is not accepted by Entra ID: re-run Install.cmd - it checks the "
+               "secret against Entra ID and replaces it automatically (or force a new one with -RotateConnectorSecret)",
+    "7000222": "the connector client secret has expired: re-run Install.cmd - it checks the secret against Entra ID and replaces "
+               "it automatically (or force a new one with -RotateConnectorSecret)",
     "70008": "the authorization code or refresh token has expired: sign in again (create the connection again)",
     "54005": "the authorization code was already used: start the sign-in again",
     "70000": "the grant is not valid any more: sign in again (create the connection again)",
@@ -157,6 +166,8 @@ class OAuthFacade:
         self.scope = f"{settings.oauth_scope} offline_access"
         self.callback = f"{self.base}{CALLBACK_PATH}"       # the only redirect URI Entra ever sees from this server
         self._key = settings.facade_state_key.encode()
+        self._secret_state = {"state": "unchecked", "code": "", "at": float("-inf")}
+        self._secret_mu = threading.Lock()
 
     # ------------------------------------------------------------------ helpers
     @staticmethod
@@ -168,6 +179,55 @@ class OAuthFacade:
             return r.status_code, r.json()
         except ValueError:
             return 502, {"error": "server_error", "error_description": "the identity provider returned an unreadable answer"}
+
+    # ------------------------------------------------------------------ connector secret self-check
+    def _note_secret(self, state: str, code: str = "") -> None:
+        self._secret_state = {"state": state, "code": code, "at": self.clock()}
+
+    def check_connector_secret(self) -> str:
+        """Ask Entra ID whether it accepts the connector secret this process holds. Returns ok | invalid | expired |
+        unknown. Never raises; the secret and the token are neither logged nor kept."""
+        if not self._secret_mu.acquire(blocking=False):
+            return self._secret_state["state"]          # another request is checking right now
+        try:
+            form = {"client_id": self.s.connector_client_id, "client_secret": self.s.connector_client_secret,
+                    "grant_type": "client_credentials", "scope": SECRET_CHECK_SCOPE}
+            try:
+                status, body = self._post(self.entra_token, form)
+            except Exception as e:  # noqa: BLE001
+                self._note_secret("unknown")
+                self.audit.emit({"type": "oauth_connector_secret", "outcome": "not checked: the identity provider did not answer",
+                                 "error": type(e).__name__})
+                return "unknown"
+            body = body if isinstance(body, dict) else {}
+            if status == 200 and "access_token" in body:
+                self._note_secret("ok")
+                self.audit.emit({"type": "oauth_connector_secret", "outcome": "ok", "detail": "Entra ID accepts the connector client secret of this server"})
+                return "ok"
+            code, hint = aadsts(body.get("error_description"))
+            state = SECRET_REJECTED.get(code, "unknown")
+            self._note_secret(state, code)
+            self.audit.emit({"type": "oauth_connector_secret",
+                             "outcome": "connector_secret_invalid" if state != "unknown" else "not confirmed",
+                             "severity": "error" if state != "unknown" else "warning", "aadsts": code, "hint": hint,
+                             "error": str(body.get("error", status))[:60], "detail": str(body.get("error_description", ""))[:300],
+                             "effect": "every sign-in from Copilot Studio fails at the token exchange until the secret is replaced"
+                                       if state != "unknown" else ""})
+            return state
+        finally:
+            self._secret_mu.release()
+
+    async def h_healthz(self, request: Request) -> Response:
+        """Liveness plus the state of the connector secret. 'status' stays ok: a wrong secret is repaired by the
+        installer, not by restarting this process. An answer other than 'ok' is looked at again after a minute."""
+        current = self._secret_state
+        if current["state"] != "ok" and self.clock() - current["at"] >= SECRET_RECHECK_SECONDS:
+            await run_in_threadpool(self.check_connector_secret)
+            current = self._secret_state
+        body = {"status": "ok", "connector_secret": current["state"]}
+        if current["code"]:
+            body["connector_secret_error"] = current["code"]
+        return JSONResponse(body, headers=NO_STORE)
 
     def _ip(self, request: Request) -> str:
         forwarded = request.headers.get("x-forwarded-for", "")
@@ -489,6 +549,10 @@ class OAuthFacade:
         if not ok and "error" not in body:
             body = {"error": "server_error", "error_description": "unexpected answer from the identity provider"}
         code, hint = ("", "") if ok else aadsts(body.get("error_description"))
+        if ok:
+            self._note_secret("ok")
+        elif code in SECRET_REJECTED:
+            self._note_secret(SECRET_REJECTED[code], code)
         self.audit.emit({"type": "oauth_token", **facts, "outcome": "ok" if ok else "refused by Entra ID", "ip": self._ip(request),
                          "error": None if ok else str(body.get("error", status))[:60], "aadsts": code, "hint": hint,
                          "detail": "" if ok else str(body.get("error_description", ""))[:300],
@@ -508,7 +572,8 @@ class OAuthFacade:
                                                   "/mcp/.well-known/openid-configuration", "/mcp/.well-known/oauth-authorization-server")]
         routes += [Route("/mcp/.well-known/oauth-protected-resource", self.h_prm)]
         routes += [Route("/register", self.h_register, methods=["POST"]), Route("/authorize", self.h_authorize, methods=["GET"]),
-                   Route(CALLBACK_PATH, self.h_callback, methods=["GET"]), Route("/token", self.h_token, methods=["POST"])]
+                   Route(CALLBACK_PATH, self.h_callback, methods=["GET"]), Route("/token", self.h_token, methods=["POST"]),
+                   Route("/healthz", self.h_healthz, methods=["GET"])]
         return Starlette(routes=routes)
 
 

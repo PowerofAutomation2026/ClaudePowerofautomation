@@ -172,7 +172,9 @@ if (-not (az ad sp show --id $apiId 2>$null)) { Invoke-AzCli ad sp create --id $
 $cliId = (az ad app list --display-name $cliName --query '[0].appId' -o tsv)
 if (-not $cliId) { $cliId = (Invoke-AzCli ad app create --display-name $cliName --sign-in-audience AzureADMyOrg `
     --web-redirect-uris 'https://global.consent.azure-apim.net/redirect' --query appId -o tsv).Trim() }
-$cliSecret = (Invoke-AzCli ad app credential reset --id $cliId --display-name 'copilot-studio' --years 1 --query password -o tsv).Trim()
+# --append (v2.3.8): a plain "credential reset" deletes EVERY other secret of the app - also one that a connector or
+# another installation still uses. The older secrets stay valid until they expire or are removed in the Entra portal.
+$cliSecret = (Invoke-AzCli ad app credential reset --id $cliId --append --display-name 'copilot-studio' --years 1 --query password -o tsv).Trim()
 if (-not (az ad sp show --id $cliId 2>$null)) { Invoke-AzCli ad sp create --id $cliId | Out-Null }
 Invoke-AzCli ad app permission add --id $cliId --api $apiId --api-permissions "$scopeId=Scope" | Out-Null
 try { Invoke-AzCli ad app permission grant --id $cliId --api $apiId --scope access_as_user | Out-Null }
@@ -229,7 +231,10 @@ $props = [ordered]@{ properties=[ordered]@{
   iconBrandColor='#7B42BC'; capabilities=@(); publisher='Platform Engineering' } }
 $props | ConvertTo-Json -Depth 12 | Set-Content (Join-Path $outDir 'apiProperties.json')
 # client secret goes to a git-ignored file, never the swagger
-Set-Content (Join-Path $outDir 'connector-client-secret.txt') $cliSecret
+# The Azure-native variant (Deploy-AzureTerraformMcp.ps1) keeps ITS connector secret in the same out/ folder: never
+# overwrite that file with the secret of another app registration.
+$secretFileName = if (Test-Path (Join-Path $outDir 'facade-state-key.txt')) { 'hcp-connector-client-secret.txt' } else { 'connector-client-secret.txt' }
+Set-Content (Join-Path $outDir $secretFileName) $cliSecret
 
 # Paste-ready values for the Copilot Studio MCP wizard (OAuth 2.0 > Manual).
 # Entra ID has no dynamic client registration, so "Dynamic discovery" cannot self-register here;
@@ -248,7 +253,7 @@ Agent > Tools > Add a tool > New tool > Model Context Protocol
 | Server URL | https://$fqdn/mcp |
 | Authentication | OAuth 2.0 > Manual |
 | Client ID | $cliId |
-| Client secret | (out/connector-client-secret.txt) |
+| Client secret | (out/$secretFileName) |
 | Authorization URL | $authUrl |
 | Token URL template | $tokenUrl |
 | Refresh URL | $tokenUrl |
@@ -271,7 +276,7 @@ if (Get-Command pac -ErrorAction SilentlyContinue) {
 ================ DONE ================
 MCP endpoint      : https://$fqdn/mcp
 Entra API app     : $apiId   (scope api://$apiId/access_as_user)
-Connector client  : $cliId   (secret saved to out/connector-client-secret.txt)
+Connector client  : $cliId   (secret saved to out/$secretFileName)
 Key Vault token     : $($UseKeyVault.IsPresent)   Group-restricted: $([bool]$SecurityGroupId)   IP allow-list: $([bool]$AllowedCidrs)
 Smoke test        : ./Test-TerraformMcp.ps1 -SubscriptionId $SubscriptionId -Prefix $Prefix
 Operations (apply/destroy via HCP Terraform runs): $ops

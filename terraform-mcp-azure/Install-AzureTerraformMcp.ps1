@@ -11,6 +11,8 @@
   ./Install-AzureTerraformMcp.ps1 -Unattended -ConfigFile ./install.config.json     # pipelines
 .EXAMPLE
   ./Install-AzureTerraformMcp.ps1 -Uninstall
+.EXAMPLE
+  ./Install-AzureTerraformMcp.ps1 -RotateConnectorSecret       # new connector client secret (and facade key) in any case
 
 .NOTES
   Re-running is safe (upgrade). After a failure, re-run: finished steps are skipped (use -Force to redo all).
@@ -45,6 +47,8 @@ param(
   [string[]] $ExtraRedirectUris,        # more exact OAuth redirect URIs the server accepts (dynamic mode)
   [ValidateSet('', 'power-platform', 'exact')] [string] $RedirectPolicy = '',   # default power-platform (see SECURITY.md)
   [switch] $RotateFacadeKey,            # new signing key for the OAuth facade
+  [switch] $RotateConnectorSecret,      # new connector client secret in any case. Not needed for a repair: every run checks the
+                                        # stored secret against Entra ID and replaces a rejected or expiring one by itself
   [switch] $AllowClientsWithoutPkce,    # only if the sign-in log says the client sends no PKCE (see GUIDE.md)
   [string] $AgentTemplateFile,          # optional: template from `pac copilot extract-template` to create the agent
   # still supported: bring your own groups instead of letting the installer create them
@@ -295,7 +299,7 @@ $script:Reuse = @{}
 $script:Resuming = ($script:State.status -eq 'failed') -and -not $Force -and -not $Uninstall -and -not $PreflightOnly
 if (-not $script:Resuming) { $script:State.done = @{} }
 $script:State.status = 'failed'      # until the last step says otherwise
-$summary = [ordered]@{ version = '2.3.7'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
+$summary = [ordered]@{ version = '2.3.8'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
 $exitCode = 1
 $script:NextStep = $null
 Write-Host ''
@@ -642,6 +646,7 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
     if ($script:TwoPerson) { $deploy.RequireSecondApprover = $true }
     if (Get-Setting 'allowClientsWithoutPkce' $AllowClientsWithoutPkce $false) { $deploy.AllowClientsWithoutPkce = $true }
     if ($RotateFacadeKey) { $deploy.RotateFacadeKey = $true }
+    if ($RotateConnectorSecret) { $deploy.RotateConnectorSecret = $true }
     if ($script:Apply) { $deploy.EnableApply = $true }
     if ($script:Destroy) { $deploy.EnableDestroy = $true }
     foreach ($pair in @(@('lockEnvironments', 'LockEnvironments'), @('monthlyBudgetUsd', 'MonthlyBudgetUsd'), @('alertEmail', 'AlertEmail'))) {
@@ -763,6 +768,12 @@ Upgrading from v2.3.5 or older, where "Create" failed with "RegisterDynamicClien
 delete the half-created tool (Tools > ... > Delete) and its connection (Power Apps > Connections), then do steps 2-4 again.
 If that error still appears, the refused redirect URI is the first thing in the error text; it is also in the server log
 (search for oauth_rejected). Re-run the installer with -ExtraRedirectUris followed by that URI.
+
+If the sign-in fails with "Invalid client secret" (AADSTS7000215) or an expired secret (AADSTS7000222): run Install.cmd
+again (same answers). Every run checks the connector secret against Entra ID, replaces it when Entra ID rejects it and
+hands the new one to the server - look for the line "connector client secret ..." in step 3 and "the running server holds
+a connector client secret that Entra ID accepts" in step 7. Then sign in again in Copilot Studio (retry "Create new
+connection"; an existing connection keeps working).
 
 If Copilot Studio reports an authentication problem that does not explain itself: try once more, then run
 ``pwsh ./Get-TerraformMcpAuthLog.ps1 -SubscriptionId $($script:Sub) -Prefix $prefixV`` in the installer folder and send

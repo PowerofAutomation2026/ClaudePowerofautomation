@@ -135,8 +135,11 @@ MCP front-end serves a small facade (`tfmcp/oauth_facade.py`): `/.well-known/oau
    data-plane hosts of the services you deploy. Terraform never needs `registry.terraform.io` at run time.
 7. **Registry.** For stronger provenance enable ACR quarantine / content trust (Premium) and Defender for
    containers; this package does not configure them.
-8. **Secrets.** The server stores none. The connector client secret lives only in `out/` (git-ignored):
-   rotate with `-RotateConnectorSecret`. The optional notification webhook URL is stored as a Container Apps
+8. **Secrets.** The server stores none. The connector client secret lives only in `out/` (git-ignored) and as a
+   Container Apps secret of the front-end. Every installer run checks it against Entra ID (client-credentials request
+   for Microsoft Graph from the admin machine; the token is discarded) and replaces a rejected or soon-expiring one;
+   rotate at will with `-RotateConnectorSecret`. The front-end makes the same check at start and publishes only the
+   result on the anonymous `/healthz` (`connector_secret`: ok / invalid / expired / unknown) - no secret, no token. The optional notification webhook URL is stored as a Container Apps
    secret. Nothing sensitive is placed in plain environment variables.
 9. **Base image.** Pinned by digest in `server/Dockerfile`; refresh monthly (instructions in the file),
    rebuild, re-run the tests.

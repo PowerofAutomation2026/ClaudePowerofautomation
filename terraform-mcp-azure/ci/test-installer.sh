@@ -12,6 +12,14 @@ cp -r "$root"/*.ps1 "$root"/*.json "$root/server" "$root/monitoring" "$root/agen
 mkdir -p "$work/bin"; cp "$root/ci/fake-az/az" "$root/ci/fake-az/pac" "$work/bin/"; chmod +x "$work/bin/"*
 export PATH="$work/bin:$PATH" AZTFMCP_EXTENSION_DIR="$work/azext"      # never touch the real ~/.aztfmcp or ~/.azure
 SUB=11111111-1111-1111-1111-111111111111
+# v2.3.8: the deploy script asks Entra ID (and the running server) about the connector secret over HTTP - both are
+# played by ci/fake-entra.py, which shares the valid secrets with the fake az (FAKE_ENTRA_DIR)
+export FAKE_ENTRA_DIR="$work/entra"; mkdir -p "$FAKE_ENTRA_DIR"
+python3 "$root/ci/fake-entra.py" "$FAKE_ENTRA_DIR" & entra_pid=$!
+trap 'kill $entra_pid 2>/dev/null || true; [ -n "${KEEP:-}" ] && echo "kept $work" || rm -rf "$work"' EXIT
+for _ in $(seq 1 100); do [ -s "$FAKE_ENTRA_DIR/port" ] && break; sleep 0.1; done
+export AZTFMCP_LOGIN_ENDPOINT="http://127.0.0.1:$(cat "$FAKE_ENTRA_DIR/port")" AZTFMCP_HEALTHZ_URL="http://127.0.0.1:$(cat "$FAKE_ENTRA_DIR/port")/healthz"
+export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"; export no_proxy="$NO_PROXY"
 python3 - "$work" <<'PY'
 import json, sys
 w = sys.argv[1]
@@ -41,6 +49,10 @@ run rerun 0 "${CFG[@]}"
 # "upgradenew" = the new package was extracted into a NEW folder (no out/, no state), Azure and Entra already exist.
 run upgrade 0 "${CFG[@]}" -RedirectPolicy exact -ExtraRedirectUris https://copilot.example/cb
 rm -rf "$work/out" "$work/.deploy-state"; run upgradenew 0 "${CFG[@]}"
+# v2.3.8: the copy of the connector secret in out/ is stale (the reported AADSTS7000215): a plain re-run repairs it;
+# -RotateConnectorSecret exists in the installer (the server's error text names it)
+printf 'stale-secret-from-another-folder-0000' > "$work/out/connector-client-secret.txt"; run stalesecret 0 "${CFG[@]}"
+run rotatesecret 0 "${CFG[@]}" -RotateConnectorSecret
 fresh b; FAKE_AZ_FAIL="acr build" run failure 1 "${CFG[@]}"
 run resume 0 "${CFG[@]}"
 fresh c; FAKE_AZ_ROLES="Reader" run badpreflight 2 "${CFG[@]}" -PreflightOnly
