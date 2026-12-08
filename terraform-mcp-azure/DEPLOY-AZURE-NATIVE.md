@@ -88,7 +88,8 @@ Storage data roles: front-end = Blob Data **Reader** on `tfstate` and `control`,
 ### Parameters (new in v2.1 marked *)
 | Parameter | Meaning |
 |---|---|
-| `-Environments`, `-ApprovalEnvironments`, `-AllowedLocations`, `-EnableApply`, `-EnableDestroy`, `-MonthlyBudgetUsd` | simple mode, as in v2.0. Approval environments need a second person; the others allow self-approval **on the approval page**. |
+| `-Environments`, `-ApprovalEnvironments`, `-AllowedLocations`, `-EnableApply`, `-EnableDestroy`, `-MonthlyBudgetUsd` | simple mode. Every apply needs one click **on the approval page**; by default (v2.3.7) the requester gives it for their own plan in every environment. `-ApprovalEnvironments` (default `prod`) are the production-like ones: strict policy, no time-boxed deployments. |
+| `-RequireSecondApprover` | two-person rule: in the `-ApprovalEnvironments` a different person with the approver role must approve (the behaviour before v2.3.7). |
 | `-EnvironmentsFile` | full control; see [environments.example.json](environments.example.json). New keys: `allow_self_approval`, `change_windows`. |
 | `-RequesterGroupId`* `-ViewerGroupId`* `-AdminGroupId`* `-ApproverGroupId` | Entra groups mapped to app roles. |
 | `-LockEnvironments`* (default `prod`), `-NoResourceLocks`* | CanNotDelete locks + protected apply role. In a locked resource group nothing can be deleted, so Terraform changes that must replace or remove a resource fail there until an Owner lifts the lock - intended. |
@@ -131,8 +132,8 @@ Not verified against a real Copilot Studio wizard; see SECURITY.md for the trade
 ## 4. Approving
 The requester gets a link from the agent (`https://<approval-host>/?plan=<id>`) and passes it on - or
 approvers open `https://<approval-host>/` and see what is waiting. The page forces a new sign-in, shows the
-server-computed summary, risk, cost and policy result, and offers Approve / Reject. In two-person environments
-the requester cannot approve. An approval is valid for 30 minutes and for one apply. Then the requester tells
+server-computed summary, risk, cost and policy result, and offers Approve / Reject. By default the requester clicks Approve for their
+own plan; in two-person environments (`-RequireSecondApprover`) the requester cannot approve. An approval is valid for 30 minutes and for one apply. Then the requester tells
 the agent to apply. Put a Conditional Access policy on the `<prefix>-approval` app (SECURITY.md).
 
 ## 5. Operating it

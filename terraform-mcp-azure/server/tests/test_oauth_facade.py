@@ -132,14 +132,16 @@ def test_full_discovery_flow_like_an_mcp_client(c):
     assert meta == c.http.get("/.well-known/openid-configuration").json() == c.http.get("/.well-known/oauth-authorization-server/mcp").json()
     assert meta["issuer"] == BASE and meta["authorization_endpoint"] == f"{BASE}/authorize" and meta["token_endpoint"] == f"{BASE}/token"
     assert meta["registration_endpoint"] == f"{BASE}/register" and meta["code_challenge_methods_supported"] == ["S256"]
-    assert meta["token_endpoint_auth_methods_supported"] == ["none"] and meta["response_types_supported"] == ["code"]
+    assert "none" in meta["token_endpoint_auth_methods_supported"] and meta["response_types_supported"] == ["code"]
     assert meta["grant_types_supported"] == ["authorization_code", "refresh_token"]
     # 4. dynamic client registration - with the per-connector redirect URI Copilot Studio really sends
-    reg = c.http.post("/register", json={"client_name": "Copilot Studio", "redirect_uris": [PER_CONNECTOR], "token_endpoint_auth_method": "client_secret_post"})
+    reg = c.http.post("/register", json={"client_name": "MCP client", "redirect_uris": [PER_CONNECTOR], "token_endpoint_auth_method": "none"})
     assert reg.status_code == 201 and reg.headers["cache-control"] == "no-store"
     body = reg.json()
     assert body["client_id"] == CONNECTOR and body["token_endpoint_auth_method"] == "none" and body["redirect_uris"] == [PER_CONNECTOR]
     assert "client_secret" not in body and SECRET not in reg.text and STATE_KEY not in reg.text
+    assert body["client_name"] == "MCP client" and body["grant_types"] == ["authorization_code", "refresh_token"] and body["response_types"] == ["code"]
+    assert body["scope"] == f"{SCOPE} offline_access" and isinstance(body["client_id_issued_at"], int)
     # 5. authorize -> redirect to Entra for OUR tenant with forced scope and PKCE; 'resource' dropped.
     #    Entra is sent back to OUR callback (the one URI registered in Entra); the client's URI and state are inside a signed state
     r = c.http.get("/authorize", params=auth_params(redirect_uri=PER_CONNECTOR, scope="https://graph.microsoft.com/.default openid", resource=f"{BASE}/mcp"))
@@ -159,7 +161,7 @@ def test_full_discovery_flow_like_an_mcp_client(c):
     back = {k: v[0] for k, v in parse_qs(loc.query).items()}
     assert set(back) == {"code", "state"} and back["state"] == "st-123" and back["code"] != "entra.code-1"
     # 6. token: proxied to the fixed Entra URL with the secret added server-side and OUR callback as redirect_uri
-    r = c.http.post("/token", data=token_form(code=back["code"], redirect_uri=PER_CONNECTOR, resource=f"{BASE}/mcp", client_secret="client-supplied",
+    r = c.http.post("/token", data=token_form(code=back["code"], redirect_uri=PER_CONNECTOR, resource=f"{BASE}/mcp",
                                               scope="https://graph.microsoft.com/.default"))
     assert r.status_code == 200 and r.headers["cache-control"] == "no-store"
     tok = r.json()
@@ -235,7 +237,7 @@ def test_redirect_uri_must_match_exactly_everywhere(c, uri):
     (dict(code_challenge_method="plain"), "invalid_request"),
     (dict(code_challenge_method=None), "invalid_request"),
     (dict(code_challenge="short"), "invalid_request"),
-    (dict(state=None), "invalid_request"),
+    (dict(state="s" * 2049), "invalid_request"),
 ])
 def test_authorize_rejects_bad_requests_without_redirecting(c, over, error):
     r = c.http.get("/authorize", params=auth_params(**over))
@@ -286,7 +288,9 @@ def test_entra_errors_and_outages_are_mapped_without_leaking(c):
     code = client_code(c)
     c.entra.answer = (400, {"error": "invalid_grant", "error_description": "AADSTS70008: The provided authorization code has expired.", "trace_id": "t", "correlation_id": "x"})
     r = c.http.post("/token", data=token_form(code=code))
-    assert r.status_code == 400 and r.json() == {"error": "invalid_grant", "error_description": "AADSTS70008: The provided authorization code has expired."}
+    assert r.status_code == 400 and r.json() == {"error": "invalid_grant", "error_description": "The authorization code or refresh token has expired: "
+                                                 "sign in again (create the connection again). Entra ID said: AADSTS70008: The provided authorization code has expired."}
+    assert events(c, "oauth_token")[-1]["aadsts"] == "AADSTS70008" and "trace_id" not in r.text
     c.entra.answer = (500, {"unexpected": True})
     assert c.http.post("/token", data=token_form(code=code)).json()["error"] == "server_error"
     c.entra.answer = (200, {"token_type": "Bearer"})                       # 200 without a token is not success
@@ -321,12 +325,13 @@ def test_secret_codes_and_tokens_never_appear_in_responses_logs_or_audit(c):
 
 
 def test_rate_limits_per_client_address(c):
-    codes = [c.http.post("/register", json={"redirect_uris": [REDIRECT]}, headers={"X-Forwarded-For": "203.0.113.9"}).status_code for _ in range(12)]
-    assert codes[:10] == [201] * 10 and codes[10:] == [429, 429]
+    codes = [c.http.post("/register", json={"redirect_uris": [REDIRECT]}, headers={"X-Forwarded-For": "203.0.113.9"}).status_code for _ in range(32)]
+    assert codes[:30] == [201] * 30 and codes[30:] == [429, 429]
     assert c.http.post("/register", json={"redirect_uris": [REDIRECT]}, headers={"X-Forwarded-For": "203.0.113.10"}).status_code == 201
     code = client_code(c)
-    codes = [c.http.post("/token", data=token_form(code=code), headers={"X-Forwarded-For": "203.0.113.9"}).status_code for _ in range(32)]
-    assert codes.count(200) == 30 and codes[-1] == 429
+    # many users share the few Power Platform addresses: 300 token requests a minute from one address must pass
+    codes = [c.http.post("/token", data=token_form(code=code), headers={"X-Forwarded-For": "203.0.113.9"}).status_code for _ in range(302)]
+    assert codes.count(200) == 300 and codes[-1] == 429
     assert any(json.loads(line)["type"] == "oauth_rate_limited" for line in c.log.getvalue().splitlines())
 
 
@@ -526,6 +531,222 @@ def test_any_replica_can_finish_a_sign_in_started_on_another(c):
         assert r.status_code == 302
         code = parse_qs(urlsplit(r.headers["location"]).query)["code"][0]
     assert c.http.post("/token", data=token_form(code=code, redirect_uri=PER_CONNECTOR)).status_code == 200
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# v2.3.7: clients that behave like the Power Platform connector behind Copilot Studio (a server-side, confidential
+# OAuth client that keeps refresh tokens), next to public MCP clients.
+def basic(client_id, secret):
+    from urllib.parse import quote_plus
+    return {"Authorization": "Basic " + base64.b64encode(f"{quote_plus(client_id)}:{quote_plus(secret)}".encode()).decode()}
+
+
+def test_power_platform_like_confidential_client_end_to_end(c):
+    # discovery says which client authentication methods the token endpoint takes
+    meta = c.http.get("/.well-known/oauth-authorization-server").json()
+    assert meta["token_endpoint_auth_methods_supported"] == ["client_secret_post", "client_secret_basic", "none"]
+    assert meta["response_modes_supported"] == ["query"] and meta["scopes_supported"] == [SCOPE, "offline_access"]
+    for path in ("/.well-known/openid-configuration/mcp", "/mcp/.well-known/openid-configuration", "/mcp/.well-known/oauth-authorization-server"):
+        assert c.http.get(path).json() == meta
+    assert c.http.get("/mcp/.well-known/oauth-protected-resource").json()["authorization_servers"] == [BASE]
+    # registration WITHOUT token_endpoint_auth_method (RFC 7591 default: client_secret_basic) -> a facade secret
+    reg = c.http.post("/register", json={"client_name": "Azure Terraform MCP (Copilot Studio)", "redirect_uris": [PER_CONNECTOR],
+                                         "grant_types": ["authorization_code", "refresh_token"], "response_types": ["code"]},
+                      headers={"User-Agent": "PowerPlatform-Connectors/1.0"})
+    body = reg.json()
+    assert reg.status_code == 201 and body["token_endpoint_auth_method"] == "client_secret_basic" and body["client_secret_expires_at"] == 0
+    secret = body["client_secret"]
+    assert secret.startswith("fcs1.") and secret != SECRET and SECRET not in reg.text and STATE_KEY not in reg.text
+    assert body["client_name"] == "Azure Terraform MCP (Copilot Studio)" and body["client_id"] == CONNECTOR
+    assert set(body) == {"client_id", "client_id_issued_at", "client_secret", "client_secret_expires_at", "redirect_uris",
+                         "token_endpoint_auth_method", "grant_types", "response_types", "scope", "client_name"}
+    # authorize: NO scope requested, resource present -> the API scope is sent to Entra, resource is not
+    r = c.http.get("/authorize", params=auth_params(redirect_uri=PER_CONNECTOR, resource=f"{BASE}/mcp"))
+    q = {k: v[0] for k, v in parse_qs(urlsplit(r.headers["location"]).query).items()}
+    assert q["scope"] == f"{SCOPE} offline_access" and "resource" not in q
+    code = parse_qs(urlsplit(c.http.get("/oauth/callback", params={"code": "entra-code-pp", "state": q["state"]}).headers["location"]).query)["code"][0]
+    # token: client id + secret in the Basic header, no client_id in the body, resource present, no scope
+    form = {"grant_type": "authorization_code", "code": code, "redirect_uri": PER_CONNECTOR, "code_verifier": pkce()[0], "resource": f"{BASE}/mcp"}
+    r = c.http.post("/token", data=form, headers=basic(CONNECTOR, secret))
+    assert r.status_code == 200 and r.headers["content-type"].startswith("application/json"), r.text
+    tok = r.json()
+    assert tok["token_type"] == "Bearer" and tok["refresh_token"] == "rt-abc" and tok["expires_in"] == 3599 and "id_token" not in tok
+    sent = c.entra.calls[-1][1]
+    assert sent == {"client_id": CONNECTOR, "client_secret": SECRET, "grant_type": "authorization_code", "code": "entra-code-pp",
+                    "redirect_uri": CALLBACK, "code_verifier": pkce()[0], "scope": f"{SCOPE} offline_access"}      # Entra secret, no resource
+    # the token works on /mcp
+    r = c.http.post("/mcp", headers={**HEAD, "Authorization": "Bearer " + tok["access_token"]}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == 200 and len(r.json()["result"]["tools"]) == 8
+    # later: refresh with Basic, no redirect_uri, no scope, resource present
+    r = c.http.post("/token", data={"grant_type": "refresh_token", "refresh_token": "rt-abc", "resource": f"{BASE}/mcp"}, headers=basic(CONNECTOR, secret))
+    assert r.status_code == 200 and r.json()["refresh_token"] == "rt-abc"
+    assert c.entra.calls[-1][1] == {"client_id": CONNECTOR, "client_secret": SECRET, "grant_type": "refresh_token", "refresh_token": "rt-abc",
+                                    "scope": f"{SCOPE} offline_access"}
+    # the same client with the secret in the body (client_secret_post) works too
+    r = c.http.post("/token", data={"grant_type": "refresh_token", "refresh_token": "rt-abc", "client_id": CONNECTOR, "client_secret": secret})
+    assert r.status_code == 200
+    # one log line per step, with the facts needed for a diagnosis and nothing secret
+    log = c.log.getvalue()
+    assert secret not in log and SECRET not in log and "entra-code-pp" not in log and "rt-abc" not in log and tok["access_token"] not in log
+    reg_event = events(c, "oauth_client_registered")[-1]
+    assert reg_event["auth_method"] == "client_secret_basic" and reg_event["auth_method_requested"] == "None" and reg_event["user_agent"] == "PowerPlatform-Connectors/1.0"
+    auth_event = events(c, "oauth_authorize")[-1]
+    assert auth_event["scope_requested"] == "(none)" and auth_event["resource"] == "this server" and auth_event["redirect_uri"] == PER_CONNECTOR
+    assert [(e["grant"], e["client_auth"], e["outcome"], e["resource"]) for e in events(c, "oauth_token")] == [
+        ("authorization_code", "client_secret_basic", "ok", "this server"), ("refresh_token", "client_secret_basic", "ok", "this server"),
+        ("refresh_token", "client_secret_post", "ok", "absent")]
+    assert events(c, "oauth_token")[0]["refresh_token_returned"] is True
+    assert [e["outcome"] for e in events(c, "mcp_auth")] == ["ok"] and events(c, "mcp_auth")[0]["roles"] == ["requester"]
+
+
+def test_state_is_optional_and_pkce_can_be_made_optional_for_clients_that_cannot():
+    x = make()
+    with TestClient(x.app, follow_redirects=False) as x.http:
+        # no state from the client: accepted, and none is invented on the way back
+        r = x.http.get("/authorize", params=auth_params(state=None))
+        assert r.status_code == 302
+        signed = parse_qs(urlsplit(r.headers["location"]).query)["state"][0]
+        back = parse_qs(urlsplit(x.http.get("/oauth/callback", params={"code": "c1", "state": signed}).headers["location"]).query)
+        assert set(back) == {"code"}
+        # default: PKCE is mandatory, and the refusal says what to do
+        r = x.http.get("/authorize", params=auth_params(code_challenge=None, code_challenge_method=None))
+        assert r.status_code == 400 and "-AllowClientsWithoutPkce" in r.json()["error_description"] and events(x, "oauth_rejected")[-1]["pkce"] == "absent"
+        assert x.http.post("/token", data=token_form(code=back["code"][0], code_verifier=None)).status_code == 400
+    y = make(PKCE_REQUIRED="false")
+    with TestClient(y.app, follow_redirects=False) as y.http:
+        r = y.http.get("/authorize", params=auth_params(code_challenge=None, code_challenge_method=None))
+        q = {k: v[0] for k, v in parse_qs(urlsplit(r.headers["location"]).query).items()}
+        assert r.status_code == 302 and "code_challenge" not in q and "code_challenge_method" not in q and events(y, "oauth_authorize")[-1]["pkce"] == "none"
+        code = parse_qs(urlsplit(y.http.get("/oauth/callback", params={"code": "c2", "state": q["state"]}).headers["location"]).query)["code"][0]
+        assert y.http.post("/token", data=token_form(code=code, code_verifier=None)).status_code == 200
+        assert "code_verifier" not in y.entra.calls[-1][1] and y.entra.calls[-1][1]["code"] == "c2"
+        # a client that does send PKCE still gets it passed through; a broken challenge is still refused
+        assert "code_challenge=" in y.http.get("/authorize", params=auth_params()).headers["location"]
+        assert y.http.get("/authorize", params=auth_params(code_challenge_method="plain")).status_code == 400
+        assert y.http.get("/authorize", params=auth_params(code_challenge="short")).status_code == 400
+
+
+@pytest.mark.parametrize("asked,issued,has_secret", [("client_secret_post", "client_secret_post", True), ("client_secret_basic", "client_secret_basic", True),
+                                                     ("none", "none", False), (None, "client_secret_basic", True),
+                                                     ("private_key_jwt", "client_secret_basic", True)])
+def test_registration_honours_the_requested_client_authentication(c, asked, issued, has_secret):
+    meta = {"redirect_uris": [PER_CONNECTOR], **({"token_endpoint_auth_method": asked} if asked else {})}
+    body = c.http.post("/register", json=meta).json()
+    assert body["token_endpoint_auth_method"] == issued and ("client_secret" in body) == has_secret and (body.get("client_secret_expires_at") == 0) == has_secret
+    assert body["client_name"] == "Azure Terraform MCP connector"
+    code = client_code(c, redirect=PER_CONNECTOR)
+    extra = {"client_secret": body["client_secret"]} if has_secret else {}
+    assert c.http.post("/token", data=token_form(code=code, redirect_uri=PER_CONNECTOR, **extra)).status_code == 200
+
+
+def test_client_authentication_at_the_token_endpoint(c):
+    secret = c.http.post("/register", json={"redirect_uris": [REDIRECT], "token_endpoint_auth_method": "client_secret_post"}).json()["client_secret"]
+    code = client_code(c)
+    refresh = {"grant_type": "refresh_token", "refresh_token": "rt-abc"}
+    good = [dict(data={**refresh, "client_id": CONNECTOR}),                                               # public client
+            dict(data={**refresh, "client_id": CONNECTOR, "client_secret": secret}),                       # client_secret_post
+            dict(data=refresh, headers=basic(CONNECTOR, secret)),                                          # client_secret_basic
+            dict(data={**refresh, "client_id": CONNECTOR}, headers=basic(CONNECTOR, secret)),              # id in both places, equal
+            dict(data=refresh, headers={"Authorization": basic(CONNECTOR, secret)["Authorization"].replace("Basic", "basic")}),
+            dict(data=refresh, headers=basic(CONNECTOR, "")),                                              # Basic with an empty secret = public
+            dict(data=refresh),                                                                            # nothing at all: there is one client
+            dict(data=token_form(code=code, client_secret=secret))]
+    for kw in good:
+        assert c.http.post("/token", **kw).status_code == 200, kw
+    other = make(FACADE_STATE_KEY="z" * 40)
+    with TestClient(other.app) as http:
+        foreign = http.post("/register", json={"redirect_uris": [REDIRECT]}).json()["client_secret"]
+    n = len(c.entra.calls)
+    bad = [dict(data={**refresh, "client_id": "someone-else"}), dict(data={**refresh, "client_id": CONNECTOR, "client_secret": "guessed"}),
+           dict(data={**refresh, "client_id": CONNECTOR, "client_secret": SECRET}),                        # even the real Entra secret is not a facade secret
+           dict(data={**refresh, "client_id": CONNECTOR, "client_secret": foreign}),                       # issued with another key (after -RotateFacadeKey)
+           dict(data={**refresh, "client_id": CONNECTOR, "client_secret": secret + "x"}),
+           dict(data={**refresh, "client_id": CONNECTOR, "client_secret": "fcs1.1." + secret.split(".")[2]}),
+           dict(data=refresh, headers=basic("someone-else", secret)), dict(data=refresh, headers=basic(CONNECTOR, "wrong")),
+           dict(data={**refresh, "client_id": "someone-else"}, headers=basic(CONNECTOR, secret)),         # body and header disagree
+           dict(data=refresh, headers={"Authorization": "Basic !!!not-base64!!!"}), dict(data=refresh, headers={"Authorization": "Basic " + base64.b64encode(b"\xff\xfe").decode()})]
+    for kw in bad:
+        r = c.http.post("/token", **kw)
+        assert r.status_code == 401 and r.json()["error"] == "invalid_client", kw
+        assert ("www-authenticate" in r.headers) == ("headers" in kw)
+    assert len(c.entra.calls) == n and SECRET not in c.log.getvalue() and secret not in c.log.getvalue() and "guessed" not in c.log.getvalue()
+    rejected = events(c, "oauth_rejected")
+    assert rejected[-1]["client_auth"] == "client_secret_basic" and rejected[0]["grant"] == "refresh_token" and "not issued by this server" in rejected[1]["detail"]
+    # a bearer token in the Authorization header is not client authentication
+    assert c.http.post("/token", data={**refresh, "client_id": CONNECTOR}, headers={"Authorization": "Bearer x"}).status_code == 200
+
+
+@pytest.mark.parametrize("text,code,hint", [
+    ("AADSTS65001: The user or administrator has not consented to use the application with ID 'x' named 'y'.", "AADSTS65001", "Grant admin consent"),
+    ("AADSTS50105: Your administrator has configured the application to block users unless they are specifically granted access.", "AADSTS50105", "allowed Entra group"),
+    ("AADSTS53003: Access has been blocked by Conditional Access policies.", "AADSTS53003", "Conditional Access"),
+    ("AADSTS9999999: something new", "AADSTS9999999", ""), ("no code here", "", "")])
+def test_entra_error_codes_are_named_in_the_log_and_explained_to_the_client(c, text, code, hint):
+    r = sign_in(c, redirect=PER_CONNECTOR, error="access_denied", error_description=text + " Trace ID: 0000 Timestamp: 2026-01-01")
+    q = {k: v[0] for k, v in parse_qs(urlsplit(r.headers["location"]).query).items()}
+    assert r.status_code == 302 and q["error"] == "access_denied" and text in q["error_description"] and hint in q["error_description"]
+    assert q["error_description"].startswith(text) == (not hint)
+    event = events(c, "oauth_callback")[-1]
+    assert event["aadsts"] == code and (hint in event["hint"]) and event["outcome"] == "error" and text[:60] in event["detail"]
+    # the same codes at the token endpoint (Entra answers /token with JSON)
+    wrapped = client_code(c)
+    c.entra.answer = (401 if code == "AADSTS7000215" else 400, {"error": "invalid_grant", "error_description": text, "error_codes": [65001], "trace_id": "t"})
+    r = c.http.post("/token", data=token_form(code=wrapped))
+    assert r.status_code == 400 and r.json()["error"] == "invalid_grant" and text in r.json()["error_description"] and hint in r.json()["error_description"]
+    event = events(c, "oauth_token")[-1]
+    assert event["aadsts"] == code and event["outcome"] == "refused by Entra ID" and event["client_auth"] == "none" and text[:60] in event["detail"]
+
+
+def test_wrong_connector_secret_at_entra_is_reported_as_such(c):
+    c.entra.answer = (401, {"error": "invalid_client", "error_description": "AADSTS7000215: Invalid client secret provided."})
+    r = c.http.post("/token", data=token_form(code=client_code(c)))
+    assert r.status_code == 401 and r.json()["error"] == "invalid_client" and "-RotateConnectorSecret" in r.json()["error_description"]
+    assert events(c, "oauth_token")[-1]["aadsts"] == "AADSTS7000215" and SECRET not in c.log.getvalue()
+
+
+def test_mcp_refusals_say_what_is_wrong_with_the_token(c):
+    import re as _re
+    cases = [(mint(ALICE, aud="api://other"), 401, "invalid_token", "audience 'api://other' is not this API"),
+             (mint(ALICE, azp="04b07795-8ddb-461a-bbee-02f9e1bf7b46"), 401, "invalid_token", "client application '04b07795-8ddb-461a-bbee-02f9e1bf7b46'"),
+             (mint(ALICE, exp=1), 401, "invalid_token", "has expired"),
+             (mint(ALICE, iss="https://login.microsoftonline.com/common/v2.0"), 401, "invalid_token", "is not this tenant"),
+             (mint(ALICE, scp="User.Read"), 403, "insufficient_scope", "required scope 'access_as_user' (it has: User.Read)"),
+             (mint(ALICE, scp=None), 403, "insufficient_scope", "no scp claim")]
+    for token, status, code, why in cases:
+        r = c.http.post("/mcp", headers={**HEAD, "Authorization": "Bearer " + token}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+        www = r.headers["www-authenticate"]
+        assert r.status_code == status and r.json()["error"] == code and why in r.json()["error_description"], r.text
+        assert f'error="{code}"' in www and "resource_metadata=" in www and f'scope="{SCOPE}"' in www
+        described = _re.search(r'error_description="([^"]*)"', www).group(1)
+        assert why.replace('"', " ") in described and token not in www and token not in r.text
+    assert [e["reason"] for e in events(c, "auth_rejected")][0].startswith("invalid token: the audience")
+    # no token at all: a plain challenge, no error (the client has done nothing wrong yet)
+    r = c.http.post("/mcp", headers=HEAD, json={})
+    assert r.status_code == 401 and "error=" not in r.headers["www-authenticate"] and r.json()["error"] == "unauthorized"
+    # both audience forms of a v2 token are accepted when configured (GUID and api://GUID)
+    app_id = "9f0c2f6e-1111-4222-8333-444455556666"
+    x = make(API_AUDIENCES=f"{app_id},api://{app_id}")
+    with TestClient(x.app) as http:
+        for aud in (app_id, f"api://{app_id}"):
+            r = http.post("/mcp", headers={**HEAD, "Authorization": "Bearer " + mint(ALICE, aud=aud)}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+            assert r.status_code == 200
+        v1 = mint(ALICE, aud=f"api://{app_id}", iss="https://sts.windows.net/22222222-2222-2222-2222-222222222222/", azp=None, appid=CONNECTOR, ver="1.0")
+        assert http.post("/mcp", headers={**HEAD, "Authorization": "Bearer " + v1}, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).status_code == 200
+
+
+def test_user_without_a_role_connects_but_is_told_which_group_is_missing(c):
+    from conftest import NOBODY
+    auth = {**HEAD, "Authorization": "Bearer " + mint(NOBODY)}
+    # the connection itself works (Copilot Studio can list the tools) ...
+    r = c.http.post("/mcp", headers=auth, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    assert r.status_code == 200 and len(r.json()["result"]["tools"]) == 8
+    # ... and a tool call explains what is missing instead of looking like a failed sign-in
+    r = c.http.post("/mcp", headers=auth, json={"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "catalog", "arguments": {}}})
+    text = json.dumps(r.json())
+    assert r.status_code == 200 and "you have no role in Azure Terraform MCP" in text and "Your sign-in worked" in text and "Entra ID groups" in text
+    event = events(c, "mcp_auth")[0]
+    assert event["user"] == NOBODY.name and str(event["roles"]).startswith("none - the user is in none of the Azure Terraform MCP Entra groups")
+    assert len(events(c, "mcp_auth")) == 1          # one line per user per 10 minutes, not one per request
 
 
 def test_approval_page_requests_its_own_scope_in_guid_form():

@@ -24,7 +24,11 @@ from typing import Any, Callable, Mapping
 
 
 class AuthError(Exception):
-    pass
+    """code/status follow RFC 6750: invalid_token -> 401, insufficient_scope -> 403."""
+
+    def __init__(self, message: str, code: str = "invalid_token", status: int = 401) -> None:
+        super().__init__(message)
+        self.code, self.status = code, status
 
 
 @dataclass(frozen=True)
@@ -178,9 +182,20 @@ class JwtValidator:
         except AuthError:
             raise
         except jwt.PyJWTError as e:
-            raise AuthError(f"invalid token: {e}") from e
+            reason = str(e)
+            if isinstance(e, jwt.InvalidAudienceError):
+                # the most common set-up mistake: a token for another API (or a v1/v2 audience form that is not listed)
+                seen = ""
+                try:
+                    seen = str(jwt.decode(token, options={"verify_signature": False}).get("aud", ""))[:80]
+                except jwt.PyJWTError:
+                    pass
+                reason = f"the audience '{seen}' is not this API (expected one of: {', '.join(self.audiences)})"
+            elif isinstance(e, jwt.ExpiredSignatureError):
+                reason = "the token has expired (the client must refresh it)"
+            raise AuthError(f"invalid token: {reason}") from e
         if claims.get("iss") not in self.issuers:
-            raise AuthError("token issuer is not this tenant")
+            raise AuthError(f"token issuer '{str(claims.get('iss'))[:100]}' is not this tenant")
         if str(claims.get("tid", "")).lower() != self.tenant_id:
             raise AuthError("token is from another tenant")
         oid = str(claims.get("oid") or claims.get("sub") or "").lower()
@@ -193,10 +208,12 @@ class JwtValidator:
         scopes = tuple(str(claims.get("scp") or "").split())
         # Only the expected client application (the Copilot Studio connector, or the approval page) may call.
         if self.allowed_client_ids and app_id.lower() not in self.allowed_client_ids:
-            raise AuthError("token was issued to a client application that is not allowed here")
+            raise AuthError(f"token was issued to the client application '{app_id[:40]}', which is not allowed here "
+                            "(only the connector app of this installation may call)")
         # Delegated (user) tokens only: an app-only token has no scp claim.
         if self.required_scope and self.required_scope not in scopes:
-            raise AuthError(f"token lacks the required scope '{self.required_scope}'")
+            raise AuthError(f"token lacks the required scope '{self.required_scope}' (it has: {' '.join(scopes)[:120] or 'no scp claim'})",
+                            code="insufficient_scope", status=403)
         groups = tuple(claims.get("groups") or ())
         roles = tuple(str(r).lower() for r in (claims.get("roles") or ()))
         amr = tuple(claims.get("amr") or ()) + tuple(claims.get("acrs") or ())
@@ -226,10 +243,11 @@ class IdentityMiddleware:
     """Pure ASGI middleware: authenticate, publish the identity, or answer 401."""
 
     def __init__(self, app, authenticator: Authenticator, on_reject: Callable[[str, str], None] | None = None,
-                 challenge: Callable[[bool], str] | None = None) -> None:
+                 challenge: Callable[..., str] | None = None, on_accept: Callable[[Identity], None] | None = None) -> None:
         self.app = app
         self.auth = authenticator
         self.on_reject = on_reject
+        self.on_accept = on_accept
         self.challenge = challenge      # builds the WWW-Authenticate value (MCP authorization discovery)
 
     async def __call__(self, scope, receive, send):
@@ -248,13 +266,20 @@ class IdentityMiddleware:
         except AuthError as e:
             if self.on_reject:
                 self.on_reject(path, str(e))
-            body = json.dumps({"error": "unauthorized", "detail": str(e)}).encode()
-            value = self.challenge("authorization" in headers) if self.challenge else "Bearer"
-            await send({"type": "http.response.start", "status": 401,
+            had_token = headers.get("authorization", "").lower().startswith("bearer ")
+            code = e.code if had_token else "unauthorized"
+            body = json.dumps({"error": code, "error_description": str(e), "detail": str(e)}).encode()
+            value = self.challenge(had_token, e.code, str(e)) if self.challenge else "Bearer"
+            await send({"type": "http.response.start", "status": e.status if had_token else 401,
                         "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
                                     (b"www-authenticate", value.encode("latin-1"))]})
             await send({"type": "http.response.body", "body": body})
             return
+        if self.on_accept:
+            try:
+                self.on_accept(identity)
+            except Exception:  # noqa: BLE001 - a diagnostic line must never fail a request
+                pass
         token = set_identity(identity)
         try:
             await self.app(scope, receive, send)

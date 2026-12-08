@@ -117,6 +117,11 @@ class Service:
     def _need(self, identity: Identity, *any_of: str) -> set[str]:
         roles = self.roles_of(identity)
         if not roles & set(any_of):
+            if not roles:
+                raise Denied(f"Not permitted: you are signed in as {identity.name}, but you have no role in Azure Terraform MCP. "
+                             "Your sign-in worked - what is missing is membership of one of its Entra ID groups (Viewers, Requesters, "
+                             "Approvers or Admins). Ask the platform team to add you, then sign in again (create the connection again); "
+                             "a new group membership can take up to an hour to reach your token.")
             raise Denied(f"Not permitted: this needs the role {' or '.join(any_of)}. Your roles: {sorted(roles) or 'none'}.")
         return roles
 

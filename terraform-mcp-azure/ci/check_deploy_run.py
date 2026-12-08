@@ -57,6 +57,12 @@ if scenario == "destroy":
     sys.exit(0)
 
 expect("================ DONE ================" in out, "script did not finish")
+# v2.3.7: tenant-wide consent for the connector app is granted for the API scope AND for offline_access, then read back
+grants = {opt(c, "--api"): multi(c, "--scope") for c in find("ad", "app", "permission", "grant")}
+expect(len(grants) == 2 and ["access_as_user"] in grants.values() and grants.get("00000003-0000-0000-c000-000000000000") == ["offline_access", "openid", "profile"],
+       f"admin consent: API scope and Microsoft Graph offline_access/openid/profile ({grants})")
+expect(find("ad", "app", "permission", "list-grants") and "tenant-wide consent for the connector app is recorded (read back from Entra ID): access_as_user, offline_access, openid, profile" in out,
+       "consent is read back and reported")
 expect(find("account", "set") and opt(find("account", "set")[0], "--subscription") == SUB, "subscription selected")
 sa = opt(find("storage", "account", "create")[0], "-n") if find("storage", "account", "create") else None
 containers = {opt(c, "-n") for c in find("storage", "container-rm", "create")}
@@ -176,6 +182,7 @@ if dynamic:
         expect(len(upd) == 2 and not any("/oauth/callback" in a for a in upd[0]), "first run: callback registered as soon as the address exists")
     expect(env["FACADE_STATE_KEY"] == "secretref:facade-state-key" and env["REDIRECT_POLICY"] == ("exact" if scenario == "upgrade" else "power-platform"),
            "facade state key only as a secret reference; redirect policy passed to the server")
+    expect(env["PKCE_REQUIRED"] == ("false" if scenario == "upgrade" else "true"), "PKCE stays mandatory unless -AllowClientsWithoutPkce")
     key = (work / "out" / "facade-state-key.txt").read_text()
     expect(re.fullmatch(r"[0-9a-f]{64}", key), "facade state key: 32 random bytes in its own git-ignored file")
     carriers = [c for c in calls if any(key in a for a in c)]
@@ -227,7 +234,10 @@ if scenario in ("default", "manual"):
     expect("--infrastructure-subnet-resource-id" not in find("containerapp", "env", "create")[0], "no VNet by default")
 if scenario == "full":
     expect(list(envs) == ["dev", "test", "prod"], "three environments")
-    expect(envs["prod"]["require_approval"] is True and envs["prod"]["policy_profile"] == "strict" and envs["prod"]["allow_ephemeral"] is False, "prod guardrails")
+    expect(envs["prod"]["require_approval"] is True and envs["prod"]["allow_self_approval"] is False and envs["prod"]["policy_profile"] == "strict"
+           and envs["prod"]["allow_ephemeral"] is False, "prod guardrails with -RequireSecondApprover (two-person rule is opt-in since v2.3.7)")
+    expect(envs["dev"]["require_approval"] is False and envs["dev"]["allow_self_approval"] is True, "-RequireSecondApprover only concerns the approval environments")
+    expect("Second person required in: prod" in out, "summary names the two-person environment")
     prod_scope = f"/subscriptions/{SUB}/resourceGroups/rg-aztfmcp-prod"
     expect(("Azure Terraform MCP Apply protected (aztfmcp)", prod_scope) in roles and ("Azure Terraform MCP Apply (aztfmcp)", prod_scope) not in roles, "prod gets the protected apply role")
     expect(any(opt(c, "--resource-group") == "rg-aztfmcp-prod" for c in locks) and len(locks) == 2, "prod resource group is locked")
@@ -259,6 +269,10 @@ if scenario == "full":
 
 if scenario in RERUNS:
     expect(list(envs) == ["dev", "prod"] and "NOTIFY_WEBHOOK_URL" not in env, "re-run replaces the environment configuration")
+    # v2.3.7 default: one click by the requester in EVERY environment (prod included); a plain re-run switches an existing installation
+    expect(envs["prod"]["require_approval"] is False and envs["prod"]["allow_self_approval"] is True, f"re-run without -RequireSecondApprover: prod is self-approval {envs['prod']}")
+    expect(envs["prod"]["policy_profile"] == "strict" and envs["prod"]["allow_ephemeral"] is False, "prod keeps the strict policy and no time-boxed deployments")
+    expect("The requester approves their own plan" in out and "No -ApproverGroupId" not in out, "summary describes the approval mode; no approver warning without the two-person rule")
 if scenario == "file":
     expect(list(envs) == ["sandbox", "prod"] and envs["prod"]["subscription_id"] == "33333333-3333-3333-3333-333333333333", "environments from file")
     expect(envs["sandbox"]["subscription_id"] == SUB and envs["sandbox"]["max_ttl_hours"] == 48, "defaults filled for file environments")

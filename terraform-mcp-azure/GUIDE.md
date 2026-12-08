@@ -25,7 +25,7 @@ command-line tools; `Install.cmd` itself could not be run - no Windows machine w
    install and prints the exact fix. To see only this list: `Install.cmd -PreflightOnly`.
    > 📸 **SCREENSHOT 00b** – the preflight PASS/FAIL list.
 4. The installer then: creates the four Entra groups (or reuses them), adds you to *Admins* and *Requesters*
-   and the second approver you named to *Approvers*; deploys everything in sections 6 and 11; creates the
+   (and, only with `-RequireSecondApprover`, the second approver you named to *Approvers*); deploys everything in sections 6 and 11; creates the
    solution **Azure Terraform MCP** and the custom connector in your Power Platform environment; runs the smoke
    test; and writes `out/install-summary.md`.
    > 📸 **SCREENSHOT 00c** – the green INSTALLED banner with the two URLs.
@@ -115,7 +115,7 @@ az version                     # 2.60 or newer
 *(Skip if you used `Install.cmd`: it created "Azure Terraform MCP Viewers / Requesters / Approvers / Admins".)*
 1. Azure portal → **Microsoft Entra ID** → **Groups** → **New group**.
 2. Create four **Security** groups: `aztfmcp-requesters`, `aztfmcp-approvers`, `aztfmcp-viewers`, `aztfmcp-admins`.
-3. Add yourself to *requesters* and *admins* for testing, and a **second person** to *approvers* (production approval needs a different person than the requester; in dev you may approve your own on the approval page).
+3. Add yourself to *requesters* and *admins* for testing, and - only if you want the two-person rule (`-RequireSecondApprover`) - a **second person** to *approvers*. By default (v2.3.7) every requester approves their own plan, in every environment, with one click on the approval page; with `-RequireSecondApprover` production needs a different person.
 4. Open each group and copy its **Object ID**.
 > 📸 **SCREENSHOT 02** – Groups list showing the four groups.  📸 **SCREENSHOT 03** – a group's Overview with the Object ID highlighted.
 
@@ -331,6 +331,11 @@ Once phase A works end to end (you can plan from Copilot Studio), re-run the dep
 | Test script: 401 on tools/list | Deployed without `-AllowAzureCliClient`, or token too old. Re-run `az login`. |
 | `whoami` says no role | Not in a group from section 4, or the group assignment has not reached your token yet. Wait a few minutes, sign out/in. |
 | Copilot Studio (Dynamic discovery): `Failed to login. RegisterDynamicClientAsync failed. Status Code: BadRequest ... "invalid_redirect_uri"` | Up to v2.3.5 the server accepted only `https://global.consent.azure-apim.net/redirect`, but Copilot Studio sends a redirect URI of its own for every connector. **Fix: install v2.3.6 over the existing installation** (extract into the same folder, `Install.cmd`, same answers), then in Copilot Studio delete the half-created tool/connection and add it again. v2.3.6 accepts the Power Platform redirect family and uses the server's own `/oauth/callback` towards Entra, so nothing has to be added in Entra. If it still happens (or you chose `-RedirectPolicy exact`): the refused URI is the first thing in the error text and is in the log - `az containerapp logs show -g rg-<prefix> -n ca-<prefix> --tail 300 \| Select-String oauth_rejected` (field `refused_redirect_uris`), or in Log Analytics: `ContainerAppConsoleLogs_CL \| where Log_s has "oauth_rejected"`. Re-run `Install.cmd -ExtraRedirectUris <that URI>`. |
+| Copilot Studio (Dynamic discovery) reports an "authentication" / "failed to login" problem and the text does not say why | Install v2.3.7 over the existing installation (`Install.cmd`, same answers), delete the tool and its connection in Copilot Studio, add it again. If it still fails, try once more and then run `pwsh ./Get-TerraformMcpAuthLog.ps1 -SubscriptionId <id> -Prefix <prefix>`: it prints one line per sign-in step (register, authorize, callback, token, `/mcp`) with the reason of any refusal and an Entra code (AADSTS...) if there was one, and saves it to `out/auth-log-<time>.txt`. The last step that appears is where it stopped. If the *browser window* shows a Microsoft error page (AADSTS...), the server never saw it: note that code. |
+| Sign-in log shows `oauth_rejected ... endpoint=authorize ... PKCE is required ... sent no PKCE at all` | The client does not use PKCE. Re-run `Install.cmd -AllowClientsWithoutPkce` (weaker, see SECURITY.md) and create the connection again. |
+| Sign-in window: "Need admin approval" / AADSTS65001 | Tenant-wide consent for `<prefix>-connector` is missing (the installer warns about it at stage 3 if it could not record it). Entra ID > App registrations > `<prefix>-connector` > API permissions > **Grant admin consent**. |
+| The connection works, but every tool answers "Not permitted: ... you have no role" | Sign-in is fine; the user is in none of the four Entra groups. Add them to *Requesters* (or *Viewers*), then delete and re-create the connection (a new group membership needs a new token). |
+| After `-RotateFacadeKey` (or a re-install from a new folder) Copilot Studio connections stop working with `invalid_client` | The facade secret a connection received at registration is derived from that key. Delete the connection / tool in Copilot Studio and add it again. |
 | Dynamic discovery: sign-in ends on the server with `state is not valid (expired...)` | The sign-in took longer than 10 minutes, or the installer ran in between with `-RotateFacadeKey`. Start the connection again in Copilot Studio. |
 | Dynamic discovery: Entra shows AADSTS50011 for `https://<app>/oauth/callback` | The callback is not registered on `aztfmcp-connector` (Authentication > Web). Re-run the installer (it registers it), or add exactly that URL by hand. |
 | Copilot Studio (Manual mode): redirect URI mismatch (AADSTS50011) | Add the Redirect URL shown by Copilot Studio to `aztfmcp-connector` → Authentication → Web. |

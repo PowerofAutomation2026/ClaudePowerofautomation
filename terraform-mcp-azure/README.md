@@ -33,7 +33,7 @@ platform; agent instructions are never a control. We do not claim it cannot be a
 
 | | |
 |---|---|
-| **Out-of-band approval for every apply and destroy** | `request_approval` only creates a request and a link. The decision happens on the approval page: separate Entra app and audience, fresh sign-in (optional MFA claim), approval bound to the plan file's checksum *and* to a digest of the changes the approver was shown, valid 30 minutes, single use. Production: a different person than the requester. Dev can allow self-approval - still only on that page. |
+| **Out-of-band approval for every apply and destroy** | `request_approval` only creates a request and a link. The decision happens on the approval page: separate Entra app and audience, fresh sign-in (optional MFA claim), approval bound to the plan file's checksum *and* to a digest of the changes the approver was shown, valid 30 minutes, single use. Default (v2.3.7): the requester approves their own plan, in every environment - still only on that page. Opt-in two-person rule for production: `-RequireSecondApprover`. |
 | **Split identities** | Front-end: custom read-only role. Executor: custom apply role (no role assignments, locks, policy changes, resource-group deletion; no data-resource deletion in locked environments). No built-in Contributor anywhere. Role JSON is in the deploy script and written to `out/role-*.json`. |
 | **Platform destroy protection** | Resource locks, optional Azure Policy `denyAction` on `protected=true`, protected deployments that can never be destroyed through MCP, state versioning/soft delete, WORM audit, Key Vault purge protection (not configurable in the template). |
 | **Kill switch, quotas, anomaly freeze** | Admin freeze (out-of-band), auto-freeze on denied-call bursts / repeated destroy attempts / plan bursts, change windows, per-user rate limits, global applies-per-hour and deletions-per-day quotas counted by the executor. |
@@ -104,6 +104,22 @@ instructions from [agent-instructions.md](agent-instructions.md).
 preflight checks, creates the Entra groups, deploys to Azure, creates the Power Platform solution + connector,
 runs the smoke test and writes `out/install-summary.md`. `Install.cmd -PreflightOnly` changes nothing;
 `-Unattended -ConfigFile install.config.json` is for pipelines; `-Uninstall` removes the server.
+
+**v2.3.7:** two changes.
+*Sign-in from Copilot Studio (Dynamic discovery).* v2.3.6 got the registration through, but the admin still saw an
+"authentication issue" (exact text unknown when this was written). The OAuth facade was reviewed against how a Power
+Platform connector behaves (a server-side, confidential OAuth client) and made tolerant of it: `/register` now honours
+`token_endpoint_auth_method` and hands confidential clients a **facade secret** (never the Entra secret); `/token`
+accepts that secret in the body **or as HTTP Basic**, with or without `client_id` in the body; the metadata lists all
+three methods; rate limits allow for many users behind the few Power Platform addresses; tenant-wide consent now also
+covers `offline_access` (refresh tokens) and is read back; Entra error codes (AADSTS...) are named and explained to the
+client and in the log; `/mcp` answers a refused token with the precise reason (401 `invalid_token` / 403
+`insufficient_scope`); a user without a role gets a working connection and a message naming the missing Entra group.
+Every OAuth step writes one log line, and **`Get-TerraformMcpAuthLog.ps1`** prints them so the next failure is not blind.
+None of this could be tried against the real Copilot Studio wizard by the authors.
+*Approval.* The requester now approves their **own** plan in every environment, prod included - still only with one
+click on the approval page after a fresh sign-in, never in chat. The two-person rule is opt-in:
+`-RequireSecondApprover`. This removes the insider control for production (SECURITY.md says so plainly).
 
 **v2.3.6:** fixes *Dynamic discovery* in the real Copilot Studio wizard, which failed with
 `RegisterDynamicClientAsync failed ... invalid_redirect_uri`: Copilot Studio registers a redirect URI of its own per
@@ -226,6 +242,7 @@ Install.cmd, Install-AzureTerraformMcp.ps1, install.config.example.json   one-cl
 blog/index.html                designed overview page (self-contained) + blog/screens/
 Deploy-AzureTerraformMcp.ps1   deploy (two container apps, two identities, custom roles, locks, Entra apps)
 Test-TerraformMcp.ps1          smoke test (MCP + approval channel)
+Get-TerraformMcpAuthLog.ps1    prints the server's sign-in log (one line per OAuth step) when Copilot Studio cannot connect
 server/server.py, server/tfmcp/   the server: service, approvals, approval_app, guard, sanitize, compact, integrity, ...
 server/templates/, server/policies/, server/integrity.json
 server/tests/                  pytest suite (security: test_security.py, tokens: test_tokens.py)

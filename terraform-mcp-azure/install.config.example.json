@@ -19,7 +19,8 @@
     "approvers": "Azure Terraform MCP Approvers",
     "admins": "Azure Terraform MCP Admins"
   },
-  "secondApproverUpn": "second.approver@contoso.com",
+  "requireSecondApprover": false,
+  "secondApproverUpn": null,
   "monthlyBudgetUsd": 2000,
   "enableScheduledJobs": true,
   "enableMonitoring": true,
@@ -37,5 +38,6 @@
   "connectorAuth": "dynamic",
   "extraRedirectUris": [],
   "redirectPolicy": "power-platform",
+  "allowClientsWithoutPkce": false,
   "skipPowerPlatformAdmin": false
 }

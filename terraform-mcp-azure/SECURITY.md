@@ -17,6 +17,24 @@ locally signed tokens; none has been confirmed against live Entra ID / Azure. Re
 | Untrusted output and log scrubbing | `tfmcp/sanitize.py` |
 | Template/policy integrity | `tfmcp/integrity.py`, `integrity.json` |
 
+## Approval: who clicks (changed in v2.3.7)
+Every apply and destroy still needs a decision **outside the agent**: one click on the approval page, after a fresh
+sign-in there, for exactly the plan shown (digest-bound, single use, 30 minutes). The agent has no tool to approve,
+so a hijacked or prompt-injected agent cannot apply anything on its own. That part did not change.
+
+What changed: by default the click may come from **the requester themselves, in every environment including prod**
+(`require_approval: false`, `allow_self_approval: true`). Honestly:
+* This **removes the two-person control**. A single requester - or anyone who controls that requester's account and
+  can complete a fresh sign-in as them - can plan and approve a production change alone. Insider misuse and a fully
+  compromised requester account are no longer stopped by a second human; they are only limited by the policy gate,
+  budgets, quotas, the anomaly freeze, protected deployments and the audit trail (`self_approved: true` is recorded
+  and can be alerted on).
+* What it keeps: the approval cannot be given in chat, by the agent, by another requester, or with an old sign-in.
+* To get the two-person rule back for production: `-RequireSecondApprover` (installer: also `-SecondApproverUpn`,
+  config `requireSecondApprover`). Then the requester cannot approve their own plan in the `-ApprovalEnvironments`
+  and a different person with the approver role must. Recommended wherever production changes need a reviewer.
+* A re-run of the installer applies whichever mode you choose to the existing installation.
+
 ## OAuth facade for "Dynamic discovery" (v2.3, default)
 Copilot Studio's *Dynamic discovery* needs RFC 9728/8414 metadata and RFC 7591 client registration. Entra ID
 offers no registration endpoint and Easy Auth answers 401 without a challenge, so in `-ConnectorAuth dynamic` the
@@ -33,8 +51,9 @@ MCP front-end serves a small facade (`tfmcp/oauth_facade.py`): `/.well-known/oau
   `PUBLIC_BASE_URL` (never the Host header); the client `redirect_uri` must pass the redirect policy (below);
   one fixed client; PKCE S256 and `state` required;
   scopes forced to the MCP scope; `resource` dropped; `/authorize` redirects only to Entra for your tenant;
-  `/token` posts only to Entra's fixed token URL; 8 KB body limit; per-address rate limits (register 10/min,
-  token 30/min, authorize 60/min); `no-store`; every registration, refusal and token exchange is logged
+  `/token` posts only to Entra's fixed token URL; 8 KB body limit; per-address rate limits (register 30/min,
+  token 300/min, authorize 120/min - loose on purpose since v2.3.7, because all users of Copilot Studio reach
+  `/register` and `/token` from the same few Power Platform addresses); `no-store`; every registration, refusal and token exchange is logged
   (without codes, tokens or the secret).
 * The front-end now **holds the connector app's client secret** (a Container Apps secret) to complete the code
   exchange. `/register` hands every caller the same public `client_id` and never a secret, but `/token` adds the
@@ -74,6 +93,25 @@ MCP front-end serves a small facade (`tfmcp/oauth_facade.py`): `/.well-known/oau
   To narrow it: `-RedirectPolicy exact` with `-ExtraRedirectUris <the URI your connector shows>` (the refused URI
   is in the error text and in the log, see GUIDE.md); Conditional Access on the API app; `-SecurityGroupId`
   (assignment required on the API app); the unchanged `azp` allow-list (connector app only).
+* **Client authentication at `/token` (v2.3.7).** A Power Platform connector is a confidential OAuth client and
+  expects a client secret. `/register` therefore honours `token_endpoint_auth_method`: `none` gets no secret;
+  `client_secret_post`, `client_secret_basic` or nothing (RFC 7591 default) gets a **facade secret**
+  (`fcs1.<time>.<HMAC with FACADE_STATE_KEY>`; never the Entra secret, which still never leaves the server).
+  `/token` accepts it in the body or as HTTP Basic and refuses a wrong one (401 `invalid_client`). Be clear about
+  what this is: **not a security control** - registration is open, so anyone can obtain a facade secret. What
+  protects the token endpoint is unchanged (a real Entra sign-in in your tenant, PKCE, the redirect policy, the
+  code bound to its redirect URI, forced scope). Side effect: rotating `FACADE_STATE_KEY` (`-RotateFacadeKey`, or
+  installing from a folder without `out/`) invalidates every issued facade secret, so existing Copilot Studio
+  connections must be created again.
+* **PKCE opt-out (`-AllowClientsWithoutPkce`, off by default).** If the sign-in log shows that the client sends
+  no PKCE challenge, this switch lets the facade serve it. Then an authorization code alone is enough at `/token`
+  (the facade adds the Entra secret), so a code that leaks from the browser redirect or from the consent service
+  could be redeemed by whoever holds it within its short life. PKCE remains enforced for every client that sends a
+  challenge. Use it only if the log proves it is needed.
+* **Consent (v2.3.7).** The deploy script records tenant-wide consent for the connector app for `access_as_user`
+  *and* for Microsoft Graph `offline_access openid profile` (needed for refresh tokens), reads the grants back and
+  warns with the portal steps if they are not there. This deletes and re-creates the existing grants of that one
+  app for those two resources (that is how `az ad app permission grant` works).
 * It issues no tokens of its own: tokens come from Entra and are validated as before. The approval service has
   no facade and keeps its separate audience.
 * **Unverified:** the real Copilot Studio wizard (whether it insists on a client secret, how it treats

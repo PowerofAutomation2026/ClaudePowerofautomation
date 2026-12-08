@@ -256,6 +256,49 @@ if noun == "ad app" and verb == "create":
     state[f"ad sp-needed|{state[key]}"] = True
     save()
     answer(state[key])
+# v2.3.7: tenant-wide consent (oauth2PermissionGrants) is stored and can be read back; FAKE_AZ_NO_CONSENT = not allowed to grant
+if noun == "ad app permission" and verb == "grant":
+    if os.environ.get("FAKE_AZ_NO_CONSENT"):
+        sys.stderr.write("ERROR: Insufficient privileges to complete the operation.\n")
+        sys.exit(1)
+    i = args.index("--scope") + 1
+    scopes = []
+    while i < len(args) and not args[i].startswith("--"):
+        scopes.append(args[i]); i += 1
+    if not scopes or any(" " in x for x in scopes):
+        sys.stderr.write("ERROR: fake az: --scope takes one value per scope\n")
+        sys.exit(1)
+    state["consent|" + (opt("--api") or "")] = scopes
+    save()
+    answer("{}")
+if noun == "ad app permission" and verb == "list-grants":
+    answer(json.dumps([{"clientId": "sp-of-" + name, "consentType": "AllPrincipals", "resourceId": "sp-of-" + k.split("|", 1)[1], "scope": " " + " ".join(v)}
+                       for k, v in state.items() if k.startswith("consent|")]))
+if noun == "monitor log-analytics workspace" and verb == "show" and "customerId" in query:
+    answer("99999999-aaaa-bbbb-cccc-000000000001")
+if verb == "rest" and "api.loganalytics.io" in (opt("--url", "--uri") or ""):
+    kql = json.load(open((opt("--body") or "")[1:], encoding="utf-8-sig"))["query"]
+    if "ContainerAppConsoleLogs_CL" not in kql or opt("--resource") != "https://api.loganalytics.io":
+        sys.stderr.write("ERROR: fake az: unexpected Log Analytics query\n")
+        sys.exit(1)
+    answer(json.dumps({"tables": [{"name": "PrimaryResult", "columns": [{"name": "TimeGenerated"}, {"name": "Log_s"}], "rows": [
+        ["2026-12-08T09:00:00Z", json.dumps({"app": "azure-terraform-mcp", "type": "oauth_callback", "outcome": "error", "aadsts": "AADSTS50105", "ts": "2026-12-08T09:00:00.000+00:00"})],
+        ["2026-12-08T09:00:05Z", json.dumps({"app": "azure-terraform-mcp", "type": "mcp_auth", "outcome": "ok", "user": "alice@contoso.com", "roles": ["requester"], "ts": "2026-12-08T09:00:05.000+00:00"})]]}]}))
+# v2.3.7: Get-TerraformMcpAuthLog.ps1 reads the console log of every replica
+if noun == "containerapp replica" and verb == "list":
+    answer("ca-x--rev1-aaaa\nca-x--rev1-bbbb")
+if noun == "containerapp logs" and verb == "show":
+    replica = opt("--replica") or ""
+    if replica.endswith("bbbb"):
+        print('2026-12-08T10:00:03.000 {"app": "azure-terraform-mcp", "type": "oauth_token", "grant": "authorization_code", "client_auth": "client_secret_basic", "outcome": "refused by Entra ID", "error": "invalid_grant", "aadsts": "AADSTS65001", "hint": "consent is missing for the connector app", "detail": "AADSTS65001: The user or administrator has not consented", "ts": "2026-12-08T10:00:03.000+00:00"}')
+        print('{"app": "azure-terraform-mcp", "type": "audit", "tool": "catalog", "user": "alice@contoso.com", "ts": "2026-12-08T10:00:09.000+00:00"}')
+    else:
+        print("Connecting to the container 'app'...")
+        print('{"app": "azure-terraform-mcp", "type": "oauth_client_registered", "auth_method": "client_secret_basic", "redirect_uris": ["https://global.consent.azure-apim.net/redirect/x"], "user_agent": "PowerPlatform", "ts": "2026-12-08T10:00:01.000+00:00"}')
+        print('{"app": "azure-terraform-mcp", "type": "oauth_authorize", "outcome": "redirected to Entra ID", "ts": "2026-12-08T10:00:02.000+00:00"}')
+        print('not json at all {')
+        print('{"app": "azure-terraform-mcp", "type": "auth_rejected", "path": "/mcp", "reason": "missing bearer token", "ts": "2026-12-08T10:00:00.000+00:00"}')
+    sys.exit(0)
 if noun == "ad app credential" and verb == "reset":
     answer("fake-generated-secret-not-real")
 if noun == "ad sp" and verb == "create":

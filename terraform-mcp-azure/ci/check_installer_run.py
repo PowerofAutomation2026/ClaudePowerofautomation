@@ -184,7 +184,8 @@ if name in ("install", "install2", "resume", "extresume", "wizresume", "wizard",
     if name not in ("resume", "extresume", "wizresume"):
         expect(sorted(created) == ["Azure Terraform MCP Admins", "Azure Terraform MCP Approvers", "Azure Terraform MCP Requesters", "Azure Terraform MCP Viewers"], f"groups created: {created}")
         adds = find(az, "ad", "group", "member", "add")
-        expect(len(adds) == (3 if not name.startswith("wizard") else 2), f"installer added to admins+requesters, second approver to approvers ({len(adds)})")
+        expect(len(adds) == 2, f"installer added to admins+requesters; nobody is asked for or added as a second approver by default ({len(adds)})")
+        expect("second person who may approve" not in out and "No second approver yet" not in out, "no question and no warning about a second approver (v2.3.7)")
     else:
         expect(not created and "already done in the previous (failed) run - skipped" in out, "resume skips the finished groups step")
         expect(not find(az, "ad", "group", "member", "add") and len(find(az, "containerapp", "create")) == 2, "resume reuses the groups and continues with the Azure deployment")
@@ -271,8 +272,25 @@ if name == "prefsecond":
     expect("DIFFERENT ANSWERS THAN THE PREVIOUS (UNFINISHED) RUN" in out and summary["prefix"] == "other1", "confirmed: a second installation with the new prefix")
     expect("already done in the previous (failed) run - skipped" not in out, "no step of the other installation is skipped")
     expect(any(opt(c, "-n") == "rg-other1" for c in find(az, "group", "create")) and not find(az, "ad", "group", "create"), "new resource group; the Entra groups are reused by name")
+if name in ("twoperson", "oneclick", "install", "wizard"):
+    import base64
+    b64 = [a.split("=", 1)[1] for c in deploys for a in c if a.startswith("ENVIRONMENTS_B64=")][0]
+    env_cfg = json.loads(base64.b64decode(b64))
+    two = name == "twoperson"
+    expect({n: (e["require_approval"], e["allow_self_approval"]) for n, e in env_cfg.items()}
+           == {n: ((True, False) if two and n == "prod" else (False, True)) for n in env_cfg},
+           f"approval mode per environment ({'two-person in prod' if two else 'requester approves, every environment'}): {env_cfg}")
+    expect(all(e["policy_profile"] == "strict" and e["allow_ephemeral"] is False for n, e in env_cfg.items() if n == "prod"), "prod keeps the strict policy and no time-boxed deployments")
+    summary_md = (work / "out" / "install-summary.md").read_text()
+    users_md = (work / "out" / "what-users-do-now.md").read_text()
+    if two:
+        expect(len(find(az, "ad", "group", "member", "add")) == 3 and "a second person (approver) must click Approve" in summary_md and "A second person must approve" in users_md, "two-person rule: second approver added, documents say so")
+    else:
+        expect("no second person required" in summary_md and "click Approve" in users_md and "second person must" not in users_md, "summary and user message describe the one-click approval")
+    if name == "oneclick":
+        expect(not find(az, "containerapp", "create") and "--replace-env-vars" in deploys[0], "re-run switches the existing installation in place")
 if name == "wizard2":
-    for msg in ("use 3-12 lowercase letters", "'y' looks like a yes/no answer", "a region is one word", "this subscription has no region with that name", "'Dev', 'Env' is not usable", "Please answer y or n", "'yes' looks like a yes/no answer", "Type a number from 1 to 2"):
+    for msg in ("use 3-12 lowercase letters", "'y' looks like a yes/no answer", "a region is one word", "this subscription has no region with that name", "'Dev', 'Env' is not usable", "Please answer y or n", "Type a number from 1 to 2"):
         expect(msg in out, f"re-prompt message: {msg}")
     expect("(press Enter for: eastus2)" in out and "(press Enter for: aztfmcp)" in out, "defaults are shown clearly")
     expect(summary["location"] == "eastus2" and summary["prefix"] == "aztfmcp" and summary["environments"] == ["dev"], f"values after re-prompts: {summary.get('location')} {summary.get('prefix')} {summary.get('environments')}")

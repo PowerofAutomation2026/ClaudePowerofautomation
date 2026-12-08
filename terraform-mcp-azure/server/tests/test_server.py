@@ -72,13 +72,16 @@ def approve(c, plan_id, who=BOB):
 def test_unauthenticated_and_wrong_tokens_get_401(ctx):
     r = ctx.client.post("/mcp", headers=HEADERS, json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert r.status_code == 401
-    for bad, why in ((approver_token(BOB), "invalid token"),                               # approval-audience token on MCP
-                     (mint(ALICE, azp="99999999-0000-0000-0000-000000000000"), "not allowed here"),   # some other client app
-                     (mint(ALICE, scp="other.scope"), "required scope"),
-                     (mint(ALICE, scp=None), "required scope")):                             # app-only token: no scp
+    for bad, why, status, code in (
+            (approver_token(BOB), "is not this API", 401, "invalid_token"),                            # approval-audience token on MCP
+            (mint(ALICE, azp="99999999-0000-0000-0000-000000000000"), "not allowed here", 401, "invalid_token"),   # some other client app
+            (mint(ALICE, exp=1), "has expired", 401, "invalid_token"),
+            (mint(ALICE, scp="other.scope"), "required scope", 403, "insufficient_scope"),          # RFC 6750: wrong scope is 403
+            (mint(ALICE, scp=None), "required scope", 403, "insufficient_scope")):                   # app-only token: no scp
         r = rpc(ctx, "tools/list", token=bad)
-        assert r.status_code == 401 and why in r.json()["detail"], r.text
-    assert len(ctx.events("auth_rejected")) == 5 and ctx.client.get("/healthz").status_code == 200
+        assert r.status_code == status and why in r.json()["detail"] and r.json()["error"] == code, r.text
+        assert r.json()["error_description"] == r.json()["detail"] and r.headers["www-authenticate"] == "Bearer"     # manual mode: plain challenge
+    assert len(ctx.events("auth_rejected")) == 6 and ctx.client.get("/healthz").status_code == 200
 
 
 def test_tool_surface_has_no_approval_or_admin_tools(ctx):

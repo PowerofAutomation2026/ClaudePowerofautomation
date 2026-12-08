@@ -50,7 +50,7 @@ The two services share an image and a storage account but not an identity, not a
 ### C. Stolen approver session / approval token
 Needs a token for the approval audience from a sign-in in the last 10 minutes (`auth_time`), optionally with
 an MFA claim; Conditional Access on the approval app (recommended: MFA + sign-in frequency "every time",
-compliant device) is the real control. Two-person rule still requires a *different* requester. Approvals expire
+compliant device) is the real control. With `-RequireSecondApprover` the two-person rule still requires a *different* requester; in the default mode (v2.3.7, self-approval) a stolen **requester** session that can pass a fresh sign-in is enough to plan and approve. Approvals expire
 in 30 minutes and are single use. **Residual:** an attacker who controls both an approver's fresh session and a
 requester can change what policy, quotas, locks and custom-role exclusions allow - not more.
 
@@ -82,6 +82,10 @@ no agent input except plan data, optional IP allow-list. **Residual:** within th
 modify resources and delete non-protected ones in unlocked environments.
 
 ### G. Insider (requester or approver)
+**Default since v2.3.7: no two-person rule.** A requester approves their own plan (one click on the approval page),
+in production too, so a malicious or careless requester is limited only by the policy gate, budgets, quotas,
+protected deployments, the anomaly freeze and the audit trail (alert on `self_approved`). The controls in the rest of
+this paragraph apply fully only with `-RequireSecondApprover`.
 Two-person rule, role separation (requester vs approver are different app roles on different apps), immutable
 audit, alerts on destroy requested/approved/applied, on odd-hour and self approvals, on refused approval
 attempts, on lock / role / policy changes in the Activity Log. **Residual:** collusion of two insiders; an

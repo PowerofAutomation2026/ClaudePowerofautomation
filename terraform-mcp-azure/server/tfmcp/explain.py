@@ -140,8 +140,12 @@ def explain(plan: dict, *, meta: dict, policy: dict, cost: dict, budget: dict, a
     elif blockers:
         next_step = "This plan cannot be applied. Fix the blocking issues (change the request) and plan again."
     elif approval.get("required") and approval.get("status") != "approved":
-        next_step = ("This environment needs a second person to approve. Call request_approval, then a DIFFERENT person "
-                     "calls approve_plan; after that apply_plan can run.")
+        if approval.get("two_person"):
+            next_step = ("This environment needs a second person to approve. Call request_approval and give the approve_at link "
+                         "to an approver (a DIFFERENT person). Approval happens on the approval page, never in chat; after that apply can run.")
+        else:
+            next_step = ("Call request_approval and give the user the approve_at link: they approve their own change with one click on "
+                         "the approval page after signing in again - never in chat. After that apply can run.")
     else:
         next_step = "Show this summary to the user. Only after they explicitly confirm, call apply_plan."
 

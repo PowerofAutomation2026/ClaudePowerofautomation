@@ -35,7 +35,7 @@ def words(args):
     return " ".join(out)
 ran = {words(json.loads(l)) for l in open(calls) if l.strip()}
 missing = set()
-for f in ("Deploy-AzureTerraformMcp.ps1", "Install-AzureTerraformMcp.ps1", "Test-TerraformMcp.ps1", "Common.AzCli.ps1"):
+for f in ("Deploy-AzureTerraformMcp.ps1", "Install-AzureTerraformMcp.ps1", "Test-TerraformMcp.ps1", "Common.AzCli.ps1", "Get-TerraformMcpAuthLog.ps1"):
     for m in re.finditer(r"(?:Invoke-AzCli|Test-AzCli|Invoke-Cli az|Test-Cli az)\s+((?:[a-z][a-z-]*\s+)*[a-z][a-z-]*)", (root / f).read_text()):
         cmd = m.group(1).strip()
         if not any(r == cmd or r.startswith(cmd + " ") for r in ran):

@@ -41,7 +41,11 @@ param(
   [string] $AllowedLocations = 'eastus2',         # simple mode: comma separated regions the agent may deploy to
   [switch] $EnableApply,                          # simple mode: allow create/update after a confirmed plan
   [switch] $EnableDestroy,                        # simple mode: allow destroy plans to be applied
-  [string[]] $ApprovalEnvironments = @('prod'),   # simple mode: environments that need two-person approval (strict policy)
+  [string[]] $ApprovalEnvironments = @('prod'),   # simple mode: production-like environments: strict policy, no time-boxed deployments
+  # Approval (v2.3.7). Every apply/destroy needs ONE click on the approval page after a fresh sign-in - never in the chat.
+  # Default: the requester may give that click for their own plan, in every environment.
+  # -RequireSecondApprover: in the -ApprovalEnvironments a DIFFERENT person with the approver role must approve (two-person rule).
+  [switch] $RequireSecondApprover,
   [string] $ApproverGroupId,                      # Entra group -> app role "approver" on the approval app
   [string] $RequesterGroupId,                     # Entra group -> app role "requester" (may plan / request / apply their own)
   [string] $ViewerGroupId,                        # Entra group -> app role "viewer" (read everything)
@@ -87,6 +91,9 @@ param(
   #                 (Copilot Studio gives every connector its own redirect URI) - plus -ExtraRedirectUris
   # exact         : only https://global.consent.azure-apim.net/redirect and -ExtraRedirectUris (see SECURITY.md)
   [ValidateSet('power-platform', 'exact')] [string] $RedirectPolicy = 'power-platform',
+  # Only if the sign-in log shows that your MCP client sends no PKCE challenge ("PKCE is required ... sent no PKCE at all"):
+  # the OAuth facade then also serves such clients. Weaker (SECURITY.md); PKCE stays in force for every client that sends it.
+  [switch] $AllowClientsWithoutPkce,
   [switch] $RotateFacadeKey,                      # new signing key for the OAuth facade's state (sign-ins in progress must be restarted)
   [switch] $SkipPacConnector,                     # the installer creates the connector itself (inside a solution)
   [switch] $Destroy
@@ -235,17 +242,18 @@ if ($EnvironmentsFile) {
   $locations = @($AllowedLocations -split ',' | ForEach-Object { $_.Trim().ToLower() } | Where-Object { $_ })
   $envConfig = [ordered]@{}
   foreach ($e in $Environments) {
-    $needsApproval = $ApprovalEnvironments -contains $e
+    $prodLike = $ApprovalEnvironments -contains $e
+    $needsApproval = $prodLike -and $RequireSecondApprover        # two-person rule: opt-in
     $cfg = [ordered]@{
       resource_group    = "rg-$Prefix-$e"
       subscription_id   = $SubscriptionId
       allowed_locations = $locations
-      policy_profile    = $(if ($needsApproval -or $e -eq 'prod') { 'strict' } else { 'standard' })
+      policy_profile    = $(if ($prodLike -or $e -eq 'prod') { 'strict' } else { 'standard' })
       enable_apply      = [bool]$EnableApply
       enable_destroy    = [bool]$EnableDestroy
       require_approval  = [bool]$needsApproval
-      allow_ephemeral   = -not $needsApproval          # time-boxed deployments only where no approval is needed
-      allow_self_approval = -not $needsApproval        # still only on the approval page, never through the agent
+      allow_ephemeral   = -not $prodLike               # time-boxed deployments (removed by the reaper) never in production-like environments
+      allow_self_approval = -not $needsApproval        # the requester approves their own plan - still only on the approval page, never through the agent
     }
     if ($MonthlyBudgetUsd -gt 0) { $cfg.monthly_budget_usd = $MonthlyBudgetUsd }
     $envConfig[$e] = $cfg
@@ -421,7 +429,8 @@ foreach ($e in @($envConfig.Keys)) {
     } catch { Write-Warning "Deny-delete policy not assigned for '$e': $(Get-Reason $_)" }
   }
   Write-Host ("   {0,-6} -> {1} (subscription {2}) apply={3} destroy={4} approval={5} policy={6}" -f $e, $cfg.resource_group, $envSub,
-      [bool]$cfg.enable_apply, [bool]$cfg.enable_destroy, [bool]$cfg.require_approval, $(if ($cfg.policy_profile) { $cfg.policy_profile } else { 'standard' }))
+      [bool]$cfg.enable_apply, [bool]$cfg.enable_destroy, $(if ($cfg.require_approval) { 'second person (two-person rule)' } else { 'requester, one click on the approval page' }),
+      $(if ($cfg.policy_profile) { $cfg.policy_profile } else { 'standard' }))
   if ($locked) { Write-Host "          resource group locked (CanNotDelete) + protected apply role" -ForegroundColor DarkGray }
 }
 
@@ -573,7 +582,8 @@ Set-ApprovalApp @()
 Confirm-ServicePrincipal $apprId | Out-Null
 Grant-AppRole $apprId $ApproverGroupId ($apprRoles | Where-Object { $_.value -eq 'approver' }).id
 Grant-AppRole $apprId $AdminGroupId ($apprRoles | Where-Object { $_.value -eq 'admin' }).id
-if (-not $ApproverGroupId) { Write-Warning 'No -ApproverGroupId: nobody can approve in two-person environments until the "approver" app role of the approval app is assigned.' }
+$twoPersonEnvs = @($envConfig.Keys | Where-Object { $envConfig[$_].require_approval })
+if ($twoPersonEnvs -and -not $ApproverGroupId) { Write-Warning "No -ApproverGroupId: nobody can approve in the two-person environment(s) $($twoPersonEnvs -join ', ') until the `"approver`" app role of the approval app is assigned." }
 
 New-Item -ItemType Directory -Force $outDir | Out-Null
 $secretFile = Join-Path $outDir 'connector-client-secret.txt'
@@ -625,10 +635,44 @@ Set-ConnectorRedirects $frontEndFqdn
 $preAuthorized = @($cliId); if ($AllowAzureCliClient) { $preAuthorized += $azureCliClientId }
 Set-PreAuthorizedClients $apiObj $apiApiBlock.Clone() $scopeId $preAuthorized 'API app: pre-authorized clients'
 Write-Host "   pre-authorized on the API app: connector$(if ($AllowAzureCliClient) { ' + Azure CLI (-AllowAzureCliClient)' })" -ForegroundColor DarkGray
-try {
-  Invoke-Transient -What 'connector API permission' -Action { Invoke-AzCli ad app permission add --id $cliId --api $apiId --api-permissions "$scopeId=Scope" | Out-Null }
-  Invoke-WithRetry -What 'admin consent' -Attempts 3 -DelaySeconds $retrySeconds -Action { Invoke-AzCli ad app permission grant --id $cliId --api $apiId --scope access_as_user | Out-Null }
-} catch { Write-Host "   tenant-wide admin consent was not recorded ($(Get-Reason $_)). Not needed: the connector app is pre-authorized on the API app." -ForegroundColor DarkGray }
+# Tenant-wide (admin) consent for the connector app, so that no user ever sees a consent prompt or "Need admin approval"
+# (AADSTS65001) when Copilot Studio signs them in:
+#   - access_as_user on the MCP API (also covered by the pre-authorization above),
+#   - offline_access / openid / profile on Microsoft Graph: the sign-in asks for offline_access to get a REFRESH token.
+#     Pre-authorization does not cover it, and tenants that switched user consent off would stop every user here.
+# The permissions are also listed on the app (API permissions), so "Grant admin consent" in the portal does the same.
+$graphAppId = '00000003-0000-0000-c000-000000000000'      # Microsoft Graph (same id in every tenant)
+$consentProblems = @()
+try { Invoke-Transient -What 'connector API permission' -Action { Invoke-AzCli ad app permission add --id $cliId --api $apiId --api-permissions "$scopeId=Scope" | Out-Null } }
+catch { $consentProblems += "listing the API permission: $(Get-Reason $_)" }
+# well-known ids of the delegated Microsoft Graph permissions offline_access and openid
+try { Invoke-Transient -What 'connector sign-in permissions' -Action { Invoke-AzCli ad app permission add --id $cliId --api $graphAppId --api-permissions '7427e0e9-2fba-42fe-b0c0-848c9e6a8182=Scope' '37f7f235-527c-4136-accd-4a02d197296e=Scope' | Out-Null } }
+catch { $consentProblems += "listing offline_access/openid: $(Get-Reason $_)" }
+foreach ($grant in @(@{ api = $apiId; scopes = @('access_as_user'); what = 'MCP API scope' }, @{ api = $graphAppId; scopes = @('offline_access', 'openid', 'profile'); what = 'sign-in and refresh token' })) {
+  $grantScopes = $grant.scopes; $grantApi = $grant.api
+  try { Invoke-WithRetry -What "admin consent ($($grant.what))" -Attempts 3 -DelaySeconds $retrySeconds -Action { Invoke-AzCli ad app permission grant --id $cliId --api $grantApi --scope @grantScopes | Out-Null } }
+  catch { $consentProblems += "$($grant.what): $(Get-Reason $_)" }
+}
+# read it back: only what Entra ID really stores counts
+$consented = @()
+for ($try = 1; $try -le 3; $try++) {
+  try {
+    $consented = @(Invoke-AzCli ad app permission list-grants --id $cliId -o json | ConvertFrom-Json | Where-Object { $_.consentType -eq 'AllPrincipals' } |
+        ForEach-Object { "$($_.scope)".Trim() -split '\s+' } | Where-Object { $_ })
+  } catch { $consented = @() }
+  if ($consented -contains 'access_as_user' -and $consented -contains 'offline_access') { break }
+  if ($try -lt 3) { Start-Sleep -Seconds ([Math]::Min($retrySeconds, 10)) }
+}
+if ($consented -contains 'access_as_user' -and $consented -contains 'offline_access') {
+  Write-Host "   tenant-wide consent for the connector app is recorded (read back from Entra ID): $(($consented | Sort-Object -Unique) -join ', ')" -ForegroundColor DarkGray
+} else {
+  Write-Warning @"
+Tenant-wide consent for the connector app '$cliName' could NOT be confirmed (found: $(if ($consented) { $consented -join ', ' } else { 'none' })).
+  What users may see when they connect in Copilot Studio: a consent prompt, or "Need admin approval" / AADSTS65001 if your tenant does not let users consent.
+  Fix (Global Administrator, Privileged Role Administrator or Cloud Application Administrator): Entra ID > App registrations > $cliName > API permissions > Grant admin consent.
+  $(if ($consentProblems) { "Details: $($consentProblems -join ' | ')" })
+"@
+}
 
 # --- 4. image --------------------------------------------------------------------------------
 Write-Host '4/9 Building the server image in ACR (no local Docker needed)' -ForegroundColor Cyan
@@ -750,7 +794,7 @@ if ($ConnectorAuth -eq 'dynamic') {
   $connectorSecret = (Get-Content -Raw -Path $secretFile).Trim()
   $facadeKey = (Get-Content -Raw -Path $facadeKeyFile).Trim()
   $frontVars += @('CONNECTOR_AUTH=dynamic', "CONNECTOR_CLIENT_ID=$cliId", "OAUTH_SCOPE=api://$apiId/access_as_user", "REDIRECT_URIS=$($redirectUris -join ',')",
-    "REDIRECT_POLICY=$RedirectPolicy")
+    "REDIRECT_POLICY=$RedirectPolicy", "PKCE_REQUIRED=$(if ($AllowClientsWithoutPkce) { 'false' } else { 'true' })")
   if (Test-AzCli containerapp show -g $rg -n $app) { $knownFqdn = Invoke-AzCli containerapp show -g $rg -n $app --query properties.configuration.ingress.fqdn -o tsv }
   if ($knownFqdn) { $frontVars += "PUBLIC_BASE_URL=https://$knownFqdn" }
 }
@@ -929,6 +973,7 @@ $envSummary = (@($envConfig.Keys) | ForEach-Object { "$_ -> $($envConfig[$_].res
 MCP endpoint      : https://$fqdn/mcp   (ingress: $ingress, read-only identity $planIdentityName)
 Approval page     : https://$approvalFqdn/   (separate Entra app $apprId, write identity $applyIdentityName)
 Environments      : $envSummary
+Approval          : every apply/destroy needs one click on the approval page after a fresh sign-in (never in the chat). $(if ($twoPersonEnvs) { "Second person required in: $($twoPersonEnvs -join ', '); elsewhere the requester approves their own plan." } else { 'The requester approves their own plan (two-person rule: -RequireSecondApprover).' })
 Entra API app     : $apiId   (scope api://$apiId/access_as_user)
 Connector client  : $cliId   (secret in out/connector-client-secret.txt - git-ignored)
 $(if ($ConnectorAuth -eq 'dynamic') { "OAuth callback    : https://$fqdn/oauth/callback   (the only redirect URI Entra uses in dynamic mode; client redirect policy: $RedirectPolicy)" } else { 'OAuth callback    : not used (manual connector mode)' })

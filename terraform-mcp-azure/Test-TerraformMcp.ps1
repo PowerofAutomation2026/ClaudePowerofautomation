@@ -74,20 +74,28 @@ if ($challenge -match 'resource_metadata="([^"]+)"') {
     Show 'discovery: protected-resource metadata' ($prm.resource -like '*/mcp' -and @($prm.authorization_servers).Count -eq 1) "(resource $($prm.resource))"
     $as = "$(@($prm.authorization_servers)[0])".TrimEnd('/')
     $meta = Invoke-RestMethod "$as/.well-known/oauth-authorization-server"
-    Show 'discovery: authorization-server metadata' ($meta.registration_endpoint -and $meta.code_challenge_methods_supported -contains 'S256' -and $meta.token_endpoint_auth_methods_supported -contains 'none') "(issuer $($meta.issuer))"
+    Show 'discovery: authorization-server metadata' ($meta.registration_endpoint -and $meta.code_challenge_methods_supported -contains 'S256' -and $meta.token_endpoint_auth_methods_supported -contains 'none' -and $meta.token_endpoint_auth_methods_supported -contains 'client_secret_post' -and $meta.token_endpoint_auth_methods_supported -contains 'client_secret_basic') "(issuer $($meta.issuer))"
     # Copilot Studio gives every connector its own redirect URI: test with one of that shape
     $redirect = 'https://global.consent.azure-apim.net/redirect/smoke-5ftest-5fconnector'
-    $regBody = @{ client_name = 'smoke-test'; redirect_uris = @($redirect) } | ConvertTo-Json
+    $regBody = @{ client_name = 'smoke-test'; redirect_uris = @($redirect); token_endpoint_auth_method = 'none' } | ConvertTo-Json
     $regRaw = Invoke-WebRequest $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body $regBody -SkipHttpErrorCheck
     if ([int]$regRaw.StatusCode -eq 400 -and "$($regRaw.Content)" -match "policy 'exact'") {
       Write-Host "      (the server runs with -RedirectPolicy exact: per-connector redirect URIs are refused on purpose; testing with the plain one)" -ForegroundColor DarkGray
       $redirect = 'https://global.consent.azure-apim.net/redirect'
-      $regBody = @{ client_name = 'smoke-test'; redirect_uris = @($redirect) } | ConvertTo-Json
+      $regBody = @{ client_name = 'smoke-test'; redirect_uris = @($redirect); token_endpoint_auth_method = 'none' } | ConvertTo-Json
       $regRaw = Invoke-WebRequest $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body $regBody -SkipHttpErrorCheck
     }
     if ([int]$regRaw.StatusCode -ne 201) { throw "POST /register with $redirect answered HTTP $([int]$regRaw.StatusCode): $($regRaw.Content)" }
     $reg = "$($regRaw.Content)" | ConvertFrom-Json
     Show 'discovery: dynamic client registration (per-connector redirect URI)' ([bool]$reg.client_id -and -not $reg.client_secret -and $reg.token_endpoint_auth_method -eq 'none') "(client $($reg.client_id), no secret returned, redirect $redirect)"
+    # a confidential client (what the Power Platform connector behind Copilot Studio is) gets a secret of the server's facade
+    $conf = Invoke-RestMethod $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body (@{ client_name = 'smoke-test-confidential'; redirect_uris = @($redirect); grant_types = @('authorization_code', 'refresh_token') } | ConvertTo-Json)
+    Show 'discovery: a confidential client gets a facade secret' ("$($conf.client_secret)" -like 'fcs1.*' -and $conf.token_endpoint_auth_method -eq 'client_secret_basic' -and $conf.client_secret_expires_at -eq 0) "(method $($conf.token_endpoint_auth_method))"
+    $pair = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$([uri]::EscapeDataString($conf.client_id)):$([uri]::EscapeDataString($conf.client_secret))"))
+    $basicGood = Invoke-WebRequest $meta.token_endpoint -Method Post -ContentType 'application/x-www-form-urlencoded' -Headers @{ Authorization = "Basic $pair" } -Body 'grant_type=refresh_token' -SkipHttpErrorCheck
+    $basicBad = Invoke-WebRequest $meta.token_endpoint -Method Post -ContentType 'application/x-www-form-urlencoded' -Headers @{ Authorization = "Basic $([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("$($conf.client_id):wrong")))" } -Body 'grant_type=refresh_token' -SkipHttpErrorCheck
+    # with the right secret the request gets past client authentication (and stops at the missing refresh token); with a wrong one it does not
+    Show 'discovery: /token accepts the facade secret with HTTP Basic and refuses a wrong one' ([int]$basicGood.StatusCode -eq 400 -and "$($basicGood.Content)" -match 'refresh_token is required' -and [int]$basicBad.StatusCode -eq 401 -and "$($basicBad.Content)" -match 'invalid_client') "(HTTP $([int]$basicGood.StatusCode) / $([int]$basicBad.StatusCode), expected 400 / 401)"
     $badRaw = Invoke-WebRequest $meta.registration_endpoint -Method Post -ContentType 'application/json' -Body '{"redirect_uris":["https://global.consent.azure-apim.net.evil.example/redirect/x"]}' -SkipHttpErrorCheck
     $bad = [int]$badRaw.StatusCode
     Show 'discovery: look-alike redirect URI is refused and named in the error' ($bad -eq 400 -and "$($badRaw.Content)" -match 'evil\.example/redirect/x is not an allowed redirect_uri') "(HTTP $bad, expected 400)"

@@ -59,7 +59,9 @@ def test_rbac_matrix(role):
             CALLS[tool](w, who)
             got_past_role_check = True
         except Denied as e:
-            got_past_role_check = "needs the role" not in str(e)
+            got_past_role_check = "needs the role" not in str(e) and "you have no role in Azure Terraform MCP" not in str(e)
+            if role == "nobody":      # the message says what is missing (a group), not "authentication failed"
+                assert "Your sign-in worked" in str(e) and "Entra ID groups" in str(e) and who.name in str(e)
         except Invalid:
             got_past_role_check = True
         assert got_past_role_check == allowed, f"{role} -> {tool}"
@@ -117,6 +119,25 @@ def test_nothing_is_applied_without_an_out_of_band_approval_even_in_dev(world):
     assert out["status"] == "approved"
     assert world.svc.apply_plan(ALICE, plan["plan_id"])["status"] == "succeeded"
     assert world.events("apply")[0]["self_approved"] is True
+
+
+def test_default_installation_requester_approves_their_own_prod_plan_but_only_on_the_approval_page():
+    # v2.3.7 default written by the deploy script: prod without the two-person rule (require_approval false, self-approval on)
+    e = json.loads(json.dumps(ENVIRONMENTS))
+    e["prod"].update(require_approval=False, allow_self_approval=True)
+    w = World(e)
+    plan = w.plan(**PROD)
+    assert w.svc.s.env("prod").allow_self_approval is True and w.svc.s.env("prod").require_approval is False
+    with pytest.raises(Denied, match="approval"):                      # the agent cannot apply on its own ...
+        w.svc.apply_plan(ALICE, plan["plan_id"])
+    out = w.svc.request_approval(ALICE, plan["plan_id"], "user asked for it in chat")
+    assert "approve_at" in json.dumps(out) and not hasattr(w.svc, "approve_plan")     # ... and has no tool to approve
+    with pytest.raises(Denied, match="approval status: pending"):
+        w.svc.apply_plan(ALICE, plan["plan_id"])
+    with pytest.raises(ApprovalError, match="Only the requester or an approver"):      # some other requester cannot click for Alice
+        w.decide(dataclasses.replace(ALICE, oid="aaaaaaaa-0000-0000-0000-0000000000ff", name="mallory@contoso.com"), plan["plan_id"])
+    assert w.decide(ALICE, plan["plan_id"])["status"] == "approved"   # the one click, on the approval page, by the requester
+    assert w.svc.apply_plan(ALICE, plan["plan_id"])["status"] == "succeeded" and w.events("apply")[0]["self_approved"] is True
 
 
 def test_two_person_rule_in_prod(world):

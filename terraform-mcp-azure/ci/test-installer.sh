@@ -46,9 +46,12 @@ run resume 0 "${CFG[@]}"
 fresh c; FAKE_AZ_ROLES="Reader" run badpreflight 2 "${CFG[@]}" -PreflightOnly
 FAKE_AZ_ROLES="Reader" run blocked 1 "${CFG[@]}"
 fresh d; FAKE_PAC_FAIL="connector create" run pacfail 0 "${CFG[@]}"
-fresh e; printf '2\n\n\ndev\nn\n\n2\n' > "$work/answers.txt"
+fresh e; printf '2\n\n\ndev\nn\n2\n' > "$work/answers.txt"      # v2.3.7: no question about a second approver any more
 FAKE_AZ_SUBS=2 STDIN="$work/answers.txt" run wizard 0 -SkipSmokeTest
 fresh g; run manualmode 0 "${CFG[@]}" -ConnectorAuth manual
+# v2.3.7: the two-person rule is opt-in; an existing installation is switched by a plain re-run
+fresh tp; run twoperson 0 "${CFG[@]}" -RequireSecondApprover -SecondApproverUpn second.approver@contoso.com
+run oneclick 0 "${CFG[@]}"
 fresh f; run install2 0 "${CFG[@]}"; run uninstall 0 "${CFG[@]}" -Uninstall -RemoveGroups
 
 echo "== nothing may hang (v2.3.1)"
@@ -62,7 +65,7 @@ fresh j; withpp run ppunattended 0 "${CFG[@]}"
 fresh k; AZTFMCP_PP_APP_ID=app-1 AZTFMCP_PP_CLIENT_SECRET=pp-s3cret-value AZTFMCP_PP_TENANT_ID=tenant-1 withpp run ppsp 0 "${CFG[@]}"
 fresh l; withpp run ppskip 0 "${INT[@]}" -SkipPowerPlatformAdmin
 fresh m; FAKE_AZ_ROLES="Reader" FAKE_PP_BLOCK=Get-DlpPolicy withpp run blockedafterdlp 1 "${INT[@]}"
-fresh n; printf '2\nBad_Prefix\n\ny\nEast US 2\nnowhere\neastus2\nDev Env\ndev\nmaybe\nn\nyes\n\n9\n2\n' > "$work/answers2.txt"
+fresh n; printf '2\nBad_Prefix\n\ny\nEast US 2\nnowhere\neastus2\nDev Env\ndev\nmaybe\nn\n9\n2\n' > "$work/answers2.txt"
 FAKE_AZ_SUBS=2 STDIN="$work/answers2.txt" run wizard2 0 -SkipSmokeTest
 fresh o; sed 's/"location": "eastus2"/"location": "y"/' "$work/install.config.json" > "$work/bad.config.json"; grep -q '"location": "y"' "$work/bad.config.json"
 run badregion 1 -Unattended -ConfigFile ./bad.config.json
@@ -79,7 +82,7 @@ fresh s; FAKE_AZ_BROKEN_GLOBAL_EXT=1 run brokenglobal 0 "${CFG[@]}"
 FAKE_AZ_BROKEN_ALWAYS=1 run brokenalways 2 "${CFG[@]}" -PreflightOnly
 mkdir -p "$work/azext/containerapp"; : > "$work/azext/containerapp/unreadable"; run brokenprivate 0 "${CFG[@]}" -PreflightOnly
 echo "== resume keeps the answers; different answers are a second installation (v2.3.4)"
-fresh t; printf '2\n\n\ndev\nn\n\n2\n' > "$work/answers3.txt"
+fresh t; printf '2\n\n\ndev\nn\n2\n' > "$work/answers3.txt"
 FAKE_AZ_SUBS=2 FAKE_AZ_FAIL="acr build" STDIN="$work/answers3.txt" run wizfail 1 -SkipSmokeTest
 printf '\n' > "$work/enter.txt"; FAKE_AZ_SUBS=2 STDIN="$work/enter.txt" run wizresume 0 -SkipSmokeTest
 # v2.3.6: a FINISHED installation is updated in place with the same answers (one Enter) - the upgrade path of an admin

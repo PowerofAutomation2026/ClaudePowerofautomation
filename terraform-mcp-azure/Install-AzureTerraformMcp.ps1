@@ -38,12 +38,14 @@ param(
   [string[]] $Environments,
   [switch] $EnableApply,
   [switch] $EnableDestroy,
-  [string] $SecondApproverUpn,
+  [string] $SecondApproverUpn,          # only with -RequireSecondApprover: a second person who is added to the Approvers group
+  [switch] $RequireSecondApprover,      # two-person rule for prod (default: the requester approves their own plan on the approval page)
   [string] $PowerPlatformEnvironment,   # environment URL, id or display name
   [ValidateSet('', 'dynamic', 'manual')] [string] $ConnectorAuth = '',   # default dynamic (Copilot Studio 'Dynamic discovery')
   [string[]] $ExtraRedirectUris,        # more exact OAuth redirect URIs the server accepts (dynamic mode)
   [ValidateSet('', 'power-platform', 'exact')] [string] $RedirectPolicy = '',   # default power-platform (see SECURITY.md)
   [switch] $RotateFacadeKey,            # new signing key for the OAuth facade
+  [switch] $AllowClientsWithoutPkce,    # only if the sign-in log says the client sends no PKCE (see GUIDE.md)
   [string] $AgentTemplateFile,          # optional: template from `pac copilot extract-template` to create the agent
   # still supported: bring your own groups instead of letting the installer create them
   [string] $RequesterGroupId, [string] $ApproverGroupId, [string] $ViewerGroupId, [string] $AdminGroupId
@@ -63,7 +65,7 @@ $logDir = Join-Path $Root '.deploy-logs'
 $stateFile = Join-Path (Join-Path $Root '.deploy-state') 'install-state.json'
 $KnownConfigKeys = @('subscriptionId', 'prefix', 'location', 'environments', 'allowedLocations', 'enableApply', 'enableDestroy',
   'lockEnvironments', 'groupNames', 'secondApproverUpn', 'monthlyBudgetUsd', 'enableScheduledJobs', 'enableMonitoring', 'alertEmail',
-  'privateNetworking', 'enableDenyDeletePolicy', 'allowAzureCliClient', 'powerPlatform', 'skipSmokeTest', 'connectorAuth', 'extraRedirectUris', 'redirectPolicy', 'skipPowerPlatformAdmin')
+  'privateNetworking', 'enableDenyDeletePolicy', 'allowAzureCliClient', 'powerPlatform', 'skipSmokeTest', 'connectorAuth', 'extraRedirectUris', 'redirectPolicy', 'requireSecondApprover', 'allowClientsWithoutPkce', 'skipPowerPlatformAdmin')
 $Steps = @('Prerequisites', 'Sign-in', 'Preflight checks', 'Entra groups', 'Azure deployment', 'Power Platform', 'Smoke test', 'Summary')
 
 # ------------------------------------------------------------------------------------------------- helpers
@@ -293,7 +295,7 @@ $script:Reuse = @{}
 $script:Resuming = ($script:State.status -eq 'failed') -and -not $Force -and -not $Uninstall -and -not $PreflightOnly
 if (-not $script:Resuming) { $script:State.done = @{} }
 $script:State.status = 'failed'      # until the last step says otherwise
-$summary = [ordered]@{ version = '2.3.6'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
+$summary = [ordered]@{ version = '2.3.7'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
 $exitCode = 1
 $script:NextStep = $null
 Write-Host ''
@@ -385,8 +387,10 @@ try {
       $script:Apply = Read-YesNo 'Allow approved changes now? (n = plan-only first, recommended)' $false
       if ($script:Apply) { $script:Destroy = Read-YesNo 'Also allow approved destroys?' $false }
     }
+    # Approval: one click on the approval page by the requester (default) or by a second person (opt-in, two-person rule)
+    $script:TwoPerson = [bool](Get-Setting 'requireSecondApprover' $RequireSecondApprover $false)
     $script:Approver2 = Get-Setting 'secondApproverUpn' $SecondApproverUpn $null
-    if (-not $script:Approver2 -and -not $Unattended -and -not $PreflightOnly -and -not $Uninstall -and -not $ApproverGroupId -and $script:Reuse.Count -eq 0) {
+    if ($script:TwoPerson -and -not $script:Approver2 -and -not $Unattended -and -not $PreflightOnly -and -not $Uninstall -and -not $ApproverGroupId -and $script:Reuse.Count -eq 0) {
       $script:Approver2 = Read-Answer 'Sign-in name (e-mail style, name@company.com) of a second person who may approve; empty = add later' '' {
         param($v) if ($v -notmatch '^[^@\s]+@[^@\s]+\.[^@\s]+$') { 'that is not a sign-in name; it looks like name@company.com.' }
       }
@@ -432,7 +436,7 @@ try {
     if (-not $PreflightOnly -and -not $Uninstall) {
       # no secrets here: only what is needed to continue this run
       $script:State.data.answers = @{ subscriptionId = $script:Sub; prefix = $script:PrefixValue; location = $script:LocationValue; environments = @($script:Envs)
-        enableApply = $script:Apply; enableDestroy = $script:Destroy; secondApproverUpn = $script:Approver2; ppEnvironment = $(if ($script:PpEnv) { $script:PpEnv.url }) }
+        enableApply = $script:Apply; enableDestroy = $script:Destroy; secondApproverUpn = $script:Approver2; requireSecondApprover = $script:TwoPerson; ppEnvironment = $(if ($script:PpEnv) { $script:PpEnv.url }) }
     }
     Write-Host "   subscription $($script:Sub) | prefix $($script:PrefixValue) | region $($script:LocationValue) | environments $($script:Envs -join ', ')" -ForegroundColor Gray
     Write-Host "   apply=$($script:Apply) destroy=$($script:Destroy) | Power Platform environment: $(if ($script:PpEnv) { $script:PpEnv.name } else { '(none)' })" -ForegroundColor Gray
@@ -616,7 +620,8 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
     if ($script:Approver2) {
       $other = Invoke-Cli az ad user show --id $script:Approver2 --query id -o tsv
       Add-Member $g.approvers $other "$($script:Approver2) to Approvers"
-    } else { Write-Warning "No second approver yet: add at least one OTHER person to '$($groupNames.approvers)' or nobody can approve production changes (two-person rule)." }
+    } elseif ($script:TwoPerson) { Write-Warning "No second approver yet: add at least one OTHER person to '$($groupNames.approvers)' or nobody can approve production changes (two-person rule)." }
+    else { Write-Host "   Approval: each requester approves their own plan with one click on the approval page (two-person rule: -RequireSecondApprover)." -ForegroundColor DarkGray }
     $script:State.data.groups = $g
   }
   $groups = $script:State.data.groups
@@ -634,6 +639,8 @@ $ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'; $Conf
     $policy = Get-Setting 'redirectPolicy' $RedirectPolicy 'power-platform'
     if ($policy -notin 'power-platform', 'exact') { Stop-Install "redirectPolicy must be 'power-platform' or 'exact' (found '$policy')." }
     $deploy.RedirectPolicy = $policy
+    if ($script:TwoPerson) { $deploy.RequireSecondApprover = $true }
+    if (Get-Setting 'allowClientsWithoutPkce' $AllowClientsWithoutPkce $false) { $deploy.AllowClientsWithoutPkce = $true }
     if ($RotateFacadeKey) { $deploy.RotateFacadeKey = $true }
     if ($script:Apply) { $deploy.EnableApply = $true }
     if ($script:Destroy) { $deploy.EnableDestroy = $true }
@@ -757,6 +764,10 @@ delete the half-created tool (Tools > ... > Delete) and its connection (Power Ap
 If that error still appears, the refused redirect URI is the first thing in the error text; it is also in the server log
 (search for oauth_rejected). Re-run the installer with -ExtraRedirectUris followed by that URI.
 
+If Copilot Studio reports an authentication problem that does not explain itself: try once more, then run
+``pwsh ./Get-TerraformMcpAuthLog.ps1 -SubscriptionId $($script:Sub) -Prefix $prefixV`` in the installer folder and send
+the output (also saved under ``out/``). It shows every sign-in step the server saw and why one was refused.
+
 If the wizard has no "Dynamic discovery" option or it fails: use the FALLBACK section of
 ``out/copilot-studio-wizard-values.md`` (OAuth 2.0 > Manual), or the pre-built connector below.
 "@ } else { "## Sign-in mode: Manual`nUse the paste-ready values in ``out/copilot-studio-wizard-values.md`` (OAuth 2.0 > Manual), or the pre-built connector below." })
@@ -782,8 +793,7 @@ You can now ask for Azure infrastructure in chat.
 2. Ask, for example: *"What can you build?"* or *"Plan a storage account called team-data in dev."*
 3. Read the plan the assistant shows: what will be created, the risk and the estimated monthly cost.
 4. Nothing is created from the chat alone. Ask the assistant to request approval; it gives you a link.
-   - dev/test: open the link, sign in again, approve your own plan.
-   - prod: send the link to an approver. A second person must approve.
+$(if ($script:TwoPerson) { "   - dev/test: open the link, sign in again, approve your own plan.`n   - prod: send the link to an approver. A second person must approve." } else { "   Open the link, sign in again and click Approve. (The approval is deliberately not a chat message: it is one click`n   on a separate page after a fresh sign-in.)" })
 5. Back in the chat say "apply". The assistant reports the names and addresses of what was built.
 
 Approvers: $approval
@@ -800,6 +810,7 @@ Questions: your platform team.
 | Result | **$($summary.result)** ($($summary.finishedAt)) |
 | Subscription / prefix / region | $($script:Sub) / $prefixV / $($script:LocationValue) |
 | Environments | $($script:Envs -join ', ') (apply: $($script:Apply), destroy: $($script:Destroy)) |
+| Approval | $(if ($script:TwoPerson) { 'prod: a second person (approver) must click Approve on the approval page; other environments: the requester' } else { 'the requester clicks Approve on the approval page (fresh sign-in, never in chat); no second person required' }) |
 | MCP endpoint | $mcp (Copilot Studio sign-in mode: $($script:ConnAuth)) |
 | Approval page | $approval |
 | Groups | $(($groupNames.Values) -join '; ') |

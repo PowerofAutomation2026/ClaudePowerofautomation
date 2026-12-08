@@ -31,17 +31,42 @@ run default
 check "$work" default
 run manual -ConnectorAuth manual
 check "$work" manual
+# v2.3.7: an installer account that may not grant tenant-wide consent -> the run completes and says exactly what to do
+FAKE_AZ_NO_CONSENT=1 run noconsent
+grep -q "could NOT be confirmed" "$work/noconsent.out" && grep -q "Grant admin consent" "$work/noconsent.out" && grep -q "AADSTS65001" "$work/noconsent.out" \
+  && grep -q "================ DONE ================" "$work/noconsent.out" && echo "OK   missing admin consent is reported with the portal steps; the deployment still completes" \
+  || { echo "FAILED: missing consent is not reported"; tail -30 "$work/noconsent.out"; exit 1; }
 if (cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -ExtraRedirectUris 'https://*.evil.example/cb' > "$work/badredirect.out" 2>&1); then
   echo "FAILED: wildcard redirect URI was accepted"; exit 1
 fi
 grep -q "must be an exact https URL" "$work/badredirect.out" && echo "OK   wildcard redirect URI is refused before anything is deployed"
-run full -Environments dev,test,prod -EnableApply -EnableDestroy -ApproverGroupId 99999999-0000-0000-0000-000000000009 \
+run full -Environments dev,test,prod -EnableApply -EnableDestroy -RequireSecondApprover -ApproverGroupId 99999999-0000-0000-0000-000000000009 \
     -MonthlyBudgetUsd 2000 -EnableScheduledJobs -EnableMonitoring -AlertEmail ops@contoso.com -PrivateNetworking \
     -SecurityGroupId 88888888-0000-0000-0000-000000000008 -AllowedCidrs 203.0.113.0/24,198.51.100.7/32 -MaxReplicas 4 \
     -RequesterGroupId 77777777-0000-0000-0000-000000000007 -ViewerGroupId 66666666-0000-0000-0000-000000000006 \
     -AdminGroupId 55555555-0000-0000-0000-000000000005 -EnableDenyDeletePolicy -AllowAzureCliClient -ApprovalRequireAmr mfa \
     -NotifyWebhookUrl https://hooks.example/secret-path -ApprovalAllowedCidrs 203.0.113.0/24 -ExtraRedirectUris https://copilot.example/cb
 check "$work" full
+# v2.3.7: the sign-in log reader (every replica; Log Analytics) - only sign-in events, in time order, nothing else
+export FAKE_AZ_LOG="$work/authlog.log"; : > "$FAKE_AZ_LOG"
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Get-TerraformMcpAuthLog.ps1 -SubscriptionId $SUB > "$work/authlog.out" 2>&1) || { echo "FAILED: auth log"; cat "$work/authlog.out"; exit 1; }
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Get-TerraformMcpAuthLog.ps1 -SubscriptionId $SUB -LogAnalytics -Minutes 30 > "$work/authlog2.out" 2>&1) || { echo "FAILED: auth log (Log Analytics)"; cat "$work/authlog2.out"; exit 1; }
+python3 - "$work" <<'PY' && echo "OK   Get-TerraformMcpAuthLog.ps1: sign-in events of all replicas in time order, AADSTS code and hint shown, saved to out/; Log Analytics mode" || { echo "FAILED: auth log content"; cat "$work/authlog.out" "$work/authlog2.out"; exit 1; }
+import glob, json, re, sys
+w = sys.argv[1]
+out = open(f"{w}/authlog.out").read()
+lines = [l for l in out.splitlines() if re.match(r"20\d\d-", l)]
+assert [l.split()[1] for l in lines] == ["auth_rejected", "oauth_client_registered", "oauth_authorize", "oauth_token"], out
+assert "aadsts=AADSTS65001" in lines[3] and "hint=consent is missing" in lines[3] and "client_auth=client_secret_basic" in lines[3] and "4 event(s)" in out
+assert "catalog" not in out and "user_agent=PowerPlatform" in lines[1] and "redirect_uris=https://global.consent.azure-apim.net/redirect/x" in lines[1]
+saved = glob.glob(f"{w}/out/auth-log-*.txt")
+assert saved and "oauth_token" in open(saved[0]).read() and "How to read it" in out
+calls = [json.loads(l) for l in open(f"{w}/authlog.log") if l.strip()]
+shows = [c for c in calls if c[:3] == ["containerapp", "logs", "show"]]
+assert [c[c.index("--replica") + 1] for c in shows] == ["ca-x--rev1-aaaa", "ca-x--rev1-bbbb"] and all(c[c.index("--tail") + 1] == "300" for c in shows), shows
+out2 = open(f"{w}/authlog2.out").read()
+assert "oauth_callback" in out2 and "aadsts=AADSTS50105" in out2 and "user=alice@contoso.com" in out2 and "roles=requester" in out2 and "last 30 minutes" in out2, out2
+PY
 # second run on the same state = in-place upgrade path; the connector secret must be kept
 export FAKE_AZ_STATE="$work/full.state.json" FAKE_AZ_LOG="$work/rerun.log"
 cp "$work/out/connector-client-secret.txt" "$work/secret.before"; cp "$work/out/facade-state-key.txt" "$work/key.before"
@@ -53,7 +78,7 @@ cmp -s "$work/out/facade-state-key.txt" "$work/key.before" && echo "OK   re-run 
 # v2.3.6 upgrade of an installation made by an older package: no key file yet -> one is generated, the running front-end
 # gets the new secret + settings in place, the callback is registered in Entra. Also: -RedirectPolicy exact.
 rm -f "$work/out/facade-state-key.txt"; export FAKE_AZ_LOG="$work/upgrade.log"; : > "$FAKE_AZ_LOG"; echo "== scenario: upgrade (existing installation, no facade key yet)"
-(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -Environments dev,prod -EnableApply -RedirectPolicy exact > "$work/upgrade.out" 2>&1) \
+(cd "$work" && "$PWSH" -NoLogo -NoProfile -File ./Deploy-AzureTerraformMcp.ps1 -SubscriptionId $SUB -Environments dev,prod -EnableApply -RedirectPolicy exact -AllowClientsWithoutPkce > "$work/upgrade.out" 2>&1) \
     || { echo "FAILED: upgrade"; tail -30 "$work/upgrade.out"; exit 1; }
 check "$work" upgrade
 python3 - "$work/upgrade.log" <<'PY' && echo "OK   upgrade: secret set (connector secret + facade key) happens before the front-end is updated; no second app is created" || { echo "FAILED: upgrade order"; exit 1; }

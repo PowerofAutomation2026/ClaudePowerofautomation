@@ -179,6 +179,7 @@ class Settings:
     redirect_uris: list[str] = field(default_factory=list)          # exact-match allow-list
     redirect_policy: str = "power-platform"  # power-platform: also the Power Platform consent redirect family; exact: only the list
     facade_state_key: str = field(default="", repr=False)           # HMAC key for the signed OAuth state; never returned or logged
+    pkce_required: bool = True              # False (opt-in): also serve clients that send no PKCE challenge
     oauth_scope: str = ""                   # api://<api-app-id>/access_as_user
     entra_base_url: str = "https://login.microsoftonline.com"       # fixed; override only for local tests
 
@@ -273,6 +274,7 @@ class Settings:
             connector_client_secret=env.get("CONNECTOR_CLIENT_SECRET", ""), redirect_uris=redirects,
             oauth_scope=env.get("OAUTH_SCOPE", ""), entra_base_url=entra,
             redirect_policy=redirect_policy, facade_state_key=env.get("FACADE_STATE_KEY", ""),
+            pkce_required=_bool(env.get("PKCE_REQUIRED"), True),
             process_role=role,
             rbac=env.get("RBAC", "enforce").lower(),
             role_groups={k: [g.lower() for g in v] for k, v in role_groups.items()},

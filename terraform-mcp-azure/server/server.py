@@ -288,9 +288,24 @@ def create_app(rt: Runtime, fetch_jwks=None, oauth_post=None, oauth_clock=None):
 
             facade_app = OAuthFacade(settings, audit, post=oauth_post, **({"clock": oauth_clock} if oauth_clock else {})).app()
             challenge = functools.partial(challenge_header, settings)
+        seen: dict[str, float] = {}
+
+        def accepted(identity):
+            # one line per user every 10 minutes: "the token was accepted, this is who you are and what you may do"
+            import time
+            now = time.time()
+            if now - seen.get(identity.oid, 0) < 600:
+                return
+            if len(seen) > 5000:
+                seen.clear()
+            seen[identity.oid] = now
+            roles = sorted(rt.service.roles_of(identity))
+            audit.emit({"type": "mcp_auth", "outcome": "ok", "user": identity.name, "user_oid": identity.oid, "client_app": identity.app_id,
+                        "roles": roles or "none - the user is in none of the Azure Terraform MCP Entra groups (every tool will answer 'Not permitted')"})
+
         inner = IdentityMiddleware(create_mcp(rt).streamable_http_app(), Authenticator(settings.auth_mode, validator),
                                    on_reject=lambda path, why: audit.emit({"type": "auth_rejected", "path": path, "reason": why}),
-                                   challenge=challenge)
+                                   challenge=challenge, on_accept=accepted)
         mcp_app = inner
         if facade_app is not None:
             async def mcp_app(scope, receive, send):     # discovery / OAuth endpoints are public by design; /mcp is not
