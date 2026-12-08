@@ -166,7 +166,7 @@ expect("sign in" in (work / "out" / "what-users-do-now.md").read_text().lower(),
 for kind, want in (("plan", ["*/read"]), ("apply", ["*"]), ("applyProtected", ["*"])):
     perm = json.loads((work / "out" / f"role-{kind}.json").read_text())["properties"]["permissions"][0]
     expect(perm["actions"] == want and all(isinstance(a, str) and a for a in perm["notActions"]) and (kind == "plan") == (not perm["notActions"]), f"role {kind} sent without null/empty actions (v2.3.1 sent ['*/read', null] when started by the installer): {perm['actions']}")
-expect(len([c for c in find(az, "rest") if "PUT" in c and "/roleDefinitions/" in " ".join(c)]) == 3, "three custom roles through ARM REST")
+expect(len([c for c in find(az, "rest") if "PUT" in c and "/roleDefinitions/" in " ".join(c)]) == 4, "four custom roles through ARM REST")
 setup = (work / "out" / "agent-setup.md").read_text()
 mode = "manual" if name == "manualmode" else "dynamic"
 expect(summary["connectorAuth"] == mode, f"summary records the connector mode {mode}")

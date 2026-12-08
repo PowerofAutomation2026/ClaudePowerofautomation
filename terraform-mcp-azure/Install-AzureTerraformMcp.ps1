@@ -299,7 +299,7 @@ $script:Reuse = @{}
 $script:Resuming = ($script:State.status -eq 'failed') -and -not $Force -and -not $Uninstall -and -not $PreflightOnly
 if (-not $script:Resuming) { $script:State.done = @{} }
 $script:State.status = 'failed'      # until the last step says otherwise
-$summary = [ordered]@{ version = '2.3.9'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
+$summary = [ordered]@{ version = '2.3.10'; startedAt = (Get-Date).ToString('s'); mode = $(if ($Uninstall) { 'uninstall' } elseif ($PreflightOnly) { 'preflight' } else { 'install' }); result = 'failed' }
 $exitCode = 1
 $script:NextStep = $null
 Write-Host ''
@@ -425,7 +425,7 @@ try {
       Write-Host "   before: subscription $($e.subscriptionId), prefix $($e.prefix)      now: subscription $($script:Sub), prefix $($script:PrefixValue)" -ForegroundColor Yellow
       Write-Host "   Continuing creates a SECOND, separate set of resources. The earlier run may have left behind (subscription $($e.subscriptionId)):" -ForegroundColor Yellow
       Write-Host "     - resource groups rg-$($e.prefix) and $(@($e.environments | ForEach-Object { "rg-$($e.prefix)-$_" }) -join ', ') (locked ones carry the lock 'tfmcp-do-not-delete')" -ForegroundColor Yellow
-      Write-Host "     - custom roles 'Azure Terraform MCP Plan ($($e.prefix))', '... Apply ($($e.prefix))', '... Apply protected ($($e.prefix))'" -ForegroundColor Yellow
+      Write-Host "     - custom roles 'Azure Terraform MCP Plan ($($e.prefix))', '... Apply ($($e.prefix))', '... Apply protected ($($e.prefix))', '... State seed ($($e.prefix))'" -ForegroundColor Yellow
       Write-Host "     - Entra app registrations $($e.prefix)-api, $($e.prefix)-connector, $($e.prefix)-approval" -ForegroundColor Yellow
       Write-Host "   Remove them with:  Install.cmd -Uninstall -Prefix $($e.prefix) -SubscriptionId $($e.subscriptionId)   (it prints the commands for what it does not delete itself)" -ForegroundColor Yellow
       Write-Host "   Or continue the earlier run instead: start the installer again and answer Y to 'Continue the previous run with the same answers?'" -ForegroundColor Yellow

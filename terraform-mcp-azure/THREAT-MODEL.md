@@ -20,6 +20,7 @@ provider stores, including some secrets). 3. The decision trail (who planned, ap
  user ─ chat ─> AGENT (untrusted) ─ token aud=MCP ─> [ MCP front-end ]  read-only identity
                                                          │ can write: plans, operations, its own audit lines
                                                          │ can read : state, control (approvals, freeze, quotas)
+                                                         │ can create (never overwrite/lock/delete): an empty state blob
                                                          ▼ queue
  approver ─ browser, fresh sign-in, token aud=APPROVAL ─> [ approval service + executor ]  write identity
                                                          │ only writer of: control container, Azure resources
@@ -68,8 +69,17 @@ container, so it can forge plan metadata, queue applies and tamper deployment re
 trusts none of that: it reads approvals only from `control` (front-end: read-only), recomputes the changes from
 the binary plan with `terraform show`, compares them with the digest the approver saw, re-runs policy, and
 checks protection and quotas in `control`. Tested: forged approval, swapped plan file, plan JSON that lies.
+Since v2.3.10 it can also **create** (never overwrite, lease or delete) a blob in `tfstate` - needed to seed the
+empty state of a new deployment, because `terraform init` would otherwise have to lock and write there. It could
+abuse that to pre-create a crafted state for a deployment name that has no state yet, claiming existing resources
+so that a later plan changes or deletes them. The executor refuses to apply when the state holds resources but the
+trusted control store has no record that an apply ever ran for that deployment (`applied/<env>/<name>.json`,
+written only by the executor, removed on destroy); beyond that the plan file is still re-read, policy and quotas
+re-run, and a human approves the real changes. Tested: crafted state for a new name, for a name freed by destroy,
+with forged deployment record and history.
 **Residual:** it can read Terraform state (secrets the providers store there) and everything the read-only role
-can read; it can delete its own auto-freeze flag (not the admin freeze), corrupt its own records (availability,
+can read; it can create junk state blobs for unused names (applies for those names are refused until an
+administrator removes the blob); it can delete its own auto-freeze flag (not the admin freeze), corrupt its own records (availability,
 misleading listings) and stop writing audit lines. It could show a misleading summary to the *requester*, but
 not to the approver, whose page is rendered by the other service.
 
@@ -125,7 +135,9 @@ Microsoft's CDN (pinned version, no subresource-integrity hash).
 
 ## Known residual risks (short list)
 1. A person approves something they should not. The system can inform and slow them, not replace judgement.
-2. Terraform state is readable by the front-end identity.
+2. Terraform state is readable by the front-end identity. It can also create (not overwrite, lock or delete)
+   state blobs; the executor refuses a state with resources that no apply wrote. On the upgrade to v2.3.10 the
+   states that exist when the new executor first starts are trusted as they are.
 3. The time-box reaper destroys without a fresh approval (agreed at creation, shown on the approval page then).
 4. Self-approval environments are one stolen approval-audience session away from an apply (use only for dev).
 5. Output filtering against prompt injection is heuristic.

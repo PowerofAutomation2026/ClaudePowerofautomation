@@ -68,8 +68,8 @@ Entra: `<prefix>-api` (MCP audience; app roles viewer/requester/admin), `<prefix
 client), `<prefix>-approval` (approval audience + the page's own client id; app roles approver/admin; scope
 `approve`; optional claim `auth_time`).
 
-### Role definitions (exact JSON is written to `out/role-plan.json`, `role-apply.json`, `role-applyProtected.json`)
-Since v2.3.2 the three roles are created and updated with `az rest` (ARM `PUT .../roleDefinitions/<guid>?api-version=2022-04-01`);
+### Role definitions (exact JSON is written to `out/role-plan.json`, `role-apply.json`, `role-applyProtected.json`, `role-stateSeed.json`)
+Since v2.3.2 the roles are created and updated with `az rest` (ARM `PUT .../roleDefinitions/<guid>?api-version=2022-04-01`);
 the files hold exactly the body that is sent (`properties.permissions[0].actions / notActions`). A role with the same
 name from an earlier run is updated in place; otherwise the id is derived from the role name and subscription.
 * **Plan** - `Actions: ["*/read"]`, nothing else. Assigned to the front-end identity on each environment
@@ -82,8 +82,12 @@ name from an earlier run is updated in place; otherwise the id is derived from t
   PostgreSQL flexible servers, Cosmos DB accounts, storage accounts, AKS clusters, Log Analytics workspaces,
   Service Bus namespaces, container registries.
 
-Storage data roles: front-end = Blob Data **Reader** on `tfstate` and `control`, Contributor on `plans` and
-`audit`; executor = Blob Data Contributor on the account.
+* **State seed** (v2.3.10, data plane) - `DataActions`: `.../containers/blobs/read`, `.../containers/blobs/add/action`.
+  Assigned to the front-end identity on the `tfstate` container only: it may create a blob that does not exist
+  (the empty state of a new deployment) but cannot overwrite, lease or delete one.
+
+Storage data roles: front-end = Blob Data **Reader** on `tfstate` and `control`, plus **State seed** (create-only)
+on `tfstate`, Contributor on `plans` and `audit`; executor = Blob Data Contributor on the account.
 
 ### Parameters (new in v2.1 marked *)
 | Parameter | Meaning |

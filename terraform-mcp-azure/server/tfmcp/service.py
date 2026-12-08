@@ -22,7 +22,7 @@ from .identity import Identity
 from .sanitize import clean_error
 from .operations import Busy, OpContext, OperationEngine, OperationFailed, iso, short_etag
 from .policy import PolicyEngine, action_kind, norm_location
-from .storage import Conflict, NotFound, Store, iter_json
+from .storage import Conflict, Forbidden, NotFound, Store, iter_json
 from .terraform import (Cancelled, TerraformRunner, backend_args, prepare_workdir, public_outputs, slim_plan,
                         state_resources)
 
@@ -100,6 +100,8 @@ class Service:
                 # the TTL reaper (a privileged job) plans its own destroys; user plans are never adopted here
                 engine.register("plan", self._op_plan, retryable=True, adopt=False)
         engine.accept("plan", "drift", "apply")
+        if settings.process_role in ("approval", "all"):
+            self._baseline_state_markers()
 
     # ================================================================== access control (server-side, per call)
     def roles_of(self, identity: Identity) -> set[str]:
@@ -193,7 +195,113 @@ class Service:
             except Exception as e:  # noqa: BLE001 - notifications are best effort
                 self.audit.emit({"type": "notify_failed", "error": str(e)[:300]})
 
-    def _init(self, wd: pathlib.Path, template: str, env: EnvironmentConfig, deployment: str, tfvars: dict, ctx: OpContext) -> None:
+    # ---- Terraform state: seeding (front-end, create-only) and provenance (executor) -------------------------
+    @staticmethod
+    def _applied_key(env: str, deployment: str) -> str:
+        """Control-store marker (only the executor identity can write it): this state was written by an apply."""
+        return f"applied/{env}/{deployment}.json"
+
+    @staticmethod
+    def _empty_state() -> bytes:
+        """What Terraform itself writes for a new state, with a lineage of its own. ``terraform_version`` is left
+        out on purpose (optional in the format), so the seed never depends on the Terraform version in the image."""
+        return json.dumps({"version": 4, "serial": 0, "lineage": str(uuid.uuid4()), "outputs": {}, "resources": [],
+                           "check_results": None}, indent=2).encode()
+
+    def _seed_state(self, env: str, deployment: str) -> None:
+        """Make sure the state blob exists before ``terraform init`` in a planning process.
+
+        When the blob is missing, the azurerm backend creates it during init: it takes a lease and writes an empty
+        state (``-lock=false`` does not prevent that). The front-end identity must never lock or overwrite state, so
+        it gets a create-only permission instead and puts a valid empty state (serial 0, new lineage) with
+        ``If-None-Match: *``. Terraform then finds a state and init + ``plan -lock=false`` only read."""
+        key = self._state_key(env, deployment)
+        missing_role = (f"The server's planning identity cannot create the empty Terraform state '{key}' in the 'tfstate' "
+                        "container (HTTP 403). It needs the custom role 'Azure Terraform MCP State seed (<prefix>)' "
+                        "(read + create-only blob access) on that container. Ask the administrator to re-run Install.cmd, "
+                        "which creates and assigns the role; a new role assignment can take a few minutes to become "
+                        "active, then plan again.")
+        try:
+            if self.state.exists(key):
+                return
+            try:
+                self.state.put(key, self._empty_state(), if_none_match=True)
+            except Conflict:
+                return                      # another replica (or an apply) created it first
+            except Forbidden:
+                if self.state.exists(key):  # create-only permission: writing an existing blob is refused, which is fine
+                    return
+                raise
+        except Forbidden:
+            self.audit.emit({"type": "state_seed_refused", "environment": env, "deployment": deployment})
+            raise OperationFailed(missing_role) from None
+        self.audit.emit({"type": "state_seeded", "environment": env, "deployment": deployment})
+
+    def _baseline_state_markers(self) -> bool:
+        """One time, in the executor: every state that already holds resources when this version first starts was
+        written by an apply (until now nothing else could write to the state container), so it gets its marker."""
+        try:
+            if self.control.exists("applied-baseline.json"):
+                return True
+            marked = 0
+            for key in self.state.list(""):
+                m = re.fullmatch(r"([^/]+)/([^/]+)\.tfstate", key)
+                if not m:
+                    continue
+                try:
+                    if not json.loads(self.state.get(key)[0]).get("resources"):
+                        continue
+                except NotFound:
+                    continue
+                except (ValueError, AttributeError):
+                    pass                    # unreadable: it predates this version, keep it usable
+                try:
+                    self.control.put_json(self._applied_key(m.group(1), m.group(2)), {"at": self.clock(), "baseline": True},
+                                          if_none_match=True)
+                    marked += 1
+                except Conflict:
+                    pass
+            self.control.put_json("applied-baseline.json", {"at": self.clock(), "states": marked})
+            self.audit.emit({"type": "state_baseline", "states": marked})
+            return True
+        except Exception as e:  # noqa: BLE001 - storage not reachable yet: retried before the next apply
+            self.audit.emit({"type": "state_baseline_failed", "error": str(e)[:300]})
+            return False
+
+    def _check_state_provenance(self, env: str, deployment: str) -> None:
+        """Executor, before every apply: a state that holds resources must have been written by an earlier apply.
+        The front-end can create (never overwrite) a state blob; this refuses one it filled with resources."""
+        if not self._baseline_state_markers():
+            raise OperationFailed("The executor could not verify the Terraform state history (storage not reachable). Try again.")
+        key = self._state_key(env, deployment)
+        try:
+            raw = self.state.get(key)[0]
+        except NotFound:
+            # create it here, so that the blob exists from now on: the front-end can create but never replace a state,
+            # which closes the gap between this check and terraform apply
+            try:
+                self.state.put(key, self._empty_state(), if_none_match=True)
+                return
+            except Conflict:
+                raw = self.state.get(key)[0]
+        try:
+            doc = json.loads(raw)
+            empty = isinstance(doc, dict) and not doc.get("resources")
+        except ValueError:
+            empty = False
+        if empty or self.control.exists(self._applied_key(env, deployment)):
+            return
+        self.audit.emit({"type": "apply_refused", "environment": env, "deployment": deployment,
+                         "reason": "state holds resources but no apply ever ran for this deployment"})
+        raise OperationFailed(f"The Terraform state for '{deployment}' in '{env}' already contains resources, but no apply "
+                              "has ever run for this deployment. The state was not written by this system's executor; "
+                              "refusing to apply. An administrator must inspect (and remove) the state blob "
+                              f"'{self._state_key(env, deployment)}' in the 'tfstate' container.")
+
+    def _init(self, wd: pathlib.Path, template: str, env: EnvironmentConfig, deployment: str, tfvars: dict, ctx: OpContext,
+              *, seed: bool = False) -> None:
+        if seed:
+            self._seed_state(env.name, deployment)
         prepare_workdir(wd, self.catalog.path(template), self.catalog.common_file(), tfvars)
         ctx.progress("terraform init")
         code, out = self.tf.run(["init", "-input=false", "-no-color", "-reconfigure", "-lockfile=readonly",
@@ -394,7 +502,7 @@ class Service:
         plan_id = p["plan_id"]
         with tempfile.TemporaryDirectory(prefix="tfmcp-") as d:
             wd = pathlib.Path(d)
-            self._init(wd, p["template"], env, p["deployment"], p["tfvars"], ctx)
+            self._init(wd, p["template"], env, p["deployment"], p["tfvars"], ctx, seed=True)
             ctx.progress("terraform plan")
             args = ["plan", "-input=false", "-no-color", "-lock=false", "-out=tfplan", "-detailed-exitcode"]
             code, out = self.tf.run(args + (["-destroy"] if p["destroy"] else []), wd, cancel=ctx.cancel)
@@ -631,6 +739,7 @@ class Service:
             tfplan = self.data.get(f"plans/{plan_id}/tfplan")[0]
             if hashlib.sha256(tfplan).hexdigest() != meta["tfplan_sha256"]:
                 raise OperationFailed("The saved plan file does not match its recorded checksum. Refusing to apply; plan again.")
+            self._check_state_provenance(env.name, name)
             with tempfile.TemporaryDirectory(prefix="tfmcp-") as d:
                 wd = pathlib.Path(d)
                 self._init(wd, meta["template"], env, name, meta["tfvars"], ctx)
@@ -656,6 +765,8 @@ class Service:
                                      "destroy": meta["destroy"], "user": actor.get("name"), "user_oid": actor.get("oid"),
                                      "reason": str(e)[:300]})
                     raise OperationFailed("Cannot apply: " + str(e)) from None
+                # from here on the state belongs to an apply (trusted store; the front-end cannot write it)
+                self.control.put_json(self._applied_key(env.name, name), {"at": self.clock(), "plan_id": plan_id})
                 ctx.progress("terraform apply")
                 code, out = self.tf.run(["apply", "-input=false", "-no-color", "-lock-timeout=120s", "tfplan"], wd, cancel=ctx.cancel)
                 outputs, resources = {}, []
@@ -723,6 +834,7 @@ class Service:
             if ok and rec:
                 rec.update(status="destroyed", destroyed_at=iso(now), destroyed_by=actor)
                 self.data.put_json(key, rec)
+                self.control.delete(self._applied_key(env, name))      # marker first: a freed name starts untrusted again
                 self.state.delete(self._state_key(env, name))
                 self.data.delete(f"drift/{env}/{name}.json")
             elif rec:
@@ -871,6 +983,11 @@ class Service:
         p = op["params"]
         env = self._env(p["environment"])
         rec = self._deployment(env.name, p["deployment"])
+        if not self.state.exists(self._state_key(env.name, p["deployment"])):
+            # never seed here: an empty state would report "no drift" for a deployment whose state was lost
+            raise OperationFailed(f"The Terraform state of '{p['deployment']}' in '{env.name}' is missing, so drift cannot be "
+                                  "checked. Plan the deployment again to see what Terraform would create, or ask an "
+                                  "administrator to restore the state blob (versions are kept for 30 days).")
         with tempfile.TemporaryDirectory(prefix="tfmcp-") as d:
             wd = pathlib.Path(d)
             self._init(wd, rec["template"], env, p["deployment"], rec["tfvars"], ctx)
@@ -991,6 +1108,7 @@ class Service:
                             doc.update(status="destroyed", destroyed_at=iso(now), destroyed_by=identity.public())
                             return doc
                         self.data.update_json(key, close)
+                        self.control.delete(self._applied_key(env.name, name))
                         self.state.delete(self._state_key(env.name, name))
                     report["destroyed"].append(ref)
                     self.notify({"type": "ttl_reaped", "environment": env.name, "deployment": name, "owner": rec.get("owner"),

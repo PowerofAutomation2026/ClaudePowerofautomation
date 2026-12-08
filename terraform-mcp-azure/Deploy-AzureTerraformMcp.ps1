@@ -223,6 +223,7 @@ and the custom roles (after their resource groups are gone):
   az role definition delete --name "Azure Terraform MCP Plan ($Prefix)" --custom-role-only true
   az role definition delete --name "Azure Terraform MCP Apply ($Prefix)" --custom-role-only true
   az role definition delete --name "Azure Terraform MCP Apply protected ($Prefix)" --custom-role-only true
+  az role definition delete --name "Azure Terraform MCP State seed ($Prefix)" --custom-role-only true
 "@ -ForegroundColor Yellow
   foreach ($n in "$Prefix-api", "$Prefix-connector", "$Prefix-approval") {
     $id = Invoke-AzCli ad app list --display-name $n --query '[0].appId' -o tsv
@@ -350,11 +351,11 @@ $protectedDeletes = @('Microsoft.KeyVault/vaults/delete', 'Microsoft.Sql/servers
   'Microsoft.ContainerService/managedClusters/delete', 'Microsoft.OperationalInsights/workspaces/delete', 'Microsoft.ServiceBus/namespaces/delete',
   'Microsoft.ContainerRegistry/registries/delete')
 # ARM shape (properties.permissions[...]) - exactly what is sent; no dependency on how the CLI reads a role file.
-function New-RoleBody([string] $Name, [string] $Description, [object[]] $Actions, [object[]] $NotActions) {
+function New-RoleBody([string] $Name, [string] $Description, [object[]] $Actions, [object[]] $NotActions, [object[]] $DataActions = @(), [string[]] $AssignableScopes = $scopes) {
   $clean = { param($list) , [string[]]@($list | Where-Object { $null -ne $_ -and "$_".Trim() } | ForEach-Object { "$_".Trim() } | Select-Object -Unique) }
   $body = [ordered]@{ properties = [ordered]@{ roleName = $Name; description = $Description; type = 'CustomRole'
-      permissions = @([ordered]@{ actions = (& $clean $Actions); notActions = (& $clean $NotActions); dataActions = [string[]]@(); notDataActions = [string[]]@() })
-      assignableScopes = [string[]]@($scopes) } }
+      permissions = @([ordered]@{ actions = (& $clean $Actions); notActions = (& $clean $NotActions); dataActions = (& $clean $DataActions); notDataActions = [string[]]@() })
+      assignableScopes = [string[]]@($AssignableScopes) } }
   if ($body.properties.permissions[0].actions.Count -eq 0) { throw "Role '$Name' would have no actions - refusing to send it." }
   $body
 }
@@ -362,6 +363,12 @@ $roleDefinitions = [ordered]@{
   plan = New-RoleBody "Azure Terraform MCP Plan ($Prefix)" 'Read-only: lets the MCP front-end run terraform plan / refresh. No write, delete or action permissions.' (@('*/read') + @($PlanRoleExtraActions)) @()
   apply = New-RoleBody "Azure Terraform MCP Apply ($Prefix)" 'Contributor-like for approved applies, without Microsoft.Authorization writes (roles, locks, policy) and without resource group deletion.' @('*') $neverActions
   applyProtected = New-RoleBody "Azure Terraform MCP Apply protected ($Prefix)" 'As the Apply role, and additionally cannot delete data-bearing resource types. Used for locked (production) environments.' @('*') ($neverActions + $protectedDeletes)
+  # Data plane, tfstate container only: read blobs and CREATE a blob that does not exist yet (Put Blob for a new blob is
+  # authorized by blobs/add/action). Without blobs/write and blobs/delete the front-end cannot overwrite, lease (lock) or
+  # delete a state. Needed because terraform init creates a missing state blob; the server seeds an empty one instead.
+  stateSeed = New-RoleBody "Azure Terraform MCP State seed ($Prefix)" 'Terraform state container: read blobs and create a blob that does not exist yet (the empty state of a new deployment). Cannot overwrite, lease or delete a blob.' `
+    @('Microsoft.Storage/storageAccounts/blobServices/containers/read') @() `
+    @('Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read', 'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action') @("/subscriptions/$SubscriptionId")
 }
 function Get-StableGuid([string] $Text) {
   # the same input always gives the same id, so a re-run updates the role in place
@@ -392,7 +399,8 @@ foreach ($k in @($roleDefinitions.Keys)) {
 $containerScope = { param($c) "$saId/blobServices/default/containers/$c" }
 Grant-Role $planMi.principalId 'AcrPull' $acrId
 Grant-Role $applyMi.principalId 'AcrPull' $acrId
-Grant-Role $planMi.principalId 'Storage Blob Data Reader' (& $containerScope 'tfstate')        # plans never lock or write state
+Grant-Role $planMi.principalId 'Storage Blob Data Reader' (& $containerScope 'tfstate')        # plans never lock or overwrite state
+Grant-Role $planMi.principalId $roleDefinitions.stateSeed.properties.roleName (& $containerScope 'tfstate')   # ... but may create the empty state of a new deployment
 Grant-Role $planMi.principalId 'Storage Blob Data Reader' (& $containerScope 'control')        # approvals, freeze, quotas: read-only
 Grant-Role $planMi.principalId 'Storage Blob Data Contributor' (& $containerScope 'plans')
 Grant-Role $planMi.principalId 'Storage Blob Data Contributor' (& $containerScope 'audit')

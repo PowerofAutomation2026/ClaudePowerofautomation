@@ -109,17 +109,21 @@ expect(plan_pid != apply_pid, "two principals")
 plan_roles = {(r, sc.rsplit("/", 1)[-1]) for (r, sc), pid in assignee.items() if pid == plan_pid}
 expect(not any(r in ("Contributor", "Owner") or r.startswith("Azure Terraform MCP Apply") for r, _ in plan_roles), f"front-end identity has no write role: {plan_roles}")
 expect(("Storage Blob Data Reader", "tfstate") in plan_roles and ("Storage Blob Data Reader", "control") in plan_roles, "front-end: read-only on state and control")
+seed_scopes = sorted(sc for r, sc in plan_roles if r.startswith("Azure Terraform MCP State seed"))
+expect(seed_scopes == ["tfstate"], f"front-end: create-only state seed role on the tfstate container and nowhere else: {seed_scopes}")
+expect(not any(r.startswith("Azure Terraform MCP State seed") for (r, _), pid in assignee.items() if pid != plan_pid), "only the front-end identity gets the state seed role")
+expect(not any(r == "Storage Blob Data Contributor" and sc in ("tfstate", "control") for r, sc in plan_roles), "front-end has no blob write role on state or control")
 expect(("Storage Blob Data Contributor", "plans") in plan_roles and ("Storage Blob Data Contributor", "control") not in plan_roles, "front-end cannot write approvals")
 expect(not any(r[0] in ("Contributor", "Owner", "User Access Administrator") for r in roles), "built-in Contributor/Owner are not used at all")
-for kind in ("plan", "apply", "applyProtected"):
+for kind in ("plan", "apply", "applyProtected", "stateSeed"):
     d = json.loads((work / "out" / f"role-{kind}.json").read_text())["properties"]
     expect(d["type"] == "CustomRole" and d["roleName"].startswith("Azure Terraform MCP") and d["assignableScopes"] and all(sc.startswith("/subscriptions/") for sc in d["assignableScopes"]), f"role file {kind}")
     expect(len(d["permissions"]) == 1 and set(d["permissions"][0]) == {"actions", "notActions", "dataActions", "notDataActions"}, f"role file {kind}: ARM permissions shape")
     expect(d["permissions"][0]["actions"] and all(isinstance(a, str) and a.strip() for p in ("actions", "notActions") for a in d["permissions"][0][p]), f"role {kind}: no empty or null action")
 role_puts = [c for c in find("rest") if "PUT" in c and "/providers/Microsoft.Authorization/roleDefinitions/" in opt(c, "--url")]
-expect(len(role_puts) == 3 and all("api-version=2022-04-01" in opt(c, "--url") and opt(c, "--body").startswith("@") and "role-" in opt(c, "--body") for c in role_puts), f"three custom roles sent through ARM REST with the out/role-*.json bodies: {len(role_puts)}")
+expect(len(role_puts) == 4 and all("api-version=2022-04-01" in opt(c, "--url") and opt(c, "--body").startswith("@") and "role-" in opt(c, "--body") for c in role_puts), f"four custom roles sent through ARM REST with the out/role-*.json bodies: {len(role_puts)}")
 role_ids = [opt(c, "--url").split("/roleDefinitions/")[1].split("?")[0] for c in role_puts]
-expect(len(set(role_ids)) == 3 and all(re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", i) for i in role_ids), f"role ids are GUIDs: {role_ids}")
+expect(len(set(role_ids)) == 4 and all(re.fullmatch(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", i) for i in role_ids), f"role ids are GUIDs: {role_ids}")
 expect(not find("role", "definition", "create") and not find("role", "definition", "update"), "the CLI's role-file parser is not used")
 plan_def = json.loads((work / "out" / "role-plan.json").read_text())["properties"]["permissions"][0]
 apply_def = json.loads((work / "out" / "role-apply.json").read_text())["properties"]["permissions"][0]
@@ -127,6 +131,14 @@ prot_def = json.loads((work / "out" / "role-applyProtected.json").read_text())["
 plan_def, apply_def, prot_def = ({"Actions": d["actions"], "NotActions": d["notActions"]} for d in (plan_def, apply_def, prot_def))
 expect(apply_def["Actions"] == ["*"] and prot_def["Actions"] == ["*"] and apply_def["NotActions"] and prot_def["NotActions"], "apply roles have NotActions")
 expect(plan_def["Actions"] == ["*/read"] and plan_def["NotActions"] == [], "plan role is read-only")
+BLOBS = "Microsoft.Storage/storageAccounts/blobServices/containers/blobs/"
+seed_role = json.loads((work / "out" / "role-stateSeed.json").read_text())["properties"]
+seed_def = seed_role["permissions"][0]
+expect(seed_def["dataActions"] == [BLOBS + "read", BLOBS + "add/action"] and seed_def["notDataActions"] == [], f"state seed role: read + create-only data actions (no blobs/write, no blobs/delete): {seed_def['dataActions']}")
+expect(seed_def["actions"] == ["Microsoft.Storage/storageAccounts/blobServices/containers/read"] and seed_def["notActions"] == [], "state seed role: no management-plane write")
+expect(len(seed_role["assignableScopes"]) == 1, "state seed role is assignable in the MCP subscription only")
+for kind in ("plan", "apply", "applyProtected"):
+    expect(json.loads((work / "out" / f"role-{kind}.json").read_text())["properties"]["permissions"][0]["dataActions"] == [], f"role {kind} has no data actions")
 for needed in ("Microsoft.Authorization/*/Write", "Microsoft.Authorization/*/Delete", "Microsoft.Resources/subscriptions/resourceGroups/delete"):
     expect(needed in apply_def["NotActions"] and needed in prot_def["NotActions"], f"apply roles exclude {needed}")
 expect("Microsoft.Sql/servers/databases/delete" in prot_def["NotActions"] and "Microsoft.Sql/servers/databases/delete" not in apply_def["NotActions"], "protected role blocks data deletes")

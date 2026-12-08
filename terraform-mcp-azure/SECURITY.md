@@ -8,6 +8,8 @@ locally signed tokens; none has been confirmed against live Entra ID / Azure. Re
 |---|---|
 | No apply/destroy without a human decision outside the agent | approval service (`tfmcp/approvals.py`, `approval_app.py`) + executor (`service._op_apply`) |
 | Front-end cannot change Azure or approve | Azure RBAC: custom read-only role; `control` container read-only for its identity |
+| Front-end cannot overwrite, lock or delete Terraform state; it can only create the empty state of a new deployment (v2.3.10) | Azure RBAC on the `tfstate` container: `Storage Blob Data Reader` + custom role `State seed` (`blobs/read`, `blobs/add/action`; no `blobs/write`, no `blobs/delete`) - `out/role-stateSeed.json`; server: `service._seed_state` (`If-None-Match: *`) |
+| A state that holds resources is only applied to if an earlier apply wrote it (v2.3.10) | executor: `service._check_state_provenance`, marker `applied/<env>/<deployment>.json` in the trusted control store |
 | Apply identity cannot grant roles, remove locks, change policy, delete resource groups (or prod data resources) | custom role definitions (`out/role-*.json`, defined in the deploy script) |
 | Production resource groups and the MCP's own resource group cannot be deleted | CanNotDelete locks |
 | Tagged `protected=true` resources cannot be deleted | Azure Policy `denyAction` (`-EnableDenyDeletePolicy`) |
@@ -16,6 +18,48 @@ locally signed tokens; none has been confirmed against live Entra ID / Azure. Re
 | Roles and per-user visibility | `service.roles_of`, `_need`, `_sees`, `_owns` |
 | Untrusted output and log scrubbing | `tfmcp/sanitize.py` |
 | Template/policy integrity | `tfmcp/integrity.py`, `integrity.json` |
+
+## Terraform state: what the front-end may do (changed in v2.3.10)
+Until v2.3.9 the front-end identity was read-only on the `tfstate` container. That broke the first plan of every new
+deployment: when the state blob does not exist, the Terraform azurerm backend creates it during `terraform init`
+(it takes a lease and writes an empty state; `-lock=false` does not change that), which the read-only identity is
+refused (403). Planning against a local backend is not an option, because a saved plan carries its backend
+configuration and the executor applies exactly that file.
+
+Now the server creates the blob itself before `init`: a valid, empty Terraform state (version 4, serial 0, a new
+lineage, no resources) with `If-None-Match: *`. With a state present, `init`, `plan -lock=false` and `show` only
+read (checked against Terraform 1.9.8: one List Blobs and Get Blob calls, no Put, no Lease). For that single write
+the front-end identity has the custom role **Azure Terraform MCP State seed (`<prefix>`)** on the `tfstate`
+container only:
+`Microsoft.Storage/storageAccounts/blobServices/containers/blobs/read` and `.../blobs/add/action`.
+Per Microsoft's documentation, Put Blob for a blob that does not exist is authorized by `blobs/add/action`;
+overwriting an existing blob, Lease Blob (the Terraform lock) and Put Block List need `blobs/write`, and Delete
+Blob needs `blobs/delete` - the front-end has neither. (Like every Azure control here: taken from the
+documentation and tested with fakes; confirm in your sandbox that a second upload to the same state key by the
+front-end identity is refused.)
+
+What this adds to a **compromised front-end**: it could create a state blob with content of its choice for a
+deployment name that has no state yet (a new name, or a name freed by a destroy). It still cannot touch an existing
+state. A crafted state could claim that existing Azure resources in the environment's resource group belong to
+the new deployment, so that the plan would change or delete them. Bounds:
+* the executor refuses to apply when the state contains resources but no apply ever ran for that deployment. The
+  proof is a marker in the `control` container (`applied/<env>/<deployment>.json`), written by the executor right
+  before `terraform apply` and removed after a successful destroy; the front-end cannot write `control`, so forged
+  deployment records or history in `plans` do not help. A legitimately seeded state has no resources and passes;
+  if no state blob exists at that moment, the executor creates the empty one itself first, so nothing can be
+  created in its place between the check and `terraform apply`;
+* independently, the executor still derives the real changes from the plan file (`terraform show -json`), re-runs
+  policy and delete quotas, and a human approves exactly those changes on the approval page - a crafted state
+  cannot hide a delete or an update;
+* the apply identity only reaches the environment resource groups; blob versioning keeps 30 days of state history.
+
+Upgrade note: the first time a v2.3.10 executor starts, it gives the marker to every state that already contains
+resources (until then nothing but the executor could write `tfstate`). This is trust-on-first-start: the installer
+assigns the new role a few minutes before the new executor starts, so a front-end that was *already* compromised
+at upgrade time could slip a crafted state into that window. Residual: a compromised front-end can create junk or
+crafted state blobs for unused names; the result is a refused apply (denial of service for that name, audit event
+`apply_refused`) until an administrator deletes the blob. If the role is missing, plans for new deployments fail
+with an error that names the role and the fix (re-run `Install.cmd`).
 
 ## Approval: who clicks (changed in v2.3.7)
 Every apply and destroy still needs a decision **outside the agent**: one click on the approval page, after a fresh

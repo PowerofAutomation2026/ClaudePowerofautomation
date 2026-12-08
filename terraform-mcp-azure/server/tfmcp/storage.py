@@ -22,6 +22,10 @@ class Conflict(RuntimeError):
     """A conditional write lost the race (ETag mismatch, or the key already exists)."""
 
 
+class Forbidden(RuntimeError):
+    """The storage service refused the call (HTTP 403): this process's identity lacks the data-plane role."""
+
+
 class Store:
     """Interface. ``put`` returns the new ETag; ``get`` returns ``(bytes, etag)``."""
 
@@ -143,6 +147,16 @@ class BlobStore(Store):
                 pass
         return cls(client)
 
+    def exists(self, key):
+        from azure.core.exceptions import HttpResponseError
+
+        try:
+            return bool(self._c.get_blob_client(key).exists())     # HEAD: no download
+        except HttpResponseError as e:
+            if e.status_code == 403:
+                raise Forbidden(f"{key}: {getattr(e, 'error_code', None) or 'forbidden'}") from e
+            raise
+
     def get(self, key):
         from azure.core.exceptions import ResourceNotFoundError
 
@@ -154,7 +168,7 @@ class BlobStore(Store):
 
     def put(self, key, data, *, if_match=None, if_none_match=False):
         from azure.core import MatchConditions
-        from azure.core.exceptions import ResourceExistsError, ResourceModifiedError
+        from azure.core.exceptions import HttpResponseError, ResourceExistsError, ResourceModifiedError
 
         if isinstance(data, str):
             data = data.encode()
@@ -167,6 +181,10 @@ class BlobStore(Store):
             return self._c.get_blob_client(key).upload_blob(data, **kwargs)["etag"]
         except (ResourceExistsError, ResourceModifiedError) as e:
             raise Conflict(key) from e
+        except HttpResponseError as e:
+            if e.status_code == 403:
+                raise Forbidden(f"{key}: {getattr(e, 'error_code', None) or 'forbidden'}") from e
+            raise
 
     def delete(self, key, *, if_match=None):
         from azure.core import MatchConditions
