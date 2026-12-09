@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Ask, Approve, Apply</title>
+<meta name="claude:search" content="A long-form blog post about Azure Terraform MCP, a server that lets a Copilot Studio agent plan Azure infrastructure with Terraform while a human approves every change on a separate page. It shows illustrated screenshots of the installer, the chat, the approval page and the apply status, the security layers, deployment steps and the real bugs fixed on the way. Reads like an engineering datasheet: cobalt title strip, white page, dense panels.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical blog post read by admins and architects
+   IDEA an engineering datasheet for a pipeline: chat in, Azure out, with a human gate in the middle
+   PICTURE the five-station route (ask, plan, approve, apply, Azure) with live mock UI at each station
+   COLOUR white ground, near-black ink, cobalt #1240e0 strip and marks, pale #eef2ff zones, green for pass, red for the gate
+   TYPE Space Grotesk 600 display + Inter text, JetBrains Mono in mock terminals
+   LAYOUT cobalt title strip, then the route full width (5 columns laptop, stacked list phone), then alternating text and mockup bands */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0a0d18);--ink:light-dark(#0b1020,#e9ecf8);--muted:light-dark(#475069,#a9b1cb);--cobalt:light-dark(#1240e0,#7d97ff);--strip:#1240e0;--pale:light-dark(#eef2ff,#131a35);--line:light-dark(#d5dbf0,#27304f);--ok:light-dark(#0a7a3c,#5fd796);--gate:light-dark(#b3261e,#ff8a80);--card:light-dark(#ffffff,#10152b);--term:#0b1020;--termink:#dfe5ff}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{background:var(--bg);color:var(--ink);font:17px/1.6 Inter,system-ui,sans-serif;overflow-x:clip;margin:0}
+a{color:var(--cobalt);text-underline-offset:3px}
+a:focus-visible,button:focus-visible,summary:focus-visible{outline:3px solid var(--cobalt);outline-offset:3px;border-radius:4px}
+.skip{position:absolute;left:-999px;top:0;background:var(--ink);color:var(--bg);padding:10px 14px;z-index:9}
+.skip:focus{left:16px;top:calc(env(safe-area-inset-top,0px) + 8px)}
+.band{padding-block:clamp(32px,5vw,72px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.read{max-width:68ch}
+h1,h2,h3{font-family:"Space Grotesk",Inter,system-ui,sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.08;margin:0}
+h1{font-size:clamp(38px,6.4vw,64px)}
+h2{font-size:clamp(28px,3.6vw,40px);margin-bottom:14px}
+h3{font-size:21px;margin-bottom:6px}
+p{margin:0 0 14px}
+.hero{background:var(--strip);color:#fff;margin-top:calc(-1*env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + clamp(40px,6vw,80px))}
+.hero .wrap{display:grid;gap:28px;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);align-items:end}
+.hero p.lede{font-size:clamp(18px,1.8vw,21px);max-width:44ch;margin-top:18px;color:#e6ebff}
+.byline{font-size:15px;color:#cdd7ff;margin-top:14px}
+.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1px;background:rgba(255,255,255,.28);border:1px solid rgba(255,255,255,.28)}
+.facts div{background:var(--strip);padding:14px 16px}
+.facts b{display:block;font:600 30px/1 "Space Grotesk",sans-serif;white-space:nowrap}
+.facts span{font-size:14px;color:#dbe3ff}
+.route{background:var(--pale)}
+.stations{list-style:none;margin:22px 0 0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:14px;counter-reset:st}
+.stations li{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px;position:relative;display:flex;flex-direction:column;gap:10px}
+.stations li.gate{border:2px solid var(--gate)}
+.stations .who{font-size:14px;color:var(--muted)}
+.stations li:not(:last-child)::after{content:"";position:absolute;right:-13px;top:38px;width:12px;height:2px;background:var(--cobalt)}
+.mini{font-size:14px;line-height:1.45;border-radius:8px;padding:10px 12px;background:var(--pale)}
+.bubble{background:var(--cobalt);color:#fff;border-radius:14px 14px 4px 14px;padding:8px 12px;font-size:14px;align-self:flex-end}
+:root .bubble{background:#1240e0}
+.pill{display:inline-block;font-size:13px;font-weight:600;padding:2px 9px;border-radius:99px;white-space:nowrap}
+.pass{background:color-mix(in srgb,var(--ok) 15%,transparent);color:var(--ok)}
+.stop{background:color-mix(in srgb,var(--gate) 14%,transparent);color:var(--gate)}
+.btn{display:inline-block;background:#1240e0;color:#fff;border-radius:8px;padding:8px 12px;font-weight:600;font-size:14px;text-align:center}
+.split{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.1fr);gap:clamp(24px,4vw,56px);align-items:start}
+.split.flip>.text{order:2}
+figure{margin:0}
+figcaption{font-size:14px;color:var(--muted);margin-top:10px}
+.window{border:1px solid var(--line);border-radius:12px;overflow:hidden;background:var(--card);box-shadow:0 1px 0 var(--line)}
+.bar{display:flex;align-items:center;gap:8px;padding:9px 12px;border-bottom:1px solid var(--line);font-size:13px;color:var(--muted);background:var(--pale)}
+.dots{display:flex;gap:5px}.dots i{width:9px;height:9px;border-radius:50%;background:var(--line);display:block}
+.url{overflow-wrap:anywhere}
+.term{background:var(--term);color:var(--termink);font:13.5px/1.55 "JetBrains Mono",ui-monospace,monospace;padding:14px 16px;overflow-x:auto;margin:0;white-space:pre}
+.term .g{color:#6ee7a2}.term .c{color:#8fa8ff}.term .d{color:#9aa3c2}.term .w{color:#ffd479}
+.chat{padding:16px;display:flex;flex-direction:column;gap:12px}
+.msg{max-width:88%;font-size:15px}
+.msg.me{align-self:flex-end;background:#1240e0;color:#fff;border-radius:16px 16px 4px 16px;padding:9px 14px}
+.msg.bot{background:var(--pale);border-radius:16px 16px 16px 4px;padding:12px 14px}
+.msg.bot b{font-family:"Space Grotesk",sans-serif}
+.kv{display:grid;grid-template-columns:auto minmax(0,1fr);gap:4px 14px;font-size:14px;margin:8px 0}
+.kv dt{color:var(--muted)}.kv dd{margin:0}
+.input{margin:0 16px 16px;border:1px solid var(--line);border-radius:10px;padding:10px 12px;color:var(--muted);font-size:14px}
+.approve{padding:18px}
+.approve h3{font-size:24px}
+.approve ul{margin:8px 0 12px;padding-left:20px;font-size:15px}
+.approve .row{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.ghost{display:inline-block;border:1px solid var(--line);border-radius:8px;padding:8px 12px;font-weight:600;font-size:14px}
+.layers{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;margin-top:22px}
+.layers div{border-top:3px solid var(--cobalt);padding-top:12px}
+.layers p{font-size:15px;color:var(--muted);margin:0}
+.steps{counter-reset:s;list-style:none;padding:0;margin:20px 0 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.steps li{counter-increment:s;background:var(--pale);border-radius:10px;padding:18px}
+.steps li::before{content:counter(s);display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:#1240e0;color:#fff;font:600 17px "Space Grotesk",sans-serif;margin-bottom:10px}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.88em;background:var(--pale);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.fixes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:20px}
+.fixes article{border:1px solid var(--line);border-radius:10px;padding:16px}
+.fixes .sym{font-family:"JetBrains Mono",monospace;font-size:13px;color:var(--gate);overflow-wrap:anywhere;display:block;margin-bottom:8px}
+.fixes p{font-size:15px;margin:0}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:10px 12px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-weight:600}
+.end{background:var(--strip);color:#fff}
+.end a{color:#fff}
+.end .btn{background:#fff;color:#1240e0}
+.prompts{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.prompts span{border:1px solid var(--line);border-radius:99px;padding:6px 14px;font-size:15px}
+footer{font-size:14px;color:var(--muted)}
+@media(max-width:980px){.stations{grid-template-columns:minmax(0,1fr)}.stations li:not(:last-child)::after{right:auto;left:30px;top:auto;bottom:-13px;width:2px;height:12px}.layers{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:820px){.hero .wrap,.split{grid-template-columns:minmax(0,1fr)}.split.flip>.text{order:0}.steps{grid-template-columns:minmax(0,1fr)}.fixes{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){.layers{grid-template-columns:minmax(0,1fr)}table{font-size:14px}th,td{padding:8px 6px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:grid;grid-template-columns:7.5em minmax(0,1fr);gap:10px;border:0;padding:4px 0}.stack td::before{content:attr(data-l);color:var(--muted);font-size:13px}}
+@media(prefers-reduced-motion:no-preference){.gate .btn{animation:pulse 2.4s ease-in-out infinite}@keyframes pulse{50%{box-shadow:0 0 0 6px color-mix(in srgb,#1240e0 25%,transparent)}}}
+</style>
+
+<a class="skip" href="#main">Skip to the article</a>
+
+<header class="band hero">
+  <div class="wrap">
+    <div>
+      <h1>Ask, Approve, Apply: Azure Terraform from a Copilot Studio chat</h1>
+      <p class="lede">Azure Terraform MCP lets a Copilot Studio agent plan real Azure infrastructure with Terraform. Nothing changes until a person signs in on a separate page and clicks Approve.</p>
+      <p class="byline">Version 2.3.11 · open source · runs in your own Azure subscription</p>
+    </div>
+    <div class="facts" role="list" aria-label="At a glance">
+      <div role="listitem"><b>1 file</b><span>Install.cmd sets up Azure, Entra and Power Platform</span></div>
+      <div role="listitem"><b>2 identities</b><span>read-only for plans, separate one for apply</span></div>
+      <div role="listitem"><b>1 click</b><span>human approval, never inside the chat</span></div>
+      <div role="listitem"><b>0 secrets</b><span>pasted into Copilot Studio: Dynamic discovery sign-in</span></div>
+    </div>
+  </div>
+</header>
+
+<main id="main">
+<section class="band route" aria-labelledby="route-h">
+  <div class="wrap">
+    <h2 id="route-h">From a sentence to a running resource, with a person in the middle</h2>
+    <p class="read">Every request takes the same five steps. The agent can do the first two on its own. Only a person can do the third, and only the third unlocks the fourth.</p>
+    <ol class="stations">
+      <li><h3>You ask</h3><span class="who">Copilot Studio chat</span><span class="bubble">Create a network security group called web-prod</span></li>
+      <li><h3>It plans</h3><span class="who">MCP server, read-only identity</span><div class="mini">+ 1 to create, 0 to change, 0 to destroy<br>Cost: about $0.00 a month<br><span class="pill pass">Policy passed</span></div></li>
+      <li class="gate"><h3>You approve</h3><span class="who">Approval page, fresh sign-in</span><div class="mini">Plan 2bc44b780787<br>Risk: low</div><span class="btn">Approve exactly this</span></li>
+      <li><h3>It applies</h3><span class="who">Executor, separate apply identity</span><div class="mini">Checks the approval, re-reads the plan file, then runs <code>terraform apply</code></div></li>
+      <li><h3>Azure has it</h3><span class="who">rg-prod</span><div class="mini">web-prod created<br><span class="pill pass">Succeeded</span></div></li>
+    </ol>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="why-h">
+  <div class="wrap split">
+    <div class="text read">
+      <h2 id="why-h">Why give an agent Terraform at all?</h2>
+      <p>Most infrastructure requests are small and repetitive: a storage account for a project, a network security group, a resource group with the right tags. They wait in a queue because the person asking cannot run Terraform, and the person who can is busy.</p>
+      <p>A chat agent can collect what is needed, pick an approved template and produce a real Terraform plan in seconds. What it must never do is decide on its own that the plan goes live. That decision belongs to a person, on a page the agent cannot reach.</p>
+      <p>Azure Terraform MCP is built around that split. The agent's side can read and plan. A separate service, with its own identity, applies only plans a signed-in person has approved.</p>
+    </div>
+    <figure>
+      <div class="window" role="img" aria-label="Illustration of a Copilot Studio test chat. The user asks to create the network security group. The agent replies with a plan: one resource to create, cost about zero dollars a month, policy passed, and a link to approve it on the approval page.">
+        <div class="bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span>Copilot Studio test chat (illustration)</span></div>
+        <div class="chat" aria-hidden="true">
+          <div class="msg me">lets create the network security group</div>
+          <div class="msg bot"><b>Plan ready: web-prod</b>
+            <dl class="kv"><dt>Environment</dt><dd>prod, eastus2</dd><dt>Changes</dt><dd>1 to create, 0 to change, 0 to destroy</dd><dt>Cost</dt><dd>about $0.00 a month</dd><dt>Policy</dt><dd><span class="pill pass">Passed</span></dd></dl>
+            Approve it here, then tell me to apply:<br><a tabindex="-1" href="#approve-h">approval page, plan 2bc44b780787</a></div>
+          <div class="msg me">apply</div>
+          <div class="msg bot"><span class="pill stop">Not approved yet</span> A human decision on the approval page is required. It cannot be approved in the chat.</div>
+        </div>
+        <div class="input" aria-hidden="true">Ask a question or describe what you need</div>
+      </div>
+      <figcaption>The agent plans and explains. Asking it to apply before approval is refused by the server, not by the agent's good manners.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band route" aria-labelledby="approve-h">
+  <div class="wrap split flip">
+    <div class="text read">
+      <h2 id="approve-h">The approval page is the only door</h2>
+      <p>The link in the chat opens a page on a separate service. You sign in with your own work account every time, even if you signed in a minute ago. The page shows exactly what will change, the risk, the cost and any policy warnings.</p>
+      <p>Click <b>Approve exactly this</b> and the approval is tied to that plan file and that list of changes. If anything about the plan differs at apply time, the approval no longer counts.</p>
+      <p>By default the person who asked can approve their own plan. Teams that want two people for production install with <code>-RequireSecondApprover</code>.</p>
+    </div>
+    <figure>
+      <div class="window" role="img" aria-label="Illustration of the approval page titled Approve infrastructure change. It shows: Apply web-prod in prod, requested by the signed-in user, risk low, one network security group to create, cost about zero dollars a month, and two buttons, Approve exactly this and Reject.">
+        <div class="bar" aria-hidden="true"><span class="dots"><i></i><i></i><i></i></span><span class="url">ca-yourprefix-approval…azurecontainerapps.io/?plan=2bc44b780787</span></div>
+        <div class="approve" aria-hidden="true">
+          <h3>Approve infrastructure change</h3>
+          <p style="font-size:15px;color:var(--muted)">You are deciding with your own, freshly signed-in account.</p>
+          <div class="mini"><b>Apply web-prod in prod</b><br>Requested by you · Risk: <b>low</b></div>
+          <ul><li>Create network security group <code>web-prod</code> in rg-prod</li><li>Tags: managedBy, environment, owner</li></ul>
+          <p style="font-size:15px;margin:0">Cost: about $0.00 a month · <span class="pill pass">Policy passed</span></p>
+          <div class="row"><span class="btn">Approve exactly this</span><span class="ghost">Reject</span></div>
+        </div>
+      </div>
+      <figcaption>Illustration of the approval page. It loads no outside scripts and shows any sign-in error with its Microsoft code.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="sec-h">
+  <div class="wrap">
+    <h2 id="sec-h">Eight locks between a hijacked agent and your production</h2>
+    <p class="read">Assume the agent's instructions are tampered with or a prompt injection takes over the chat. This is what still stands in the way.</p>
+    <div class="layers">
+      <div><h3>No approve tool</h3><p>The agent has eight tools. None of them can approve. Approval exists only on the separate page.</p></div>
+      <div><h3>Fresh sign-in</h3><p>Approving needs a new interactive Microsoft sign-in, checked by the server from the token's sign-in time.</p></div>
+      <div><h3>Read-only planner</h3><p>The server the agent talks to runs as an identity that can read Azure and create empty state, never change it.</p></div>
+      <div><h3>Separate applier</h3><p>Only the executor's identity can write, and it re-reads the plan file instead of trusting what the front-end said.</p></div>
+      <div><h3>Policy gate</h3><p>Allowed templates, regions and change limits per environment. Prod uses the strict profile.</p></div>
+      <div><h3>Cost and quotas</h3><p>Every plan carries a cost estimate. Daily limits on deletes stop a run of destruction.</p></div>
+      <div><h3>Locks and kill switch</h3><p>CanNotDelete locks on resource groups, plus an admin freeze that stops every apply at once.</p></div>
+      <div><h3>Audit trail</h3><p>Every call, refusal and decision is logged with who, what and why, without secrets or tokens.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band route" aria-labelledby="install-h">
+  <div class="wrap split">
+    <div class="text read">
+      <h2 id="install-h">Installing takes one file and about fifteen minutes</h2>
+      <p>Run <code>Install.cmd</code> as an Azure Owner and Entra admin. It checks permissions first, then builds everything: state storage, the container registry, both identities and their least-privilege roles, the Entra apps with admin consent, the two Container Apps, and the Power Platform connector shared with your groups.</p>
+      <p>It finishes with a smoke test of thirteen checks. Re-running it later upgrades in place with the same answers, and repairs what drifted, such as a connector secret that Entra no longer accepts.</p>
+    </div>
+    <figure>
+      <div class="window">
+        <div class="bar"><span class="dots" aria-hidden="true"><i></i><i></i><i></i></span><span>Install.cmd (illustration)</span></div>
+<pre class="term" tabindex="0" aria-label="Illustration of the installer output">
+<span class="c">[3/8] Preflight checks</span>
+   <span class="g">PASS</span>  Subscription role - Owner
+   <span class="g">PASS</span>  Entra: admin consent
+   <span class="g">PASS</span>  Container Apps available - eastus2
+<span class="c">[5/8] Azure deployment</span>
+   custom role 'State seed' created
+   connector client secret: accepted by Entra ID
+   running server: /healthz ok
+<span class="c">[6/8] Power Platform</span>
+   connector: updated | sharing: requesters, viewers
+<span class="c">[7/8] Smoke test</span>
+   <span class="g">PASS</span>  anonymous POST is rejected (401)
+   <span class="g">PASS</span>  discovery: dynamic client registration
+   <span class="g">PASS</span>  approval API rejects anonymous calls
+<span class="w"> INSTALLED</span>   Smoke test: PASS
+</pre>
+      </div>
+      <figcaption>Shortened illustration of a real installer run.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="deploy-h">
+  <div class="wrap">
+    <h2 id="deploy-h">Deploy and connect in three steps</h2>
+    <ol class="steps">
+      <li><h3>Install</h3><p>Extract the package to <code>C:\terraform-mcp-azure</code>, run <code>Install.cmd</code> and answer the prompts: subscription, prefix, region and environments.</p></li>
+      <li><h3>Connect</h3><p>In Copilot Studio: Tools, Add a tool, Model Context Protocol. Paste the server URL ending in <code>/mcp</code>, choose OAuth 2.0 and Dynamic discovery, then create the connection and sign in.</p></li>
+      <li><h3>Instruct</h3><p>Paste <code>agent-instructions.md</code> into the agent's instructions, set agent authentication to Authenticate with Microsoft, save and publish.</p></li>
+    </ol>
+    <h3 style="margin-top:30px">Things to say to the agent</h3>
+    <div class="prompts" role="list">
+      <span role="listitem">whoami</span>
+      <span role="listitem">what can I deploy in prod?</span>
+      <span role="listitem">create a storage account for project atlas</span>
+      <span role="listitem">request approval</span>
+      <span role="listitem">apply</span>
+      <span role="listitem">status</span>
+      <span role="listitem">show my deployments</span>
+    </div>
+  </div>
+</section>
+
+<section class="band route" aria-labelledby="fix-h">
+  <div class="wrap">
+    <h2 id="fix-h">What broke on the way to the first apply</h2>
+    <p class="read">These came from real installs, not from a test lab. Each one is fixed in the current version, and each fix came with a check so it shows up clearly if it ever returns.</p>
+    <div class="fixes">
+      <article><span class="sym">invalid_redirect_uri during dynamic registration</span><h3>Copilot Studio's redirect addresses</h3><p>Each connector gets its own redirect address. The server now accepts Power Platform's addresses by rule and handles the Entra callback itself.</p></article>
+      <article><span class="sym">AADSTS7000215: Invalid client secret provided</span><h3>A stale connector secret</h3><p>Re-runs kept a secret that Entra no longer accepted. The installer now tests the secret against Entra on every run and replaces it when needed.</p></article>
+      <article><span class="sym">exec: "az": executable file not found in $PATH</span><h3>Terraform skipped managed identity</h3><p>Container Apps sets MSI_ENDPOINT and MSI_SECRET, which makes Terraform 1.9 fall back to Azure CLI sign-in. The server hides both from Terraform.</p></article>
+      <article><span class="sym">failed to lock azure state: 403</span><h3>New deployments had no state</h3><p>Terraform wanted to create the state file, and the planner can only read. A create-only role now lets it add an empty state, never change one.</p></article>
+      <article><span class="sym">Uncaught ReferenceError: msal is not defined</span><h3>The approval page hung</h3><p>The Microsoft sign-in library no longer loaded from its old download site. The page now signs in by itself with PKCE and shows any error.</p></article>
+      <article><span class="sym">AuthenticationNotConfigured</span><h3>Agent sign-in setting</h3><p>Not a server issue: the agent itself needs Authenticate with Microsoft under Settings, Security, Authentication.</p></article>
+    </div>
+  </div>
+</section>
+
+<section class="band" aria-labelledby="market-h">
+  <div class="wrap">
+    <h2 id="market-h">How it compares</h2>
+    <p class="read">There are good pieces on the market. As far as we know, none combines all of these in one install.</p>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th scope="col">Option</th><th scope="col">Good at</th><th scope="col">Missing for this job</th></tr></thead>
+        <tbody>
+          <tr><td data-l="Option"><b>Terraform MCP server</b></td><td data-l="Good at">Registry docs, modules, HCP Terraform workspaces</td><td data-l="Missing">Copilot Studio sign-in, a human approval page</td></tr>
+          <tr><td data-l="Option"><b>Azure MCP server</b></td><td data-l="Good at">Querying and managing Azure resources</td><td data-l="Missing">A plan, approve, apply flow with Terraform state</td></tr>
+          <tr><td data-l="Option"><b>Terraform SaaS platforms</b></td><td data-l="Good at">Pipelines, policies, approvals in their own UI</td><td data-l="Missing">A Copilot Studio tool; they are paid services</td></tr>
+          <tr><td data-l="Option"><b>Azure Terraform MCP</b></td><td data-l="Good at">Chat to Azure with Terraform, one-click human approval, two identities, one installer</td><td data-l="Missing">Templates beyond the catalog need adding by an admin</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band end" aria-labelledby="end-h">
+  <div class="wrap split">
+    <div class="text read">
+      <h2 id="end-h">Try it in your own subscription</h2>
+      <p>The code, the installer and the full step-by-step guide are on GitHub. Start with the quick start in the README, then read SECURITY.md before you point it at production.</p>
+      <p><a class="btn" href="https://github.com/PowerofAutomation2026/ClaudePowerofautomation/tree/claude/pensive-mendel-5to4ua/terraform-mcp-azure">Open the repository on GitHub</a></p>
+    </div>
+    <div class="facts" role="list" aria-label="What you need">
+      <div role="listitem"><b>Owner</b><span>on the Azure subscription</span></div>
+      <div role="listitem"><b>Admin</b><span>Entra role that can grant consent</span></div>
+      <div role="listitem"><b>Maker</b><span>access to a Power Platform environment</span></div>
+      <div role="listitem"><b>Licence</b><span>Copilot Studio for each agent user</span></div>
+    </div>
+  </div>
+</section>
+</main>
+
+<footer class="band"><div class="wrap">Screens on this page are illustrations of the product, not captures of Microsoft software. Azure, Entra, Copilot Studio and Power Platform are trademarks of Microsoft. Terraform is a trademark of HashiCorp.</div></footer>
+
+</html>
