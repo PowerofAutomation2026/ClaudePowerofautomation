@@ -1,0 +1,185 @@
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import type { Recording, Status } from '../types'
+import { fmtDuration } from '../lib/format'
+import { useStore } from '../lib/store'
+import { dismissToast, toastStore } from '../lib/toast'
+import { confirmStore } from '../lib/ui'
+import { Icon, type IconName } from './Icon'
+
+export function Toasts() {
+  const toasts = useStore(toastStore)
+  return (
+    <div className="toasts" role="status" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast ${t.kind}`}>
+          <Icon name={t.kind === 'ok' ? 'check' : t.kind === 'err' ? 'alert' : 'info'} />
+          <span className="toast-text">{t.text}</span>
+          {t.action && <button className="btn sm" onClick={() => { t.action!.run(); dismissToast(t.id) }}>{t.action.label}</button>}
+          <button className="icon-btn sm" aria-label="Dismiss notification" onClick={() => dismissToast(t.id)}><Icon name="x" size={14} /></button>
+        </div>
+      ))}
+    </div>
+  )
+}
+
+const modalStack: object[] = []
+
+export function Modal({ title, onClose, children, wide, footer, labelId = 'modal-title' }: { title: ReactNode; onClose: () => void; children: ReactNode; wide?: boolean; footer?: ReactNode; labelId?: string }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const prev = document.activeElement as HTMLElement | null
+    const el = ref.current
+    const first = el?.querySelector<HTMLElement>('[data-autofocus], input, textarea, select, button:not(.modal-x)')
+    ;(first ?? el)?.focus()
+    const token = {}
+    modalStack.push(token)
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (modalStack[modalStack.length - 1] !== token) return   // only the top-most dialog reacts
+      if (e.key === 'Escape') { e.stopPropagation(); onClose(); return }
+      if (e.key !== 'Tab' || !el) return
+      const f = [...el.querySelectorAll<HTMLElement>('a[href], button:not([disabled]), input:not([disabled]), select, textarea, video[controls], [tabindex]:not([tabindex="-1"])')].filter((n) => n.offsetParent !== null)
+      if (!f.length) return
+      const a = f[0], z = f[f.length - 1]
+      if (e.shiftKey && document.activeElement === a) { e.preventDefault(); z.focus() }
+      else if (!e.shiftKey && document.activeElement === z) { e.preventDefault(); a.focus() }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => { document.removeEventListener('keydown', onKey, true); modalStack.splice(modalStack.indexOf(token), 1); prev?.focus?.() }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  return (
+    <div className="overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose() }}>
+      <div className={`modal${wide ? ' wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby={labelId} ref={ref} tabIndex={-1}>
+        <header className="modal-head">
+          <h2 id={labelId}>{title}</h2>
+          <button className="icon-btn modal-x" aria-label="Close" onClick={onClose}><Icon name="x" /></button>
+        </header>
+        <div className="modal-body">{children}</div>
+        {footer && <footer className="modal-foot">{footer}</footer>}
+      </div>
+    </div>
+  )
+}
+
+export function ConfirmHost() {
+  const req = useStore(confirmStore)
+  if (!req) return null
+  return (
+    <Modal title={req.title} onClose={() => req.resolve(false)} labelId="confirm-title"
+      footer={<>
+        <button className="btn" onClick={() => req.resolve(false)}>Cancel</button>
+        <button className={`btn ${req.danger ? 'danger' : 'primary'}`} data-autofocus onClick={() => req.resolve(true)}>{req.confirmLabel}</button>
+      </>}>
+      <p className="confirm-text">{req.message}</p>
+    </Modal>
+  )
+}
+
+export function TagInput({ value, onChange, id, suggestions = [] }: { value: string[]; onChange: (v: string[]) => void; id?: string; suggestions?: string[] }) {
+  const [draft, setDraft] = useState('')
+  const add = (raw: string) => {
+    const parts = raw.split(/[,;]+/).map((s) => s.trim().replace(/^#/, '').slice(0, 30)).filter(Boolean)
+    if (!parts.length) return
+    const next = [...value]
+    for (const p of parts) if (!next.some((t) => t.toLowerCase() === p.toLowerCase()) && next.length < 12) next.push(p)
+    onChange(next)
+    setDraft('')
+  }
+  const onKey = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter' || e.key === ',' || e.key === ';' || (e.key === 'Tab' && draft.trim())) { e.preventDefault(); add(draft) }
+    else if (e.key === 'Backspace' && !draft && value.length) onChange(value.slice(0, -1))
+  }
+  const hints = suggestions.filter((s) => !value.some((t) => t.toLowerCase() === s.toLowerCase())).slice(0, 5)
+  return (
+    <div>
+      <div className="taginput" onClick={(e) => (e.currentTarget.querySelector('input') as HTMLInputElement | null)?.focus()}>
+        {value.map((t) => (
+          <span key={t} className="chip">
+            {t}
+            <button type="button" aria-label={`Remove tag ${t}`} onClick={() => onChange(value.filter((x) => x !== t))}><Icon name="x" size={11} /></button>
+          </span>
+        ))}
+        <input id={id} value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={onKey} onBlur={() => add(draft)} placeholder={value.length ? '' : 'Type a tag, press Enter'} aria-label="Add tag" />
+      </div>
+      {hints.length > 0 && (
+        <div className="tag-hints">
+          {hints.map((h) => <button type="button" key={h} className="chip ghost" onClick={() => add(h)}>+ {h}</button>)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const STATUS: Record<Status, { label: string; icon: IconName }> = {
+  cloud: { label: 'Cloud', icon: 'cloud' },
+  local: { label: 'Local only', icon: 'device' },
+  uploading: { label: 'Uploading', icon: 'cloudUp' },
+  failed: { label: 'Failed', icon: 'alert' },
+}
+export function StatusBadge({ r }: { r: Pick<Recording, 'status' | 'note'> }) {
+  const s = STATUS[r.status]
+  return <span className={`badge st-${r.status}`} title={r.note || s.label}><Icon name={s.icon} size={13} />{s.label}</span>
+}
+
+export function Thumb({ r, big }: { r: Pick<Recording, 'thumb' | 'durationMs' | 'title'>; big?: boolean }) {
+  return (
+    <div className={`thumb${big ? ' big' : ''}`}>
+      {r.thumb ? <img src={r.thumb} alt="" loading="lazy" /> : <div className="thumb-empty"><Icon name="film" size={big ? 34 : 22} /></div>}
+      <span className="thumb-dur">{fmtDuration(r.durationMs)}</span>
+      <span className="thumb-play" aria-hidden="true"><Icon name="play" size={big ? 22 : 16} /></span>
+    </div>
+  )
+}
+
+/** <video> for a Blob. MediaRecorder WebM files carry no duration; seeking far ahead once makes the browser compute it. */
+export function BlobPlayer({ blob, autoPlay }: { blob: Blob; autoPlay?: boolean }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    const u = URL.createObjectURL(blob)
+    setUrl(u)
+    return () => URL.revokeObjectURL(u)
+  }, [blob])
+  const ref = useRef<HTMLVideoElement>(null)
+  const fixDuration = () => {
+    const v = ref.current
+    if (!v || Number.isFinite(v.duration)) return
+    const back = () => { v.removeEventListener('timeupdate', back); v.currentTime = 0; if (autoPlay) void v.play().catch(() => undefined) }
+    v.addEventListener('timeupdate', back)
+    v.currentTime = 1e7
+  }
+  if (!url) return <div className="player skeleton" />
+  return <video ref={ref} className="player" src={url} controls playsInline autoPlay={autoPlay} onLoadedMetadata={fixDuration} aria-label="Recording playback" />
+}
+
+/** Shows a live MediaStream. */
+export function StreamView({ stream, mirror, className }: { stream: MediaStream | null; mirror?: boolean; className?: string }) {
+  const ref = useRef<HTMLVideoElement>(null)
+  useEffect(() => {
+    const v = ref.current
+    if (!v) return
+    v.srcObject = stream
+    if (stream) void v.play().catch(() => undefined)
+    return () => { v.srcObject = null }
+  }, [stream])
+  return <video ref={ref} className={`${className ?? ''}${mirror ? ' mirror' : ''}`} muted playsInline autoPlay aria-label="Live preview" />
+}
+
+export function Empty({ icon, title, text, children }: { icon: IconName; title: string; text: string; children?: ReactNode }) {
+  return (
+    <div className="empty">
+      <div className="empty-ic"><Icon name={icon} size={30} /></div>
+      <h3>{title}</h3>
+      <p>{text}</p>
+      {children}
+    </div>
+  )
+}
+
+export function Switch({ checked, onChange, label, hint, disabled }: { checked: boolean; onChange: (v: boolean) => void; label: string; hint?: string; disabled?: boolean }) {
+  return (
+    <label className={`switch-row${disabled ? ' disabled' : ''}`}>
+      <span className="switch-text"><span className="switch-label">{label}</span>{hint && <span className="hint">{hint}</span>}</span>
+      <input type="checkbox" role="switch" className="switch" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  )
+}

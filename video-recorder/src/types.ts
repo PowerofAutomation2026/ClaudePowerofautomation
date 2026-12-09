@@ -66,6 +66,7 @@ export interface Settings {
   shareScope: 'Organization' | 'Anonymous'
   defaultSharing: Sharing
   maxMinutes: number
+  displayName: string
   countdown: boolean
   theme: 'dark' | 'light'
   view: 'grid' | 'list'

@@ -11,6 +11,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shareScope: 'Organization',
   defaultSharing: 'private',
   maxMinutes: 60,
+  displayName: '',
   countdown: true,
   theme: 'dark',
   view: 'grid',
