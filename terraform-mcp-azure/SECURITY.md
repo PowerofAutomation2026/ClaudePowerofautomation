@@ -199,7 +199,10 @@ with `false`. If the approval service itself is unavailable, an Owner can write 
 ## Not implemented / limits
 * Read-only root filesystem and dropped Linux capabilities: not configurable for Azure Container Apps as far
   as we know; the container runs as a non-root user and writes only to its temp directory.
-* Image signing, SBOM, vulnerability scanning; subresource integrity for the MSAL script on the approval page.
+* Image signing, SBOM, vulnerability scanning.
+* The approval page loads no third-party script since v2.3.11 (CSP `script-src 'self'`; sign-in is the authorization
+  code flow with PKCE in the page's own script, access token in memory only). The sign-in itself was tested against
+  a stand-in for Entra ID in headless Chromium, not against a live tenant.
 * Rate limits are per user and global, not per source IP.
 * State is readable by the front-end identity (needed for planning).
 * `JWKS_FILE` is a local-testing hook that replaces Entra's signing keys - never set it in a deployment.

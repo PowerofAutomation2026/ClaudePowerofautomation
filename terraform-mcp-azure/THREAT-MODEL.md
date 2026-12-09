@@ -105,8 +105,8 @@ Owner of the subscription can do anything (outside this system's scope).
 Base image pinned by digest; Terraform and provider archives verified against published SHA-256; provider lock
 file enforced read-only; providers served only from the image; Python dependencies exact-pinned; templates and
 policies verified against `integrity.json` at build and at every start. **Residual:** trust in upstream
-publishers at pin time; no image signing/SBOM/scanning in this package; the approval page loads MSAL from
-Microsoft's CDN (pinned version, no subresource-integrity hash).
+publishers at pin time; no image signing/SBOM/scanning in this package. The approval page loads no
+third-party script since v2.3.11 (CSP `script-src 'self'`; sign-in is its own authorization code + PKCE script).
 
 ### I. The unauthenticated OAuth facade (v2.3, `-ConnectorAuth dynamic`)
 | Attack | What stops it | Residual |

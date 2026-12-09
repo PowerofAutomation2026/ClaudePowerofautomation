@@ -576,7 +576,11 @@ function Set-ApprovalApp([string[]] $RedirectUris) {
   $body = @{
     appRoles = $apprRoles
     identifierUris = @("api://$apprId")
-    spa = @{ redirectUris = [string[]]@($RedirectUris | Where-Object { $_ }) }      # single-page app (MSAL, PKCE) - not "web"
+    # The page redeems the authorization code in the browser (PKCE). Entra ID only allows that for a redirect URI of
+    # type "single-page application" (otherwise AADSTS9002326) - so: spa, and never "web" (emptied on every run, also
+    # on an existing registration; no implicit grant either).
+    spa = @{ redirectUris = [string[]]@($RedirectUris | Where-Object { $_ }) }
+    web = @{ redirectUris = [string[]]@(); implicitGrantSettings = @{ enableAccessTokenIssuance = $false; enableIdTokenIssuance = $false } }
     optionalClaims = @{ accessToken = @(@{ name = 'auth_time'; essential = $false }) }     # lets the server check sign-in freshness
     api = @{
       requestedAccessTokenVersion = 2

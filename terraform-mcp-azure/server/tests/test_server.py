@@ -159,7 +159,7 @@ def test_approval_channel_rejects_everything_but_fresh_approval_tokens(ctx):
     assert approval(ctx, "GET", "/api/plans/..%2F..%2Fx").status_code == 404
     assert approval(ctx, "POST", path + "/decision", NOBODY, body={"decision": "approve", "digest": ok.json()["changes_digest"]}).status_code == 403
     page = ctx.client.get("/")
-    assert page.status_code == 200 and APPROVAL_SPA in page.text and "prompt" in ctx.client.get("/app.js").text
+    assert page.status_code == 200 and APPROVAL_SPA in page.text and "prompt: 'login'" in ctx.client.get("/app.js").text
 
 
 def test_mfa_requirement_is_enforced_when_configured():

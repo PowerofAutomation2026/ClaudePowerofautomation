@@ -158,7 +158,8 @@ connector_id = [x for x in env["ALLOWED_CLIENT_IDS"].split(",") if not x.startsw
 expect(connector_id in pre, "the connector app is pre-authorized on the API app")
 expect(("04b07795-8ddb-461a-bbee-02f9e1bf7b46" in pre) == (scenario == "full"), f"the Azure CLI is pre-authorized only with -AllowAzureCliClient: {sorted(pre)}")
 expect(appr_app["api"]["preAuthorizedApplications"] == [] and appr_app["api"]["requestedAccessTokenVersion"] == 2 and len(appr_app["appRoles"]) == 2, "approval app: no self pre-authorization")
-expect(appr_app["spa"]["redirectUris"] and appr_app["spa"]["redirectUris"][0].startswith("https://") and "web" not in appr_app, "approval page redirect URI is of type SPA")
+expect(appr_app["spa"]["redirectUris"] and appr_app["spa"]["redirectUris"][0].startswith("https://") and appr_app["web"]["redirectUris"] == []
+       and not any(appr_app["web"]["implicitGrantSettings"].values()), "approval page redirect URI is of type SPA; none of type web, no implicit grant")
 expect(len(api_app["appRoles"]) == 3 and api_app["identifierUris"] == [f"api://{env['API_AUDIENCES'].split(',')[0]}"], "API app roles and identifier URI")
 expect(env["AUTH_MODE"] == "jwt" and env["SUBSCRIPTION_ID"] == SUB and env["TENANT_ID"].count("-") == 4, f"env vars {sorted(env)}")
 api_id = env["API_AUDIENCES"].split(",")[0]

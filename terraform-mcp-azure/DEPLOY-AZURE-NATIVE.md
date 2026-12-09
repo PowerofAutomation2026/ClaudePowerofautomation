@@ -165,7 +165,8 @@ approvers would then need (Application Gateway / API Management) is **not** crea
   `az storage container immutability-policy create`, `az containerapp job update`, the VNet flags.
 * The read-only plan role may be insufficient for the refresh of some resource types; the plan then fails
   with an authorization error naming the missing action (add it with `-PlanRoleExtraActions` if acceptable).
-* The approval page's browser sign-in (MSAL redirect) has not been tested in a browser.
+* The approval page's browser sign-in (authorization code + PKCE, no library since v2.3.11) is tested in headless
+  Chromium against a local stand-in for Entra ID, not against a live tenant.
 * The TTL reaper destroys time-boxed deployments without a new approval (it runs with the apply identity and
   records a system approval). Do not allow time-boxed deployments where that is not acceptable.
 * AKS creates its own node resource group outside the plan, the locks and the policy gate.
