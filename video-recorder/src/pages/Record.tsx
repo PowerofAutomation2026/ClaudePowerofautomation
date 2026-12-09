@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ChangeEvent } from 'react'
 import { QUALITY, type Corner, type Mode, type QualityKey, type Recording } from '../types'
 import { downloadBlob, fmtDuration, fmtSize, newId, safeFileName, stamp } from '../lib/format'
 import { optionsStore, settingsStore } from '../lib/settings'
@@ -8,7 +8,7 @@ import { confirmAsk, go } from '../lib/ui'
 import { cloudAvailable } from '../services/cloud'
 import { displayUser, libraryStore, saveNewRecording } from '../services/library'
 import {
-  cancelRecording, clearRecError, clearResult, consentStore, devicesStore, getMicLevel, openStandalone, previewStore, recorderStore,
+  canCamera, cancelRecording, canScreen, clearRecError, effectiveMode, importVideo, isMobile, clearResult, consentStore, devicesStore, getMicLevel, openStandalone, previewStore, recorderStore,
   refreshDevices, startPreview, startRecording, stopPreview, stopRecording, toggleMic, togglePause, type RecError, type RecResult,
 } from '../services/recorder'
 import { Icon, type IconName } from '../components/Icon'
@@ -57,6 +57,29 @@ function CornerPicker({ value, onChange }: { value: Corner; onChange: (c: Corner
   )
 }
 
+/** "Import video" (every platform) and "Record with device camera" (opens the phone's own camera app; works where getUserMedia is blocked). */
+function FileButtons({ showCapture, disabledCapture, facing }: { showCapture: boolean; disabledCapture: boolean; facing: 'user' | 'environment' }) {
+  const pick = (source: 'import' | 'device camera') => (e: ChangeEvent<HTMLInputElement>) => {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (f) void importVideo(f, source)
+  }
+  return (
+    <div className="file-buttons">
+      {showCapture && (
+        <label className={`btn file-btn${disabledCapture ? ' disabled' : ''}`}>
+          <Icon name="camera" />Record with device camera
+          <input type="file" accept="video/*" capture={facing} disabled={disabledCapture} onChange={pick('device camera')} />
+        </label>
+      )}
+      <label className="btn file-btn">
+        <Icon name="download" className="flip" />Import video
+        <input type="file" accept="video/*" onChange={pick('import')} />
+      </label>
+    </div>
+  )
+}
+
 function ErrorBox({ err, onDismiss }: { err: RecError; onDismiss?: () => void }) {
   return (
     <div className="alert" role="alert">
@@ -75,14 +98,15 @@ function ErrorBox({ err, onDismiss }: { err: RecError; onDismiss?: () => void })
 
 // ---------------------------------------------------------------------------- setup
 function Setup() {
-  const o = useStore(optionsStore)
+  const raw = useStore(optionsStore)
+  const o = { ...raw, mode: effectiveMode(raw.mode) }
   const s = useStore(settingsStore)
   const rec = useStore(recorderStore)
   const pv = useStore(previewStore)
   const dev = useStore(devicesStore)
   const consent = useStore(consentStore)
   const [previewOn, setPreviewOn] = useState(false)
-  const setO = (p: Partial<typeof o>) => optionsStore.set((x) => ({ ...x, ...p }))
+  const setO = (p: Partial<typeof raw>) => optionsStore.set((x) => ({ ...x, ...p }))
 
   // Start the preview automatically when the browser already trusts this site with the camera.
   useEffect(() => {
@@ -99,7 +123,9 @@ function Setup() {
   useEffect(() => {
     if (previewOn) void startPreview()
     else stopPreview()
-  }, [previewOn, o.mode, o.cameraId, o.micId, o.micOn])
+  }, [previewOn, o.mode, o.cameraId, o.micId, o.micOn, o.facing])
+  const modes = MODES.filter((m) => canScreen || m.key === 'camera')
+  const captureFallback = isMobile || !canCamera || !!rec.error || !!pv.error
 
   const usesCam = o.mode !== 'screen'
   const blocked = s.requireConsent && !consent
@@ -114,14 +140,14 @@ function Setup() {
   return (
     <div className="studio">
       <div className="studio-main">
-        <div className="stage card">
+        <div className={`stage card${o.mode === 'camera' ? ' cam' : ''}`}>
           {o.mode === 'camera' ? (
-            pv.stream ? <StreamView stream={pv.stream} mirror className="stage-video" /> : (
+            pv.stream ? <StreamView stream={pv.stream} mirror={!isMobile || o.facing === 'user'} className="stage-video" /> : (
               <div className="stage-placeholder">
                 <div className="ph-ic"><Icon name="camera" size={34} /></div>
                 <h3>{pv.busy ? 'Starting camera…' : 'Camera preview is off'}</h3>
                 <p>See yourself before you record. Nothing is recorded or uploaded until you press Record.</p>
-                {!previewOn && <button className="btn" onClick={() => setPreviewOn(true)}><Icon name="camera" />Turn on preview</button>}
+                {!previewOn && canCamera && <button className="btn" onClick={() => setPreviewOn(true)}><Icon name="camera" />Turn on preview</button>}
               </div>
             )
           ) : (
@@ -143,8 +169,8 @@ function Setup() {
 
         <div className="controls card">
           <div className="controls-left">
-            <MicMeter active={!!o.micOn && previewOn && !pv.error} />
-            {!previewOn && (o.micOn || usesCam) && <button className="link" onClick={() => setPreviewOn(true)}>Test {usesCam ? 'camera & mic' : 'microphone'}</button>}
+            {(previewOn || !canCamera) && <MicMeter active={!!o.micOn && previewOn && !pv.error} />}
+            {!previewOn && canCamera && (o.micOn || usesCam) && <button className="link" onClick={() => setPreviewOn(true)}>Test {usesCam ? 'camera & mic' : 'microphone'}</button>}
           </div>
           <button className="rec-btn" onClick={() => void startRecording()} disabled={blocked || rec.phase !== 'idle'} aria-label="Start recording">
             <span className="rec-btn-dot" />
@@ -160,6 +186,10 @@ function Setup() {
             ) : <span className="hint">{s.countdown ? 'A 3-2-1 countdown runs before recording starts.' : 'Recording starts immediately.'}</span>}
           </div>
         </div>
+        <div className="alt-row">
+          <span className="hint">{captureFallback && isMobile ? 'If live recording is blocked in this app, use your device camera - the video comes back here for review.' : 'Already have a video? Bring it into the library.'}</span>
+          <FileButtons showCapture={captureFallback} disabledCapture={blocked} facing={o.facing} />
+        </div>
       </div>
 
       <aside className="studio-side card">
@@ -167,15 +197,25 @@ function Setup() {
         <div className="field">
           <span className="label" id="mode-l">What to record</span>
           <div className="mode-list" role="radiogroup" aria-labelledby="mode-l">
-            {MODES.map((m) => (
+            {modes.map((m) => (
               <button key={m.key} type="button" role="radio" aria-checked={o.mode === m.key} className={`choice${o.mode === m.key ? ' on' : ''}`} onClick={() => setO({ mode: m.key })}>
                 <Icon name={m.icon} size={20} /><span><b>{m.label}</b><small>{m.hint}</small></span>
               </button>
             ))}
           </div>
+          {!canScreen && <p className="note tight"><Icon name="info" size={15} />{isMobile ? 'Phones and tablets cannot record the screen, so only the camera is available here.' : 'This browser cannot capture the screen, so only the camera is available.'}</p>}
         </div>
 
-        {usesCam && (
+        {usesCam && isMobile && (
+          <div className="field">
+            <span className="label" id="face-l">Camera</span>
+            <div className="seg two" role="radiogroup" aria-labelledby="face-l">
+              <button type="button" role="radio" aria-checked={o.facing === 'user'} className={o.facing === 'user' ? 'on' : ''} onClick={() => setO({ facing: 'user' })}>Front</button>
+              <button type="button" role="radio" aria-checked={o.facing === 'environment'} className={o.facing === 'environment' ? 'on' : ''} onClick={() => setO({ facing: 'environment' })}>Back</button>
+            </div>
+          </div>
+        )}
+        {usesCam && !isMobile && (
           <div className="field">
             <label htmlFor="cam">Camera</label>
             <select id="cam" className="input select" value={o.cameraId} onChange={(e) => setO({ cameraId: e.target.value })}>
@@ -199,7 +239,7 @@ function Setup() {
           </select>
         </div>
         <Switch label="Record microphone" hint="You can mute and unmute while recording." checked={o.micOn} onChange={(v) => setO({ micOn: v })} />
-        <Switch label="Record system / tab audio" hint={'Tick "Share audio" in the browser\'s share dialog.'} checked={o.systemAudio} disabled={o.mode === 'camera'} onChange={(v) => setO({ systemAudio: v })} />
+        {canScreen && <Switch label="Record system / tab audio" hint={'Tick "Share audio" in the browser\'s share dialog.'} checked={o.systemAudio} disabled={o.mode === 'camera'} onChange={(v) => setO({ systemAudio: v })} />}
 
         <div className="field">
           <span className="label" id="q-l">Quality</span>
@@ -236,9 +276,9 @@ function Live() {
   return (
     <div className="studio">
       <div className="studio-main">
-        <div className={`stage card live${recording ? ' is-rec' : ''}`}>
-          {rec.monitor ? <StreamView stream={rec.monitor} className="stage-video contain" mirror={rec.mode === 'camera' && !s.watermark} /> : (
-            <div className="stage-placeholder"><div className="spinner" /><h3>Waiting for your camera and screen…</h3><p>Answer the browser prompts to continue.</p></div>
+        <div className={`stage card live${recording ? ' is-rec' : ''}${rec.mode === 'camera' ? ' cam' : ''}`}>
+          {rec.monitor ? <StreamView stream={rec.monitor} className="stage-video contain" mirror={rec.mode === 'camera' && !s.watermark && (!isMobile || o.facing === 'user')} /> : rec.phase === 'stopping' ? null : (
+            <div className="stage-placeholder"><div className="spinner" /><h3>{canScreen ? 'Waiting for your camera and screen…' : 'Waiting for your camera…'}</h3><p>Answer the browser prompts to continue.</p></div>
           )}
           {rec.phase === 'countdown' && <div className="countdown" aria-live="assertive"><span key={rec.count}>{rec.count}</span></div>}
           {active && (
@@ -246,7 +286,7 @@ function Live() {
               <span className="rec-dot" />{paused ? 'PAUSED' : 'REC'}<b>{fmtDuration(rec.elapsedMs)}</b>
             </div>
           )}
-          {rec.phase === 'stopping' && <div className="countdown small"><div className="spinner" /><p>Finishing…</p></div>}
+          {rec.phase === 'stopping' && <div className="countdown small"><div className="spinner" /><p>Preparing your video…</p></div>}
         </div>
 
         <div className="controls card">
@@ -288,7 +328,7 @@ function Live() {
           </div>
         )}
         <ul className="tips">
-          <li><Icon name="check" size={14} />You can switch to other tabs and apps - recording continues in the background.</li>
+          <li><Icon name="check" size={14} />{isMobile ? 'Keep this app open and the screen on while recording - phones pause the camera in the background.' : 'You can switch to other tabs and apps - recording continues in the background.'}</li>
           {rec.mode !== 'camera' && <li><Icon name="check" size={14} />"Stop sharing" in the browser bar also ends the recording and keeps it.</li>}
           <li><Icon name="check" size={14} />Feel free to browse the library; the timer stays in the top bar.</li>
         </ul>
@@ -329,12 +369,12 @@ function Review({ result }: { result: RecResult }) {
   return (
     <div className="studio">
       <div className="studio-main">
-        <div className="stage card review"><BlobPlayer blob={result.blob} /></div>
+        <div className={`stage card review${result.height > result.width ? ' cam' : ''}`}><BlobPlayer blob={result.blob} /></div>
         <div className="controls card">
           <div className="player-meta">
             <span><Icon name="clock" size={14} />{fmtDuration(result.durationMs)}</span>
             <span>{fmtSize(result.blob.size)}</span>
-            <span>{result.width}×{result.height}</span>
+            {result.width > 0 && <span>{result.width}×{result.height}</span>}
             <span>{result.ext.toUpperCase()}</span>
           </div>
           <span className="grow" />

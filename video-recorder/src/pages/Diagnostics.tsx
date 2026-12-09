@@ -8,7 +8,7 @@ import { useSyncExternalStore } from 'react'
 import { cloudAvailable, getBodyShape, setBodyShape, type BodyShape } from '../services/cloud'
 import { dataSourceNames, hasConnectors, opBindings } from '../services/connector'
 import { libraryStore, refreshLibrary, userStore } from '../services/library'
-import { devicesStore, inIframe, MIME_CANDIDATES, pickMime, policyAllows, refreshDevices } from '../services/recorder'
+import { canCamera, canScreen, isMobile, devicesStore, inIframe, MIME_CANDIDATES, pickMime, policyAllows, refreshDevices } from '../services/recorder'
 import { Icon } from '../components/Icon'
 
 type Perm = 'granted' | 'denied' | 'prompt' | 'unknown'
@@ -42,6 +42,9 @@ export function Diagnostics() {
     ['OneDrive folder', cleanFolder(s.folder)],
     ['Data sources', dataSourceNames.join(', ') || 'none'],
     ['Current user', user.name ? `${user.name}${user.email ? ` <${user.email}>` : ''} (from ${user.source})` : 'not resolved (using the display name from Settings)'],
+    ['Platform', `${isMobile ? 'Mobile (phone / tablet)' : 'Desktop'} · ${navigator.maxTouchPoints > 0 ? 'touch' : 'no touch'} · ${window.innerWidth}×${window.innerHeight}`],
+    ['Screen recording (getDisplayMedia)', canScreen ? 'available' : 'NOT available - camera, device-camera and import only'],
+    ['Live camera (getUserMedia)', canCamera ? 'available' : 'NOT available - use "Record with device camera" / "Import video"'],
     ['Running in an iframe', inIframe ? 'yes (Power Apps host frame)' : 'no (own window)'],
     ['Secure context', window.isSecureContext ? 'yes' : 'NO - camera and screen capture need HTTPS'],
     ['Recordings', `${lib.items.length} (${lib.items.filter((r) => r.hasLocal).length} with a local copy)`],

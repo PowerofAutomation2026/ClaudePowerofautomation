@@ -1,0 +1,339 @@
+<#
+.SYNOPSIS
+  Zero-touch deploy of "Video Recorder" (Power Apps code app) to a Power Platform environment.
+
+.DESCRIPTION
+  Asks only for the target environment (or pass -EnvironmentId). Installs missing prerequisites, signs you in,
+  wires up the connectors the app needs, builds, publishes with `pac code push` and puts a shortcut on your desktop.
+  NO Azure app registration is used: the app runs with each signed-in user's own connections.
+
+  Connectors wired up:
+    - OneDrive for Business  (shared_onedriveforbusiness)  REQUIRED  stores the videos + metadata, creates share links
+    - Office 365 Users       (shared_office365users)       optional  your name / email (owner, watermark)
+    - Office 365 Outlook     (shared_office365)            optional  "Email link" from the Share menu
+
+.PARAMETER EnvironmentId      Target environment GUID (the part after /environments/ in the maker portal URL). Prompted if omitted.
+.PARAMETER DisplayName        App display name.
+.PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
+.PARAMETER NoDesktopShortcut  Don't create the "Video Recorder" desktop shortcut.
+
+.EXAMPLE
+  ./scripts/Deploy-VideoRecorder.ps1
+.EXAMPLE
+  ./scripts/Deploy-VideoRecorder.ps1 -EnvironmentId 00000000-0000-0000-0000-000000000000
+#>
+[CmdletBinding()]
+param(
+  [string]$EnvironmentId,
+  [string]$DisplayName = 'Video Recorder',
+  [switch]$SkipPrereqInstall,
+  [switch]$NoDesktopShortcut
+)
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
+function Ok($m)   { Write-Host "    $m" -ForegroundColor Green }
+function Warn($m) { Write-Host "    $m" -ForegroundColor Yellow }
+function Have($c) { [bool](Get-Command $c -ErrorAction SilentlyContinue) }
+function Run {
+  param([string]$Exe, [string[]]$Args_)
+  & $Exe @Args_
+  if ($LASTEXITCODE -ne 0) { throw "'$Exe $($Args_ -join ' ')' failed (exit $LASTEXITCODE)" }
+}
+
+# ---------- 1. prerequisites ----------
+Step 'Checking prerequisites'
+if (-not (Have 'node')) {
+  if ($SkipPrereqInstall) { throw 'Node.js is required (https://nodejs.org).' }
+  if (Have 'winget') {
+    Warn 'Installing Node.js LTS via winget...'
+    winget install -e --id OpenJS.NodeJS.LTS --accept-source-agreements --accept-package-agreements
+    $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+  }
+  else { throw 'Node.js not found and winget unavailable. Install Node.js LTS and re-run.' }
+}
+if (-not (Have 'node')) { throw 'Node.js was installed but is not on PATH yet. Close this window, double-click Deploy.cmd again.' }
+Ok "node $(node --version)"
+
+if (-not (Have 'pac')) {
+  if ($SkipPrereqInstall) { throw 'Power Platform CLI (pac) is required.' }
+  if (Have 'dotnet') {
+    Warn 'Installing Power Platform CLI via dotnet tool...'
+    dotnet tool install --global Microsoft.PowerApps.CLI.Tool
+    $env:Path += ";$HOME\.dotnet\tools"
+  }
+  elseif (Have 'winget') {
+    Warn 'Installing Power Platform CLI via winget...'
+    winget install -e --id Microsoft.PowerAppsCLI --accept-source-agreements --accept-package-agreements
+    $env:Path = [Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User')
+  }
+  else { throw 'pac not found. Install: https://aka.ms/PowerAppsCLI' }
+}
+if (-not (Have 'pac')) { throw 'pac was installed but is not on PATH yet. Close this window, double-click Deploy.cmd again.' }
+Ok 'Power Platform CLI present'
+
+# ---------- 2. sign in ----------
+Step 'Signing in (a browser window opens; use your work account)'
+$who = (& pac auth who 2>&1) | Out-String
+if ($who -notmatch 'Tenant|User') { Run pac @('auth','create') } else { Ok 'Existing pac profile found' }
+
+# ---------- 3. choose environment ----------
+Step 'Choosing target environment'
+if (-not $EnvironmentId) {
+  $list = (& pac env list 2>&1) | Out-String
+  Write-Host $list
+  $EnvironmentId = Read-Host 'Enter the Environment ID (GUID) to deploy to'
+}
+$EnvironmentId = "$EnvironmentId".Trim().Trim('{','}')
+if ($EnvironmentId -notmatch '^[0-9a-fA-F-]{36}$') { throw "'$EnvironmentId' is not a valid environment GUID." }
+Run pac @('env','select','--environment',$EnvironmentId)
+Ok "Target: $EnvironmentId"
+
+# ---------- 4. install + init ----------
+Step 'Installing npm packages'
+Run npm @('install','--no-audit','--no-fund')
+
+Step 'Initialising code app'
+$cfgPath   = Join-Path $root 'power.config.json'
+$stateDir  = Join-Path (Join-Path $root '.deploy-state') $EnvironmentId     # per-environment: each environment has its own app id + connections
+$cfgBackup = Join-Path $stateDir 'power.config.json'
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)   # pac (Node) cannot parse a BOM
+
+function Read-Config { if (Test-Path $cfgPath) { return [System.IO.File]::ReadAllText($cfgPath).TrimStart([char]0xFEFF) } return $null }
+function Save-ConfigBackup { if (Test-Path $cfgPath) { New-Item -ItemType Directory -Force -Path $stateDir | Out-Null; Copy-Item $cfgPath $cfgBackup -Force } }
+function Restore-ConfigIfMissing { if (-not (Test-Path $cfgPath) -and (Test-Path $cfgBackup)) { Copy-Item $cfgBackup $cfgPath -Force; Warn 'Restored power.config.json from .deploy-state' } }
+
+# If the folder was last used for a DIFFERENT environment, park that environment's files so they do not leak into this deployment.
+if (Test-Path $cfgPath) {
+  $otherEnv = $null
+  try { $otherEnv = ((Read-Config) | ConvertFrom-Json).environmentId } catch { }
+  if ($otherEnv -and $otherEnv -ne $EnvironmentId) {
+    $parked = Join-Path (Join-Path $root '.deploy-state') $otherEnv
+    New-Item -ItemType Directory -Force -Path $parked | Out-Null
+    Copy-Item $cfgPath (Join-Path $parked 'power.config.json') -Force
+    Remove-Item $cfgPath -Force
+    foreach ($d in @('.power','src\generated')) { $dp = Join-Path $root $d; if (Test-Path $dp) { Remove-Item $dp -Recurse -Force } }
+    Warn "This folder was set up for environment $otherEnv - parked its config and starting clean for $EnvironmentId."
+  }
+}
+
+if (-not (Test-Path $cfgPath) -and (Test-Path $cfgBackup)) {
+  Copy-Item $cfgBackup $cfgPath -Force
+  Ok 'Restored power.config.json from previous deploy (keeps the same app)'
+}
+if (-not (Test-Path $cfgPath)) {
+  Run pac @('code','init','--displayName',$DisplayName)
+} else { Ok 'power.config.json exists - reusing' }
+# A BOM in power.config.json breaks pac: rewrite the file without one if needed.
+if (Test-Path $cfgPath) {
+  $bytes = [System.IO.File]::ReadAllBytes($cfgPath)
+  if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) {
+    [System.IO.File]::WriteAllText($cfgPath, (Read-Config), $utf8NoBom)
+    Warn 'Removed a byte-order mark from power.config.json'
+  }
+}
+Save-ConfigBackup
+
+# ---------- 5. connectors ----------
+Step 'Wiring connectors (uses YOUR connections - no app registration)'
+$needed = @(
+  @{ Label = 'OneDrive for Business (stores the recordings)';          Apis = @('shared_onedriveforbusiness'); Link = 'shared_onedriveforbusiness' },
+  @{ Label = 'Office 365 Users (optional: your name on recordings)';   Apis = @('shared_office365users');      Link = 'shared_office365users'; Optional = $true },
+  @{ Label = 'Office 365 Outlook (optional: email a recording link)';  Apis = @('shared_office365');           Link = 'shared_office365';      Optional = $true }
+)
+
+function Get-Connections {
+  $out = (& pac connection list 2>&1) | Out-String
+  foreach ($line in ($out -split "`n")) {
+    if ($line -match '(?i)\b([0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\b.*?(shared_[a-z0-9_\-]+)') {
+      [pscustomobject]@{ Id = $Matches[1]; Api = $Matches[2].ToLower() }
+    } elseif ($line -match '(?i)(shared_[a-z0-9_\-]+).*?\b([0-9a-f]{32}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})\b') {
+      [pscustomobject]@{ Id = $Matches[2]; Api = $Matches[1].ToLower() }
+    }
+  }
+}
+
+function Find-Connection($n, $conns) {
+  foreach ($a in $n.Apis) {
+    $hit = $conns | Where-Object { $_.Api -eq $a } | Select-Object -First 1
+    if ($hit) { return [pscustomobject]@{ Api = $a; Id = $hit.Id } }
+  }
+  return $null
+}
+
+$attempt = 0
+$offeredOptional = $false
+while ($true) {
+  $conns = @(Get-Connections)
+  Write-Host ''
+  $missing = @()
+  $missingOptional = @()
+  foreach ($n in $needed) {
+    if ($n.Skipped) { Write-Host "    [skipped] $($n.Label)" -ForegroundColor DarkGray; continue }
+    if (Find-Connection $n $conns) { Write-Host "    [  OK  ]  $($n.Label)" -ForegroundColor Green }
+    elseif ($n.Optional) { Write-Host "    [  --  ]  $($n.Label) - not created (fine to skip)" -ForegroundColor DarkGray; $missingOptional += $n }
+    else { Write-Host "    [MISSING] $($n.Label)" -ForegroundColor Red; $missing += $n }
+  }
+  if (-not $missing) { break }
+
+  Write-Host ''
+  Warn 'This connection must be created once (OAuth sign-in cannot be scripted):'
+  $missing | ForEach-Object { Warn "   - $($_.Label)" }
+  Warn 'Opening your browser. On each page click "Create" / "+ New connection" and sign in with your work account.'
+  $base = "https://make.powerapps.com/environments/$EnvironmentId/connections"
+  $toOpen = @($missing)
+  if (-not $offeredOptional) { $toOpen += $missingOptional; $offeredOptional = $true }   # offer the optional ones in the same go, once
+  foreach ($n in $toOpen) { Start-Process "$base/available?apiName=$($n.Link)" }
+
+  $ans = Read-Host 'Press Enter when done to re-check (or type S to skip the missing ones - the app then runs in Local mode)'
+  if ($ans -match '^[sS]') {
+    foreach ($n in $missing) { $n.Skipped = $true; Warn "Skipped $($n.Label) - the app will keep recordings on the device only." }
+    $attempt = 0
+    continue
+  }
+  $attempt = $attempt + 1
+  if ($attempt -ge 10) { throw 'Connections still missing after 10 checks.' }
+}
+
+$connsNow = @(Get-Connections)
+foreach ($n in $needed) {
+  if ($n.Skipped) { continue }
+  $c = Find-Connection $n $connsNow
+  if ($c) {
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    $out = (& pac code add-data-source -a $c.Api -c $c.Id 2>&1) | Out-String
+    $ErrorActionPreference = $prev
+    if ($LASTEXITCODE -eq 0) { Ok "$($n.Label): added ($($c.Api))" }
+    elseif ($out -match '(?i)already') { Ok "$($n.Label): already added" }
+    else { Warn "$($n.Label): could not add - $($out.Trim())" }
+  }
+}
+
+# ---------- 6. build + publish ----------
+Step 'Building'
+# pac sometimes generates TypeScript that does not compile. The app does not import src/generated, so the
+# type-check ignores it; if the strict build still fails, fall back to a plain bundle.
+$prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+& npm run build
+$buildExit = $LASTEXITCODE
+$ErrorActionPreference = $prev
+if ($buildExit -ne 0) {
+  Warn 'Type-checked build failed - retrying with a plain bundle (the app does not import generated code).'
+  Run npx @('vite','build')
+}
+if (-not (Test-Path (Join-Path $root 'dist\index.html'))) { throw 'Build produced no dist\index.html' }
+Ok 'Build OK'
+
+Step 'Publishing to Power Platform'
+function Push-App {
+  # pac exits 0 even when the service rejects the push, so judge success by its output.
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  $text = (& pac code push 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  $ErrorActionPreference = $prev
+  Write-Host $text
+  return $text
+}
+
+$configBefore = Read-Config
+$out = Push-App
+if ($configBefore -and -not (Test-Path $cfgPath)) { [System.IO.File]::WriteAllText($cfgPath, $configBefore, $utf8NoBom); Warn 'pac removed power.config.json - restored it' }
+
+# Same app name already exists (power.config.json was recreated): bind to the existing app and update it in place.
+if ($out -match 'ApplicationDisplayNameIsInUse' -and $out -match "Existing App: '([0-9a-fA-F-]{36})'") {
+  $existing = $Matches[1]
+  Warn "An app named '$DisplayName' already exists ($existing). Updating that app instead of creating a new one..."
+  $raw = Read-Config
+  if ($raw -match '"appId"\s*:') { $raw = [regex]::Replace($raw, '"appId"\s*:\s*(null|"[^"]*")', '"appId": "' + $existing + '"') }
+  else { $raw = ([regex]'^\s*\{').Replace($raw, '{' + "`n  `"appId`": `"$existing`",", 1) }
+  [System.IO.File]::WriteAllText($cfgPath, $raw, $utf8NoBom)   # no BOM, no re-serialisation
+  Write-Host "    power.config.json now:`n$raw" -ForegroundColor DarkGray
+  $out = Push-App
+  if (-not (Test-Path $cfgPath)) { [System.IO.File]::WriteAllText($cfgPath, $raw, $utf8NoBom) }
+}
+
+# Last resort: binding to the old app did not work - publish under a new, dated name so you still get a working deployment.
+if ($out -notmatch '(?i)pushed successfully' -and $out -match 'ApplicationDisplayNameIsInUse' -and (Test-Path $cfgPath)) {
+  $newName = "$DisplayName " + (Get-Date -Format 'yyMMdd-HHmm')
+  Warn "Could not update the existing app. Publishing as a NEW app named '$newName' (delete the old one later in make.powerapps.com)."
+  $raw = Read-Config
+  $raw = [regex]::Replace($raw, '"appId"\s*:\s*"[^"]*"', '"appId": null')
+  $raw = [regex]::Replace($raw, '"appDisplayName"\s*:\s*"[^"]*"', '"appDisplayName": "' + $newName + '"')
+  [System.IO.File]::WriteAllText($cfgPath, $raw, $utf8NoBom)
+  $out = Push-App
+  if (-not (Test-Path $cfgPath)) { [System.IO.File]::WriteAllText($cfgPath, $raw, $utf8NoBom) }
+}
+
+if ($out -notmatch '(?i)pushed successfully') {
+  Restore-ConfigIfMissing
+  throw 'Publish failed (see the pac message above). Copy everything shown above and send it for diagnosis.'
+}
+Save-ConfigBackup
+
+# ---------- 7. play URL + desktop shortcut ----------
+$playUrl = $null
+if ($out -match '(https://apps\.powerapps\.com/play/[^\s''"<>]+)') { $playUrl = $Matches[1].TrimEnd('.', ',', ')') }
+if (-not $playUrl) {
+  $appId = $null
+  try { $appId = ((Read-Config) | ConvertFrom-Json).appId } catch { }
+  if (-not $appId) {
+    $rawCfg = Read-Config
+    if ($rawCfg -and $rawCfg -match '"appId"\s*:\s*"([0-9a-fA-F-]{36})"') { $appId = $Matches[1] }
+  }
+  if ($appId) { $playUrl = "https://apps.powerapps.com/play/e/$EnvironmentId/a/$appId" }
+}
+
+function Find-Edge {
+  $candidates = @()
+  if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} 'Microsoft\Edge\Application\msedge.exe') }
+  if ($env:ProgramFiles)        { $candidates += (Join-Path $env:ProgramFiles 'Microsoft\Edge\Application\msedge.exe') }
+  if ($env:LOCALAPPDATA)        { $candidates += (Join-Path $env:LOCALAPPDATA 'Microsoft\Edge\Application\msedge.exe') }
+  foreach ($key in @('HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe', 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\msedge.exe')) {
+    try { $p = (Get-ItemProperty -Path $key -ErrorAction Stop).'(default)'; if ($p) { $candidates += $p } } catch { }
+  }
+  foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
+  return $null
+}
+
+function New-DesktopShortcut($url, $name) {
+  $desktop = [Environment]::GetFolderPath('Desktop')
+  if (-not $desktop -or -not (Test-Path $desktop)) { Warn 'Desktop folder not found - shortcut skipped.'; return }
+  $safe = ($name -replace '[\\/:*?"<>|]', ' ').Trim()
+  $edge = Find-Edge
+  if ($edge) {
+    try {
+      $lnk = Join-Path $desktop "$safe.lnk"
+      $shell = New-Object -ComObject WScript.Shell
+      $sc = $shell.CreateShortcut($lnk)
+      $sc.TargetPath = $edge
+      $sc.Arguments = '--app="' + $url + '"'
+      $sc.WorkingDirectory = Split-Path -Parent $edge
+      $sc.IconLocation = "$edge,0"
+      $sc.Description = "$name (Power Apps)"
+      $sc.Save()
+      Ok "Desktop shortcut created: $lnk (opens in its own Edge app window)"
+      return
+    } catch { Warn "Could not create the Edge shortcut ($($_.Exception.Message)) - creating a plain link instead." }
+  }
+  $urlFile = Join-Path $desktop "$safe.url"
+  [System.IO.File]::WriteAllText($urlFile, "[InternetShortcut]`r`nURL=$url`r`n", (New-Object System.Text.ASCIIEncoding))
+  Ok "Desktop shortcut created: $urlFile (opens in your default browser)"
+}
+
+Write-Host "`nDone. App published." -ForegroundColor Green
+if ($playUrl) {
+  Write-Host "Open it: $playUrl" -ForegroundColor Green
+  if (-not $NoDesktopShortcut) {
+    Step 'Creating desktop shortcut'
+    try { New-DesktopShortcut $playUrl $DisplayName } catch { Warn "Shortcut not created: $($_.Exception.Message)" }
+  }
+} else {
+  Warn 'Could not work out the play URL - no desktop shortcut was created.'
+}
+Write-Host "Or from https://make.powerapps.com/environments/$EnvironmentId/apps  (look for '$DisplayName')." -ForegroundColor Green
+Write-Host 'First launch: approve the connector consent prompts, then allow camera / microphone when the browser asks.' -ForegroundColor Gray
+Write-Host 'Phones and tablets: open the app from the Power Apps mobile app (camera recording, device-camera capture and import work there; screen recording does not).' -ForegroundColor Gray
+Write-Host 'Share the app with colleagues in make.powerapps.com - each person uses their own OneDrive connection.' -ForegroundColor Gray
+Write-Host 'Keep power.config.json and the .deploy-state folder - they link this folder to the published app for future updates.' -ForegroundColor Gray

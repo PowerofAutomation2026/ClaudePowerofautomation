@@ -4,6 +4,7 @@ import { useStore } from '../lib/store'
 import { go, openRecording } from '../lib/ui'
 import { cloudAvailable } from '../services/cloud'
 import { libraryStore, userStore } from '../services/library'
+import { canScreen } from '../services/recorder'
 import { Icon, type IconName } from '../components/Icon'
 import { Empty, StatusBadge, Thumb } from '../components/common'
 
@@ -47,11 +48,11 @@ export function Dashboard() {
       <section className="hero card">
         <div className="hero-text">
           <h1>{hello}{first ? `, ${first}` : ''}</h1>
-          <p>Record your camera, your screen, or both. Recordings are saved to {cloudAvailable ? 'your OneDrive and kept on this device' : 'this device'}, ready to share.</p>
+          <p>{canScreen ? 'Record your camera, your screen, or both.' : 'Record with your camera or bring in a video.'} Recordings are saved to {cloudAvailable ? 'your OneDrive and kept on this device' : 'this device'}, ready to share.</p>
           <div className="hero-actions">
             <button className="btn primary xl" onClick={() => go('record')}><span className="rec-dot" />New recording</button>
             <button className="btn xl" onClick={() => go('library')}><Icon name="library" />Open library</button>
-            <span className="kbd-hint">Press <kbd>R</kbd> anywhere to start</span>
+            {canScreen && <span className="kbd-hint">Press <kbd>R</kbd> anywhere to start</span>}
           </div>
         </div>
         <div className="hero-art" aria-hidden="true">

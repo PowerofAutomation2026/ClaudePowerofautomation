@@ -154,7 +154,7 @@ export default function App() {
                 <span className="rec-dot" />{rec.phase === 'paused' ? 'Paused' : rec.phase === 'recording' ? 'Recording' : 'Starting'}<b>{fmtDuration(rec.elapsedMs)}</b>
               </button>
             )}
-            <button className={`pill mode-${lib.mode} as-btn`} title={modeTitle} onClick={() => go('settings')}>
+            <button className={`pill mode-${lib.mode} as-btn`} title={modeTitle} aria-label={`Storage: ${modeLabel}. Open settings`} onClick={() => go('settings')}>
               <Icon name={lib.mode === 'cloud' ? 'cloud' : lib.mode === 'offline' ? 'alert' : 'device'} size={15} className={lib.syncing ? 'pulse' : ''} />{modeLabel}
             </button>
             <button className="search-btn" onClick={() => uiStore.set((s) => ({ ...s, palette: true }))} aria-label="Quick actions (Ctrl+K)"><Icon name="search" size={15} /><span>Quick actions</span><kbd>Ctrl K</kbd></button>

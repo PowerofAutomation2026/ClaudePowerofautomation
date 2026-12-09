@@ -6,6 +6,7 @@ import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { confirmAsk, openRecording } from '../lib/ui'
 import { cloudAvailable, mailAvailable, sendMail } from '../services/cloud'
+import { isMobile } from '../services/recorder'
 import { getRecordingBlob, getShareLink, libraryStore, removeRecording, updateRecording, uploadRecording } from '../services/library'
 import { Icon } from './Icon'
 import { BlobPlayer, Modal, StatusBadge } from './common'
@@ -26,10 +27,13 @@ function SharePanel({ r }: { r: Recording }) {
     finally { setBusy('') }
   }
   const copy = () => withLink('copy', async (url) => { toast((await copyText(url)) ? 'Organization link copied to the clipboard' : `Copy was blocked - here is the link: ${url}`, 'ok') })
+  const teamsHref = (url: string) => `https://teams.microsoft.com/share?href=${encodeURIComponent(url)}&msgText=${encodeURIComponent(r.title)}`
   const teams = () => withLink('teams', (url) => {
-    window.open(`https://teams.microsoft.com/share?href=${encodeURIComponent(url)}&msgText=${encodeURIComponent(r.title)}`, '_blank', 'noopener,width=720,height=640')
+    if (isMobile) return   // the link below becomes a normal <a>: pop-ups after an async call are blocked on phones
+    window.open(teamsHref(url), '_blank', 'noopener,width=720,height=640')
     audit('shared', r.title, 'Share to Teams dialog opened')
   })
+  const mobileTeamsUrl = isMobile && r.cloud?.shareUrl ? teamsHref(r.cloud.shareUrl) : ''
   const email = () => withLink('mail', async (url) => {
     const subject = `Recording: ${r.title}`
     const list = to.trim()
@@ -51,7 +55,9 @@ function SharePanel({ r }: { r: Recording }) {
       )}
       <div className="share-actions">
         <button className="btn" disabled={!canLink || !!busy} onClick={copy}><Icon name="link" />{busy === 'copy' ? 'Creating link…' : 'Copy organization link'}</button>
-        <button className="btn" disabled={!canLink || !!busy} onClick={teams}><Icon name="teams" />Share to Teams</button>
+        {mobileTeamsUrl
+          ? <a className="btn" href={mobileTeamsUrl} target="_blank" rel="noopener noreferrer" onClick={() => audit('shared', r.title, 'Share to Teams link opened')}><Icon name="teams" />Share to Teams</a>
+          : <button className="btn" disabled={!canLink || !!busy} onClick={teams}><Icon name="teams" />{isMobile ? (busy === 'teams' ? 'Creating link…' : 'Get Teams link') : 'Share to Teams'}</button>}
       </div>
       <div className="share-mail">
         <label htmlFor="share-to" className="sr-only">Email recipients</label>

@@ -16,7 +16,7 @@ export const DEFAULT_SETTINGS: Settings = {
   theme: 'dark',
   view: 'grid',
 }
-export const DEFAULT_OPTIONS: RecordOptions = { mode: 'both', cameraId: '', micId: '', micOn: true, systemAudio: true, quality: 'hd', corner: 'br' }
+export const DEFAULT_OPTIONS: RecordOptions = { mode: 'both', cameraId: '', micId: '', micOn: true, systemAudio: true, quality: 'hd', corner: 'br', facing: 'user' }
 
 const KEY = 'vr.settings.v1'
 const OPT_KEY = 'vr.options.v1'

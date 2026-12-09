@@ -55,6 +55,17 @@ export function policyAllows(feature: 'camera' | 'microphone' | 'display-capture
     return fp?.allowsFeature ? !!fp.allowsFeature(feature) : null
   } catch { return null }
 }
+/** Screen capture exists on desktop browsers only; iOS, Android and the Power Apps mobile webviews do not have it. */
+export const canScreen = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+export const canCamera = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function'
+export const isMobile = (() => {
+  try {
+    const ua = navigator.userAgent
+    return /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)   // iPadOS reports itself as a Mac
+  } catch { return false }
+})()
+/** The mode that will really be used: without screen capture everything falls back to the camera. */
+export const effectiveMode = (m: Mode): Mode => (canScreen ? m : 'camera')
 export const openStandalone = () => { window.open(window.location.href, '_blank', 'noopener,popup=yes,width=1440,height=900') }
 
 // ------------------------------------------------------------------ friendly errors
@@ -98,7 +109,10 @@ export async function refreshDevices() {
 try { navigator.mediaDevices?.addEventListener?.('devicechange', () => void refreshDevices()) } catch { /* ignore */ }
 
 const stopStream = (s: MediaStream | null | undefined) => s?.getTracks().forEach((t) => { try { t.stop() } catch { /* ignore */ } })
-const camConstraints = (id: string, w: number, h: number): MediaTrackConstraints => ({ ...(id ? { deviceId: { exact: id } } : {}), width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } })
+// Phones choose the camera by facingMode (front / back) and decide the orientation themselves, so no fixed size is forced there.
+const camConstraints = (id: string, w: number, h: number): MediaTrackConstraints => isMobile
+  ? { facingMode: { ideal: optionsStore.get().facing }, frameRate: { ideal: 30 } }
+  : { ...(id ? { deviceId: { exact: id } } : {}), width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } }
 const micConstraints = (id: string): MediaTrackConstraints => ({ ...(id ? { deviceId: { exact: id } } : {}), echoCancellation: true, noiseSuppression: true })
 
 async function getCam(id: string, w: number, h: number): Promise<MediaStream> {
@@ -116,8 +130,8 @@ let previewSeq = 0
 export async function startPreview() {
   const seq = ++previewSeq
   stopPreviewStreams()
-  const o = optionsStore.get()
-  if (!navigator.mediaDevices?.getUserMedia) { previewStore.set({ stream: null, busy: false, error: { iframe: inIframe, title: 'Camera access is not available', message: 'This browser or frame does not expose camera and microphone access. Use Microsoft Edge or Chrome over HTTPS.' } }); return }
+  const o = { ...optionsStore.get(), mode: effectiveMode(optionsStore.get().mode) }
+  if (!canCamera) { previewStore.set({ stream: null, busy: false, error: { iframe: inIframe, title: 'Live camera access is not available here', message: isMobile ? 'This app view does not expose the camera to web pages. Use "Record with device camera" below - it opens your phone\'s own camera and brings the video back here.' : 'This browser or frame does not expose camera and microphone access. Use Microsoft Edge or Chrome over HTTPS, or import a video file.' } }); return }
   previewStore.set({ stream: null, error: null, busy: true })
   let stream: MediaStream | null = null
   let error: RecError | null = null
@@ -218,7 +232,7 @@ let session: Session | null = null
 
 const videoEl = (stream: MediaStream): HTMLVideoElement => {
   const v = document.createElement('video')
-  v.muted = true; v.playsInline = true; v.srcObject = stream
+  v.muted = true; v.playsInline = true; v.autoplay = true; v.setAttribute('playsinline', ''); v.srcObject = stream
   void v.play().catch(() => undefined)
   return v
 }
@@ -314,11 +328,11 @@ function fail(s: Session, err: RecError) {
 /** Starts a recording with the current options. Must be called from a user gesture (click / key press). */
 export async function startRecording(): Promise<void> {
   if (recorderStore.get().phase !== 'idle' || session) return
-  const o = optionsStore.get()
+  const o = { ...optionsStore.get(), mode: effectiveMode(optionsStore.get().mode) }
   const st = settingsStore.get()
   if (st.requireConsent && !consentStore.get()) { toast('Tick the recording-consent box first.', 'info'); return }
-  if (!navigator.mediaDevices || typeof MediaRecorder === 'undefined') {
-    set({ error: { iframe: inIframe, title: 'Recording is not supported here', message: 'This browser does not offer MediaRecorder / media capture. Use a current Microsoft Edge or Chrome on a desktop, over HTTPS.' } })
+  if (!canCamera || typeof MediaRecorder === 'undefined') {
+    set({ error: { iframe: inIframe, title: 'Live recording is not supported here', message: isMobile ? 'This app view cannot record directly. Use "Record with device camera" or "Import video" instead - the video goes through the same review, save and upload steps.' : 'This browser does not offer MediaRecorder / media capture. Use a current Microsoft Edge or Chrome over HTTPS, or import a video file.' } })
     return
   }
   const mime = pickMime()
@@ -377,6 +391,16 @@ export async function startRecording(): Promise<void> {
     if (needCanvas) {
       const c = (s.canvas = document.createElement('canvas'))
       c.width = q.w; c.height = q.h
+      if (o.mode === 'camera' && s.camEl) {
+        // Follow the camera's real shape (portrait on a phone held upright) instead of forcing 16:9.
+        const v = s.camEl
+        if (!v.videoWidth) await new Promise<void>((r) => { const t = setTimeout(r, 2500); v.addEventListener('loadedmetadata', () => { clearTimeout(t); r() }, { once: true }) })
+        if (v.videoWidth && v.videoHeight) {
+          const k = Math.min(1, Math.max(q.w, q.h) / Math.max(v.videoWidth, v.videoHeight))
+          c.width = Math.round((v.videoWidth * k) / 2) * 2; c.height = Math.round((v.videoHeight * k) / 2) * 2
+        }
+      }
+      s.width = c.width; s.height = c.height
       draw(s, o.corner, watermark)
       videoTrack = c.captureStream(30).getVideoTracks()[0]
     } else {
@@ -497,6 +521,58 @@ export function toggleMic() {
 }
 
 /** Leaves the review screen (after Save or Discard). */
+// ------------------------------------------------------------------ import / device camera fallback
+const EXT_MIME: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', '3gp': 'video/3gpp', avi: 'video/x-msvideo' }
+
+/** Reads duration, size and a thumbnail (from a seeked frame) of a video file. Never throws: unknown values stay 0 / undefined. */
+async function probeVideo(blob: Blob): Promise<{ durationMs: number; width: number; height: number; thumb?: string }> {
+  const url = URL.createObjectURL(blob)
+  const v = document.createElement('video')
+  v.muted = true; v.playsInline = true; v.autoplay = false; v.preload = 'auto'
+  const once = (ev: string, ms: number) => new Promise<boolean>((r) => { const t = setTimeout(() => r(false), ms); v.addEventListener(ev, () => { clearTimeout(t); r(true) }, { once: true }); v.addEventListener('error', () => { clearTimeout(t); r(false) }, { once: true }) })
+  try {
+    const meta = once('loadedmetadata', 10_000)
+    v.src = url
+    v.load()
+    if (!(await meta)) return { durationMs: 0, width: 0, height: 0 }
+    if (!Number.isFinite(v.duration)) { const s = once('seeked', 5000); v.currentTime = 1e7; await s }   // MediaRecorder WebM: duration is only known after a far seek
+    const duration = Number.isFinite(v.duration) ? v.duration : v.currentTime || 0
+    const seeked = once('seeked', 6000)
+    v.currentTime = Math.min(1, duration / 2)
+    await seeked
+    if (v.readyState < 2) await once('loadeddata', 3000)
+    let thumb: string | undefined
+    if (v.videoWidth && v.videoHeight) {
+      try {
+        const c = document.createElement('canvas')
+        c.width = 320; c.height = Math.max(1, Math.round((320 * v.videoHeight) / v.videoWidth))
+        c.getContext('2d')!.drawImage(v, 0, 0, c.width, c.height)
+        thumb = c.toDataURL('image/jpeg', 0.72)
+      } catch { /* frame not drawable */ }
+    }
+    return { durationMs: Math.round(duration * 1000), width: v.videoWidth, height: v.videoHeight, thumb }
+  } catch { return { durationMs: 0, width: 0, height: 0 } }
+  finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url) }
+}
+
+/** A video picked with "Import video" or shot with the phone's own camera app: same review / save / upload flow as a recording. */
+export async function importVideo(file: File, source: 'import' | 'device camera'): Promise<void> {
+  if (recorderStore.get().phase !== 'idle') { toast('Finish the current recording first.', 'info'); return }
+  const st = settingsStore.get()
+  if (source === 'device camera' && st.requireConsent && !consentStore.get()) { toast('Tick the recording-consent box first.', 'info'); return }
+  const ext = (/\.([a-z0-9]{2,4})$/i.exec(file.name)?.[1] ?? '').toLowerCase()
+  const mime = (file.type || EXT_MIME[ext] || '').split(';')[0].trim()
+  if (!/^video\//.test(mime)) { toast('That file is not a video.', 'err'); return }
+  if (!file.size) { toast('That video is empty.', 'err'); return }
+  stopPreview()
+  set({ phase: 'stopping', error: null, result: null, monitor: null, elapsedMs: 0, mode: 'camera' })
+  const info = await probeVideo(file)
+  const blob = file.type === mime ? file : file.slice(0, file.size, mime)
+  log(`${source}: ${file.name || 'video'}, ${file.size} bytes, ${mime}, ${Math.round(info.durationMs / 1000)} s, ${info.width}x${info.height}`)
+  consentStore.set(false)
+  set({ phase: 'review', elapsedMs: info.durationMs, result: { blob, mime, ext: ext && EXT_MIME[ext] ? ext : /mp4/.test(mime) ? 'mp4' : /quicktime/.test(mime) ? 'mov' : /webm/.test(mime) ? 'webm' : 'mp4', durationMs: info.durationMs, thumb: info.thumb, width: info.width, height: info.height, createdAt: new Date(file.lastModified && source === 'import' ? Math.min(file.lastModified, Date.now()) : Date.now()).toISOString() } })
+}
+
 export function clearResult() { set({ phase: 'idle', result: null, elapsedMs: 0, error: null }) }
 export const clearRecError = () => set({ error: null })
 

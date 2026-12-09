@@ -54,6 +54,7 @@ export interface RecordOptions {
   systemAudio: boolean
   quality: QualityKey
   corner: Corner
+  facing: 'user' | 'environment'   // phones / tablets: front or back camera
 }
 
 export interface Settings {
