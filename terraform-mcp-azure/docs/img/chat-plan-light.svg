@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 838" width="720" height="838" role="img" aria-labelledby="title desc"><title id="title">Copilot Studio test chat (illustration): planning a network security group</title><desc id="desc">Illustration of a chat. The user asks: Create a network security group called web-nsg in dev. Allow HTTPS (443) from the internet. The agent calls the plan tool and answers with a plan card: Deploy 'web-nsg' (network-security-group) in dev: 2 to create. Create network security group 'nsg-web-nsg' in eastus2. Create firewall rule 'allow-https'. Risk: LOW, only new resources are created; nothing existing is touched. Cost: no fixed monthly charge. Policy: policy check passed. The user says: Looks good, request approval. The agent calls request_approval and answers: Approval never happens in chat. Open the approval page, sign in again and approve it there, followed by the approval link. Tell me when you have approved and I will apply it.</desc>
+<rect x="0.5" y="0.5" width="719" height="837" rx="14" fill="#FFFFFF" stroke="#B9C2BC" stroke-width="1"/>
+<path d="M1 46V15a14 14 0 0 1 14 -14H705a14 14 0 0 1 14 14V46Z" fill="#EEF1EC"/>
+<line x1="1" y1="46" x2="719" y2="46" fill="none" stroke="#B9C2BC" stroke-width="1"/>
+<circle cx="24" cy="23.0" r="5" fill="none" stroke="#44524F" stroke-width="1.5"/>
+<circle cx="42" cy="23.0" r="5" fill="none" stroke="#44524F" stroke-width="1.5"/>
+<circle cx="60" cy="23.0" r="5" fill="none" stroke="#44524F" stroke-width="1.5"/>
+<text x="84" y="28.0" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="600" fill="#14201E" xml:space="preserve">Copilot Studio test chat (illustration)</text>
+<text x="696" y="74" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#44524F" text-anchor="end" xml:space="preserve">You</text>
+<rect x="296" y="84" width="400" height="92" rx="14" fill="#0B6B5E"/>
+<text x="314" y="112" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="500" fill="#FFFFFF" xml:space="preserve">Create a network security group called</text>
+<text x="314" y="136" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="500" fill="#FFFFFF" xml:space="preserve">web-nsg in dev. Allow HTTPS (443) from</text>
+<text x="314" y="160" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="500" fill="#FFFFFF" xml:space="preserve">the internet.</text>
+<text x="24" y="200" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#44524F" xml:space="preserve">Agent</text>
+<rect x="74" y="185" width="142" height="22" rx="11" fill="#DDE6E1"/>
+<text x="86" y="200" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="500" fill="#14201E" xml:space="preserve">tool call: plan</text>
+<rect x="24" y="212" width="600" height="276" rx="14" fill="#F5F7F3" stroke="#B9C2BC" stroke-width="1"/>
+<text x="42" y="242" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#14201E" xml:space="preserve">Deploy 'web-nsg' (network-security-group)</text>
+<text x="42" y="264" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="700" fill="#14201E" xml:space="preserve">in dev: 2 to create.</text>
+<path d="M44 291h10M49 286v10" fill="none" stroke="#11613A" stroke-width="2.2" stroke-linecap="round"/>
+<text x="64" y="296" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve">Create network security group 'nsg-web-nsg' in eastus2</text>
+<path d="M44 317h10M49 312v10" fill="none" stroke="#11613A" stroke-width="2.2" stroke-linecap="round"/>
+<text x="64" y="322" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve">Create firewall rule 'allow-https'</text>
+<line x1="42" y1="340" x2="606" y2="340" fill="none" stroke="#B9C2BC" stroke-width="1"/>
+<text x="42" y="368" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="700" fill="#44524F" letter-spacing="0.6" xml:space="preserve">RISK</text>
+<text x="120" y="368" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve"><tspan font-weight="700">LOW</tspan><tspan font-weight="400"> - Only new resources are created;</tspan></text>
+<text x="120" y="390" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve">nothing existing is touched.</text>
+<text x="42" y="422" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="700" fill="#44524F" letter-spacing="0.6" xml:space="preserve">COST</text>
+<text x="120" y="422" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve"><tspan font-weight="400">No fixed monthly charge.</tspan></text>
+<text x="42" y="454" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="700" fill="#44524F" letter-spacing="0.6" xml:space="preserve">POLICY</text>
+<text x="120" y="454" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve"><tspan font-weight="400">Policy check passed.</tspan></text>
+<text x="696" y="522" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#44524F" text-anchor="end" xml:space="preserve">You</text>
+<rect x="416" y="532" width="280" height="44" rx="14" fill="#0B6B5E"/>
+<text x="434" y="560" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="16" font-weight="500" fill="#FFFFFF" xml:space="preserve">Looks good. Request approval.</text>
+<text x="24" y="600" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="13" font-weight="600" fill="#44524F" xml:space="preserve">Agent</text>
+<rect x="74" y="585" width="222" height="22" rx="11" fill="#DDE6E1"/>
+<text x="86" y="600" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="12.5" font-weight="500" fill="#14201E" xml:space="preserve">tool call: request_approval</text>
+<rect x="24" y="612" width="600" height="138" rx="14" fill="#F5F7F3" stroke="#B9C2BC" stroke-width="1"/>
+<text x="42" y="642" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve">Approval never happens in chat. Open the approval</text>
+<text x="42" y="664" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve">page, sign in again and approve it there:</text>
+<text x="42" y="694" font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Liberation Mono', monospace" font-size="14" font-weight="500" fill="#0A56A6" text-decoration="underline" xml:space="preserve">https://ca-aztfmcp-approval…/?plan=3f9c2a7d41be</text>
+<text x="42" y="726" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="15" font-weight="400" fill="#14201E" xml:space="preserve">Tell me when you have approved and I will apply it.</text>
+<rect x="24" y="776" width="672" height="40" rx="20" fill="#FFFFFF" stroke="#B9C2BC" stroke-width="1"/>
+<text x="44" y="801" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', 'Noto Sans', Helvetica, Arial, sans-serif" font-size="14" font-weight="400" fill="#44524F" xml:space="preserve">Type your message</text>
+</svg>
