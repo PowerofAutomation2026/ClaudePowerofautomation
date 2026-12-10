@@ -28,9 +28,10 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
   // Take over the options of the main window (nothing is read from or written to this window's own settings).
   useEffect(() => {
     engineOverrides.watermarkName = p.watermark
+    engineOverrides.presenter = p.presenter ?? ''
     document.title = `${fullName()} - screen capture`
     settingsStore.set({ ...DEFAULT_SETTINGS, brandColors: settingsStore.get().brandColors, theme: p.theme, countdown: p.countdown, maxMinutes: p.maxMinutes, requireConsent: false, watermark: !!p.watermark })
-    optionsStore.set((o) => ({ ...o, mode: p.mode, micOn: p.micOn, micId: p.micId, cameraId: p.cameraId, systemAudio: p.systemAudio, corner: p.corner, quality: p.quality, captions: p.captions, softFocus: p.softFocus }))
+    optionsStore.set((o) => ({ ...o, mode: p.mode, micOn: p.micOn, micId: p.micId, cameraId: p.cameraId, systemAudio: p.systemAudio, corner: p.corner, quality: p.quality, captions: p.captions, softFocus: p.softFocus, camShape: p.camShape ?? 'circle', camBorder: p.camBorder ?? true, camFilter: p.camFilter ?? 'none', noiseSuppression: p.noiseSuppression ?? true, echoCancellation: p.echoCancellation ?? true, introCard: !!p.introCard, outroCard: !!p.outroCard, cardTitle: p.cardTitle ?? '' }))
     const onMsg = (e: MessageEvent) => {
       const d = e.data as { vr?: string; type?: string; cmd?: string; brand?: { packaged: Brand; logo: string; colors: BrandColors | null } } | null
       if (!d || d.vr !== p.nonce || e.source !== opener()) return
@@ -53,7 +54,7 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
     if (rec.phase !== 'review' || !rec.result || result.current === rec.result) return
     const r = (result.current = rec.result)
     setSent('sending')
-    post({ type: 'result', blob: r.blob, mime: r.mime, durationMs: r.durationMs, thumb: r.thumb, width: r.width, height: r.height, bookmarks: r.bookmarks, transcript: r.transcript, pipeline: recorderStore.get().pipeline })
+    post({ type: 'result', blob: r.blob, mime: r.mime, durationMs: r.durationMs, thumb: r.thumb, width: r.width, height: r.height, bookmarks: r.bookmarks, transcript: r.transcript, unverified: !!r.unverified, detail: r.detail, pipeline: recorderStore.get().pipeline })
     const t = window.setTimeout(() => setSent((s) => (s === 'sending' ? 'stuck' : s)), 6000)
     return () => clearTimeout(t)
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -103,6 +104,8 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
           <div className="empty-ic"><Icon name={sent === 'stuck' ? 'alert' : 'check'} size={30} /></div>
           <h1>{sent === 'stuck' ? 'The main window did not answer' : 'Sending the recording back…'}</h1>
           <p className="lead">{fmtDuration(r.durationMs)} · {fmtSize(r.blob.size)}</p>
+          {r.unverified && <p className="hint">This window could not check the file. It is handed over as it is - nothing is thrown away.</p>}
+          {sent !== 'stuck' && <button className="btn sm" onClick={() => downloadBlob(r.blob, `Screen recording.${r.ext}`)}><Icon name="download" size={15} />Download raw file</button>}
           {sent === 'stuck' && (
             <>
               <p className="lead">Download the recording here, then use <b>Import video</b> in Video Recorder to save it to your library.</p>

@@ -18,7 +18,7 @@ async function open(blob: Blob, muted: boolean): Promise<{ v: HTMLVideoElement; 
   const meta = once(v, 'loadedmetadata', 10_000)
   v.src = url
   if (!(await meta)) { close(); return null }
-  if (!Number.isFinite(v.duration)) { const s = once(v, 'seeked', 5000); v.currentTime = 1e7; await s }
+  if (!Number.isFinite(v.duration)) { const s = once(v, 'seeked', 5000); v.currentTime = 1e101; await s }
   return { v, close }
 }
 async function seek(v: HTMLVideoElement, sec: number) {
@@ -125,4 +125,64 @@ export function trimVideo(blob: Blob, startMs: number, endMs: number, bps: numbe
     }
   })()
   return { promise, cancel: () => { cancelled = true; finish?.() } }
+}
+
+/**
+ * Joins the parts of one recording (a recorder had to be replaced mid-way) into a single file by playing them back
+ * one after the other into a new encoder. Takes as long as the recording lasts; only needed in that rare case.
+ */
+export async function joinVideos(blobs: Blob[], bps: number): Promise<Trimmed> {
+  const opened: Array<{ v: HTMLVideoElement; close: () => void }> = []
+  let ac: AudioContext | null = null
+  let timer = 0
+  try {
+    for (const b of blobs) { const o = await open(b, false); if (o && o.v.videoWidth) opened.push(o); else o?.close() }
+    if (!opened.length) throw new Error('none of the parts can be opened')
+    const c = document.createElement('canvas')
+    c.width = opened[0].v.videoWidth; c.height = opened[0].v.videoHeight
+    const ctx = c.getContext('2d')!
+    const tracks: MediaStreamTrack[] = [c.captureStream(30).getVideoTracks()[0]]
+    try {
+      ac = new AudioContext()
+      if (ac.state === 'suspended') await ac.resume().catch(() => undefined)
+      const dest = ac.createMediaStreamDestination()
+      for (const o of opened) ac.createMediaElementSource(o.v).connect(dest)
+      const at = dest.stream.getAudioTracks()[0]
+      if (at) tracks.push(at)
+    } catch (e) { opened.forEach((o) => { o.v.muted = true }); log(`join: audio could not be routed (${String(e)})`) }
+    const mime = MIME_CANDIDATES.slice().reverse().find((m) => { try { return /codecs/.test(m) && MediaRecorder.isTypeSupported(m) } catch { return false } }) ?? ''
+    const rec = new MediaRecorder(new MediaStream(tracks), { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: bps, audioBitsPerSecond: 128_000 })
+    const chunks: Blob[] = []
+    rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+    const stopped = new Promise<void>((r) => { rec.onstop = () => r() })
+    let cur: HTMLVideoElement | null = null, thumb: string | undefined, total = 0
+    timer = window.setInterval(() => { if (cur) { try { ctx.drawImage(cur, 0, 0, c.width, c.height) } catch { /* frame not ready */ } } }, 33)
+    for (let i = 0; i < opened.length; i++) {
+      const { v } = opened[i]
+      await seek(v, 0)
+      ctx.drawImage(v, 0, 0, c.width, c.height)
+      cur = v
+      if (i === 0) rec.start(1000); else rec.resume()
+      const t0 = performance.now()
+      const ended = once(v, 'ended', Math.max(15_000, (Number.isFinite(v.duration) ? v.duration : 0) * 1000 + 10_000))
+      await v.play()
+      await ended
+      total += performance.now() - t0
+      if (!thumb) { const t = document.createElement('canvas'); t.width = 320; t.height = Math.max(1, Math.round((320 * c.height) / c.width)); t.getContext('2d')!.drawImage(c, 0, 0, t.width, t.height); thumb = t.toDataURL('image/jpeg', 0.72) }
+      if (i < opened.length - 1) rec.pause()
+    }
+    try { rec.requestData() } catch { /* ignore */ }
+    rec.stop()
+    await Promise.race([stopped, new Promise((r) => setTimeout(r, 5000))])
+    tracks.forEach((t) => t.stop())
+    const base = ((rec.mimeType || mime || 'video/webm').split(';')[0]).trim()
+    const out = new Blob(chunks, { type: base })
+    if (!out.size) throw new Error('the encoder returned no data')
+    log(`join: ${opened.length} parts -> ${out.size} bytes, ${Math.round(total)} ms, ${base}`)
+    return { blob: out, mime: base, ext: /mp4/.test(base) ? 'mp4' : 'webm', durationMs: Math.round(total), thumb, width: c.width, height: c.height }
+  } finally {
+    clearInterval(timer)
+    opened.forEach((o) => o.close())
+    if (ac) void ac.close().catch(() => undefined)
+  }
 }

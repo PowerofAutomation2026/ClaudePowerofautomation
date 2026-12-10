@@ -16,9 +16,9 @@
 .PARAMETER DisplayName        App display name.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 .PARAMETER NoDesktopShortcut  Don't create the "Video Recorder" desktop shortcut.
-.PARAMETER LogoPath           Optional. Your organisation's official logo file (.svg or .png). Copied to public\brand\logo.<ext> before the build.
-.PARAMETER BrandName          Optional. Organisation name shown in the app ("<BrandName> Video Recorder"). Written to public\brand\brand.json.
-                              Without -LogoPath / -BrandName the files already in public\brand are used as they are.
+.PARAMETER LogoPath           Optional. Your organisation's official logo file (.svg or .png). Copied to src\brand\logo.<ext> before the build.
+.PARAMETER BrandName          Optional. Organisation name shown in the app ("<BrandName> Video Recorder"). Written to src\brand\brand.json.
+                              Without -LogoPath / -BrandName the files already in src\brand are used as they are.
 
 .EXAMPLE
   ./scripts/Deploy-VideoRecorder.ps1
@@ -227,7 +227,7 @@ foreach ($n in $needed) {
 }
 
 # ---------- 5b. branding (optional) ----------
-$brandDir = Join-Path $root 'public\brand'
+$brandDir = Join-Path $root 'src\brand'
 if ($LogoPath -or $BrandName) {
   Step 'Applying branding'
   New-Item -ItemType Directory -Force -Path $brandDir | Out-Null
@@ -240,7 +240,7 @@ if ($LogoPath -or $BrandName) {
       if (Test-Path $oldPath) { Remove-Item $oldPath -Force }
     }
     Copy-Item -LiteralPath $LogoPath -Destination (Join-Path $brandDir ('logo' + $logoExt)) -Force
-    Ok "Logo copied to public\brand\logo$logoExt"
+    Ok "Logo copied to src\brand\logo$logoExt"
   }
   if ($BrandName) {
     $brandJson = Join-Path $brandDir 'brand.json'
@@ -252,15 +252,15 @@ if ($LogoPath -or $BrandName) {
       $brand = New-Object PSObject
       $brand | Add-Member -NotePropertyName appName -NotePropertyValue 'Video Recorder'
       $brand | Add-Member -NotePropertyName footerText -NotePropertyValue ''
-      Warn 'public\brand\brand.json was missing or unreadable - created a new one without colours (the neutral theme is used until you add primary / primaryDark / accent).'
+      Warn 'src\brand\brand.json was missing or unreadable - created a new one without colours (the neutral theme is used until you add primary / primaryDark / accent).'
     }
     if ($brand.PSObject.Properties['orgName']) { $brand.orgName = $BrandName }
     else { $brand | Add-Member -NotePropertyName orgName -NotePropertyValue $BrandName }
     [System.IO.File]::WriteAllText($brandJson, ($brand | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
-    Ok "Organisation name set to '$BrandName' in public\brand\brand.json"
+    Ok "Organisation name set to '$BrandName' in src\brand\brand.json"
   }
 } elseif (Test-Path (Join-Path $brandDir 'brand.json')) {
-  Write-Host '    Branding: using the files already in public\brand (pass -LogoPath / -BrandName to change them).' -ForegroundColor Gray
+  Write-Host '    Branding: using the files already in src\brand (pass -LogoPath / -BrandName to change them).' -ForegroundColor Gray
 }
 
 # ---------- 6. build + publish ----------
@@ -389,8 +389,9 @@ Write-Host 'Phones and tablets: open the app from the Power Apps mobile app (cam
 Write-Host 'Share the app with colleagues in make.powerapps.com - each person signs in with their OWN connections on first launch.' -ForegroundColor Gray
 Write-Host 'IMPORTANT: when sharing, do NOT give users a shared connection. Each user must consent with their own account, so that' -ForegroundColor Yellow
 Write-Host '           everyone sees and stores only their own recordings (in their own OneDrive).' -ForegroundColor Yellow
-if (Test-Path (Join-Path $root 'public\brand\logo.svg')) {
-  $logoText = [System.IO.File]::ReadAllText((Join-Path $root 'public\brand\logo.svg'))
-  if ($logoText -match 'PLACEHOLDER') { Write-Host 'Branding: the app still shows the PLACEHOLDER logo. Put your official logo in public\brand or re-run with -LogoPath <file>.' -ForegroundColor Yellow }
+if (Test-Path (Join-Path $root 'src\brand\logo.svg')) {
+  $logoText = [System.IO.File]::ReadAllText((Join-Path $root 'src\brand\logo.svg'))
+  if ($logoText -match 'PLACEHOLDER') { Write-Host 'Branding: the app still shows the PLACEHOLDER logo. Put your official logo in src\brand or re-run with -LogoPath <file>.' -ForegroundColor Yellow }
 }
+Write-Host 'Updating an existing app: if you still see the old version, hard refresh (Ctrl+F5) or close and reopen the app.' -ForegroundColor Gray
 Write-Host 'Keep power.config.json and the .deploy-state folder - they link this folder to the published app for future updates.' -ForegroundColor Gray

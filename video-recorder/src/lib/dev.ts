@@ -20,6 +20,9 @@ export interface CapturePayload {
   captions: boolean
   softFocus: boolean
   theme: 'dark' | 'light'
+  camShape?: 'circle' | 'rounded' | 'side'; camBorder?: boolean; camFilter?: 'none' | 'warm' | 'bw' | 'contrast'
+  noiseSuppression?: boolean; echoCancellation?: boolean
+  introCard?: boolean; outroCard?: boolean; cardTitle?: string; presenter?: string
 }
 const b64u = {
   enc: (s: string) => btoa(unescape(encodeURIComponent(s))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''),

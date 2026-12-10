@@ -1,7 +1,7 @@
 import { brandStore, fullName } from '../lib/brand'
 import { useStore } from '../lib/store'
 
-/** The organisation's logo (packaged in public/brand or uploaded in Settings); the app's neutral mark when there is none. */
+/** The organisation's logo (bundled from src/brand or uploaded in Settings); the app's neutral mark when there is none. */
 export function BrandLogo({ kind = 'logo', size = 34 }: { kind?: 'logo' | 'mark'; size?: number }) {
   const b = useStore(brandStore)
   const src = kind === 'mark' ? b.mark || b.logo : b.logo || b.mark

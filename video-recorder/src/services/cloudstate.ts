@@ -6,7 +6,7 @@
 import type { AuditEntry, Settings } from '../types'
 import { auditStore, mergeAudit } from '../lib/audit'
 import { log } from '../lib/oplog'
-import { cleanFolder, DEFAULT_SETTINGS, settingsStore } from '../lib/settings'
+import { cleanFolder, DEFAULT_SETTINGS, migrateSettings, settingsStore } from '../lib/settings'
 import * as cloud from './cloud'
 import { currentUserId, userStore } from './identity'
 
@@ -39,7 +39,7 @@ export async function hydrateCloudState(): Promise<void> {
     if (uid !== currentUserId()) return
     if (f?.settings && (!f.ownerId || f.ownerId === uid)) {
       applying = true
-      settingsStore.set((cur) => ({ ...cur, ...f!.settings, folder: cleanFolder(f!.settings!.folder ?? cur.folder) }))
+      settingsStore.set((cur) => ({ ...cur, ...migrateSettings(f!.settings!), uiVersion: 2, folder: cleanFolder(f!.settings!.folder ?? cur.folder) }))
       applying = false
       cloudStateInfo.settings = `loaded from OneDrive (${pointed}/settings.json)`
     } else cloudStateInfo.settings = 'no settings.json yet - will be created on the first change'

@@ -22,6 +22,68 @@ function Tile({ icon, label, value, sub, tone }: { icon: IconName; label: string
   )
 }
 
+const dayKey = (d: Date) => `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`
+/** Days in a row with at least one recording (today may still be open), the best run, and this calendar week. */
+function rhythm(dates: string[], now = new Date()) {
+  const days = new Set(dates.map((x) => dayKey(new Date(x))))
+  const back = (n: number) => { const d = new Date(now); d.setHours(12, 0, 0, 0); d.setDate(d.getDate() - n); return d }
+  let streak = 0
+  for (let i = days.has(dayKey(back(0))) ? 0 : 1; days.has(dayKey(back(i))); i++) streak++
+  let best = 0, run = 0
+  const sorted = [...new Set(dates.map((x) => { const d = new Date(x); d.setHours(12, 0, 0, 0); return d.getTime() }))].sort((a, b) => a - b)
+  sorted.forEach((t, i) => { run = i > 0 && Math.round((t - sorted[i - 1]) / 86400_000) === 1 ? run + 1 : 1; best = Math.max(best, run) })
+  const monday = back((now.getDay() + 6) % 7)
+  const week = Array.from({ length: 7 }, (_, i) => { const d = new Date(monday); d.setDate(monday.getDate() + i); return { d, done: days.has(dayKey(d)), today: dayKey(d) === dayKey(now), future: d.getTime() > now.getTime() && dayKey(d) !== dayKey(now) } })
+  const start = new Date(monday); start.setHours(0, 0, 0, 0)
+  return { streak, best: Math.max(best, streak), week, weekCount: dates.filter((x) => new Date(x).getTime() >= start.getTime()).length, recordedToday: days.has(dayKey(now)) }
+}
+
+function Rhythm({ dates, minutes }: { dates: string[]; minutes: number }) {
+  const goal = useStore(settingsStore).weeklyGoal
+  const r = useMemo(() => rhythm(dates), [dates])
+  const setGoal = (g: number) => settingsStore.set((s) => ({ ...s, weeklyGoal: Math.max(0, Math.min(14, g)) }))
+  const pct = goal > 0 ? Math.min(1, r.weekCount / goal) : 0
+  const C = 2 * Math.PI * 26
+  const badges: { icon: IconName; label: string; got: boolean }[] = [
+    { icon: 'film', label: 'First recording', got: dates.length >= 1 },
+    { icon: 'flame', label: '3-day streak', got: r.best >= 3 },
+    { icon: 'star', label: '10 recordings', got: dates.length >= 10 },
+    { icon: 'clock', label: '60 minutes', got: minutes >= 60 },
+  ]
+  return (
+    <section className="card rhythm" aria-label="Your recording rhythm">
+      <div className={`streak${r.streak > 0 ? ' lit' : ''}`}>
+        <span className="streak-ic"><Icon name="flame" size={26} /></span>
+        <div><b className="num">{r.streak}</b><span>day streak</span><small>{r.streak === 0 ? 'Record today to start one' : r.recordedToday ? `Best: ${r.best} day${r.best === 1 ? '' : 's'}` : 'Record today to keep it going'}</small></div>
+      </div>
+      <ul className="weekdots" aria-label={`Days with a recording this week: ${r.week.filter((x) => x.done).length} of 7`}>
+        {r.week.map((x) => <li key={x.d.getTime()} className={`${x.done ? 'done' : ''}${x.today ? ' today' : ''}${x.future ? ' future' : ''}`}><i>{x.done && <Icon name="check" size={12} />}</i><span>{x.d.toLocaleDateString(undefined, { weekday: 'narrow' })}</span></li>)}
+      </ul>
+      <div className="goal">
+        {goal > 0 && (
+          <svg viewBox="0 0 64 64" width="64" height="64" role="img" aria-label={`${r.weekCount} of ${goal} recordings this week`}>
+            <circle cx="32" cy="32" r="26" className="goal-track" />
+            <circle cx="32" cy="32" r="26" className={`goal-arc${pct >= 1 ? ' full' : ''}`} strokeDasharray={`${C * pct} ${C}`} transform="rotate(-90 32 32)" />
+            <text x="32" y="37" textAnchor="middle" className="goal-num">{r.weekCount}/{goal}</text>
+          </svg>
+        )}
+        <div>
+          <b>{goal > 0 ? (pct >= 1 ? 'Weekly goal reached' : 'Weekly goal') : 'No weekly goal'}</b>
+          <small>{goal > 0 ? (pct >= 1 ? 'Nicely done - see you next week.' : `${goal - r.weekCount} more this week`) : 'Set one to track your week'}</small>
+          <span className="stepper" role="group" aria-label="Recordings per week goal">
+            <button className="icon-btn sm" onClick={() => setGoal(goal - 1)} disabled={goal <= 0} aria-label="Lower the weekly goal">−</button>
+            <span className="num">{goal}</span>
+            <button className="icon-btn sm" onClick={() => setGoal(goal + 1)} disabled={goal >= 14} aria-label="Raise the weekly goal">+</button>
+          </span>
+        </div>
+      </div>
+      <ul className="badges" aria-label="Milestones">
+        {badges.map((b) => <li key={b.label} className={b.got ? 'got' : ''} title={b.got ? `${b.label} - earned` : `${b.label} - not yet`}><span><Icon name={b.icon} size={16} /></span><small>{b.label}</small></li>)}
+      </ul>
+    </section>
+  )
+}
+
 export function Dashboard() {
   const lib = useStore(libraryStore)
   const user = useStore(userStore)
@@ -57,6 +119,7 @@ export function Dashboard() {
     lib.items.forEach((r) => r.tags.forEach((t) => m.set(t, (m.get(t) ?? 0) + 1)))
     return [...m.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 6)
   }, [lib.items])
+  const dates = useMemo(() => lib.items.map((r) => r.createdAt), [lib.items])
   const usedBytes = cloudAvailable ? stats.cloudBytes : stats.localBytes
   const budget = Math.max(0.1, budgetGb) * 1024 ** 3
   const usedPct = Math.min(100, (usedBytes / budget) * 100)
@@ -83,6 +146,8 @@ export function Dashboard() {
           <div className="art-screen"><span /><span /><span /><div className="art-bubble"><Icon name="camera" size={22} /></div></div>
         </div>
       </section>
+
+      <Rhythm dates={dates} minutes={stats.minutes} />
 
       <section className="tiles" aria-label="Statistics">
         <Tile icon="film" tone="t-violet" label="Recordings" value={String(stats.count)} sub={stats.pending ? `${stats.pending} not in the cloud yet` : stats.count ? 'All accounted for' : 'Nothing recorded yet'} />

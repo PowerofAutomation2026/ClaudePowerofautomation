@@ -1,8 +1,8 @@
 import type { Page } from '../types'
 import { createStore } from './store'
 
-export interface UiState { page: Page; openId: string | null; palette: boolean; shortcuts: boolean }
-export const uiStore = createStore<UiState>({ page: 'dashboard', openId: null, palette: false, shortcuts: false })
+export interface UiState { page: Page; openId: string | null; palette: boolean; shortcuts: boolean; whatsNew: boolean }
+export const uiStore = createStore<UiState>({ page: 'dashboard', openId: null, palette: false, shortcuts: false, whatsNew: false })
 export const go = (page: Page) => uiStore.set((s) => ({ ...s, page, palette: false }))
 export const openRecording = (id: string | null) => uiStore.set((s) => ({ ...s, openId: id }))
 

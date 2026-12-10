@@ -2,27 +2,33 @@
  * Recording engine. Lives outside React so a recording keeps running while you browse the app.
  * It also runs inside the capture pop-out window (see popout.ts / CaptureApp.tsx).
  *
- *  - Screen only, no watermark: the display stream is recorded DIRECTLY (no canvas in between).
- *  - Screen + camera, watermark, soft focus or drawing: frames are composited on a canvas and
- *    `canvas.captureStream(30)` is recorded. The draw loop is driven by a Web Worker ticker (keeps running in
- *    background tabs); if the worker is blocked (CSP) or silent for 500 ms it falls back to page timers.
- *  - Microphone and system/tab audio are mixed with WebAudio into one track.
- *  - If a recorder produces no data within a few seconds it is restarted on the next pipeline (canvas, then WebM).
+ *  - Screen and Screen + camera ALWAYS go through a fixed-size canvas (the preset size, letterboxed) and are encoded
+ *    as WebM (VP9, then VP8; MP4 only as the last resort). The encoder therefore never sees the display track itself:
+ *    no resolution change when a window is resized, no odd frame sizes, no variable frame rate.
+ *  - Camera only: canvas on desktop (MP4 first), the raw stream on phones unless an effect needs the canvas.
+ *  - The draw loop is driven by a ticker that keeps running in background / minimised windows: blob Web Worker ->
+ *    same-origin worker file (ticker.js) -> WebAudio clock -> page timers, each tried for 500 ms.
+ *  - Microphone and system/tab audio are mixed with WebAudio into ONE track.
+ *  - A recorder that produces no data is restarted on the next pipeline. A recorder that dies mid-recording is
+ *    replaced by a new one and the parts are joined afterwards. Bytes are never thrown away: a result the browser
+ *    cannot verify still goes to Review ("Save anyway" / "Download raw file").
  *  - Every stage writes a `rec:` line to the operation log (Diagnostics).
  */
-import { QUALITY, type Bookmark, type Corner, type Mode, type TranscriptLine } from '../types'
+import { QUALITY, type Bookmark, type CamFilter, type CamShape, type Corner, type Mode, type TranscriptLine } from '../types'
 import { stamp } from '../lib/format'
 import { log } from '../lib/oplog'
 import { optionsStore, settingsStore } from '../lib/settings'
 import { createStore } from '../lib/store'
 import { toast } from '../lib/toast'
-import { watermarkText } from '../lib/brand'
+import { appName, brandColors, brandStore, orgName, watermarkText } from '../lib/brand'
 import { displayUser } from './identity'
 import { speechSupported, startSpeech } from './speech'
+import { joinVideos } from './trim'
+import { fixWebmDuration } from './webm'
 
 export type Phase = 'idle' | 'starting' | 'countdown' | 'recording' | 'paused' | 'stopping' | 'review' | 'popout'
 export interface RecError { title: string; message: string; iframe: boolean; popout?: boolean }
-export interface RecResult { blob: Blob; mime: string; ext: string; durationMs: number; thumb?: string; width: number; height: number; createdAt: string; bookmarks: Bookmark[]; transcript: TranscriptLine[] }
+export interface RecResult { blob: Blob; mime: string; ext: string; durationMs: number; thumb?: string; width: number; height: number; createdAt: string; bookmarks: Bookmark[]; transcript: TranscriptLine[]; unverified?: boolean; detail?: string }
 export interface RecorderState {
   phase: Phase
   count: number
@@ -45,7 +51,7 @@ export const consentStore = createStore(false)
 /** Live captions: the line being spoken and the finished lines so far. */
 export const captionStore = createStore<{ interim: string; lines: TranscriptLine[] }>({ interim: '', lines: [] })
 /** Drawing tools for the composited picture. */
-export type Tool = 'off' | 'pen' | 'highlighter'
+export type Tool = 'off' | 'pen' | 'highlighter' | 'laser'
 export const annotStore = createStore<{ tool: Tool; color: string; count: number }>({ tool: 'off', color: '#ff4d67', count: 0 })
 /** Set once screen capture turned out to be blocked by the embedding frame: screen modes then use the pop-out window. */
 export const screenBlockedStore = createStore(false)
@@ -56,9 +62,11 @@ export interface PreviewState { stream: MediaStream | null; error: RecError | nu
 export const previewStore = createStore<PreviewState>({ stream: null, error: null, busy: false })
 
 /** Values the capture pop-out receives from the main app instead of reading them from stores. */
-export const engineOverrides: { watermarkName?: string | null } = {}
+export const engineOverrides: { watermarkName?: string | null; presenter?: string } = {}
 
 export const MIME_CANDIDATES = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
+/** Display capture is encoded as WebM first: its muxer copes with anything a screen source does. MP4 is the last resort there. */
+export const SCREEN_MIME_CANDIDATES = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4;codecs=avc1']
 const supportsMime = (m: string) => { try { return typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m) } catch { return false } }
 export const pickMime = (): string => MIME_CANDIDATES.find(supportsMime) ?? ''
 
@@ -134,7 +142,7 @@ const stopStream = (s: MediaStream | null | undefined) => s?.getTracks().forEach
 const camConstraints = (id: string, w: number, h: number): MediaTrackConstraints => isMobile
   ? { facingMode: { ideal: optionsStore.get().facing }, frameRate: { ideal: 30 } }
   : { ...(id ? { deviceId: { exact: id } } : {}), width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } }
-const micConstraints = (id: string): MediaTrackConstraints => ({ ...(id ? { deviceId: { exact: id } } : {}), echoCancellation: true, noiseSuppression: true })
+const micConstraints = (id: string): MediaTrackConstraints => ({ ...(id ? { deviceId: { exact: id } } : {}), echoCancellation: optionsStore.get().echoCancellation, noiseSuppression: optionsStore.get().noiseSuppression })
 
 async function getCam(id: string, w: number, h: number): Promise<MediaStream> {
   try { return await navigator.mediaDevices.getUserMedia({ video: camConstraints(id, w, h) }) }
@@ -211,48 +219,69 @@ export function getMicLevel(): number {
 
 // ------------------------------------------------------------------ background-safe ticker with fallback
 interface Ticker { stop: () => void; kind: () => string }
-/**
- * Calls onTick ~fps times a second. Preferred: a Web Worker timer (not throttled in background tabs).
- * If the worker cannot be created (CSP blocks blob: workers) or has not ticked after 500 ms, page timers take over.
- */
+const WORKER_SRC = `let t=null;onmessage=function(e){if(e.data==='stop'){clearInterval(t);close()}else{clearInterval(t);t=setInterval(function(){postMessage(0)},e.data)}}`
+type TickSource = (tick: () => void, fail: (why: string) => void, interval: number) => () => void
+const workerSource = (make: () => { w: Worker; done?: () => void }): TickSource => (tick, fail, interval) => {
+  const { w, done } = make()
+  w.onmessage = tick
+  w.onerror = (e) => { e.preventDefault?.(); fail(`worker error: ${e.message || 'blocked'}`) }
+  w.postMessage(interval)
+  return () => { try { w.postMessage('stop'); w.terminate() } catch { /* ignore */ } done?.() }
+}
+const TICK_SOURCES: Array<[string, TickSource]> = [
+  // 1. inline worker: not throttled in background tabs, but a strict CSP (worker-src without blob:) blocks it
+  ['worker', workerSource(() => { const url = URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' })); return { w: new Worker(url), done: () => URL.revokeObjectURL(url) } })],
+  // 2. the same worker as a same-origin file, which a CSP with worker-src 'self' allows
+  ['file worker', workerSource(() => ({ w: new Worker(new URL('ticker.js', document.baseURI)) }))],
+  // 3. the audio rendering thread as a clock: it keeps its pace in hidden and minimised windows
+  ['audio clock', (tick, fail, interval) => {
+    const ac = new AudioContext()
+    const node = ac.createScriptProcessor(512, 1, 1)
+    const mute = ac.createGain()
+    mute.gain.value = 0
+    let last = 0
+    node.onaudioprocess = () => { const now = performance.now(); if (now - last >= interval - 7) { last = now; tick() } }
+    node.connect(mute).connect(ac.destination)
+    void ac.resume().catch(() => fail('audio context blocked'))
+    return () => { node.onaudioprocess = null; try { node.disconnect(); mute.disconnect() } catch { /* ignore */ } void ac.close().catch(() => undefined) }
+  }],
+  // 4. page timers (MessageChannel hop + setTimeout: no 4 ms nesting clamp; slower while the window is hidden)
+  ['page timer', (tick, _fail, interval) => {
+    let timer = 0, off = false
+    const ch = new MessageChannel()
+    ch.port1.onmessage = () => { if (off) return; tick(); timer = window.setTimeout(() => ch.port2.postMessage(0), interval) }
+    ch.port2.postMessage(0)
+    return () => { off = true; clearTimeout(timer) }
+  }],
+]
+/** Calls onTick ~fps times a second from the first tick source that really ticks (see TICK_SOURCES). */
 function makeTicker(fps: number, onTick: () => void): Ticker {
   const interval = Math.round(1000 / fps)
-  let kind = 'worker', stopped = false, ticks = 0
-  let worker: Worker | null = null, url = '', timer = 0, watchdog = 0
-  const fallback = (why: string) => {
-    if (stopped || kind !== 'worker') return
-    kind = 'page timer'
-    log(`rec: worker ticker unavailable (${why}) - using a page timer loop instead`)
-    try { worker?.terminate() } catch { /* ignore */ }
-    worker = null
-    // MessageChannel hop + setTimeout: no 4 ms nesting clamp, and still fires (slower) in background tabs.
-    const ch = new MessageChannel()
-    ch.port1.onmessage = () => { if (stopped) return; onTick(); timer = window.setTimeout(() => ch.port2.postMessage(0), interval) }
-    ch.port2.postMessage(0)
+  let kind = '', stopped = false, gen = 0, watchdog = 0
+  let cleanup: (() => void) | null = null
+  const use = (i: number, why = '') => {
+    if (stopped) return
+    clearTimeout(watchdog)
+    try { cleanup?.() } catch { /* ignore */ }
+    cleanup = null
+    const my = ++gen
+    let ticks = 0
+    const [name, make] = TICK_SOURCES[i]
+    if (why) log(`rec: ${kind} ticker unavailable (${why}) - using the ${name} instead`)
+    kind = name
+    const next = (w: string) => { if (my === gen && !stopped && i + 1 < TICK_SOURCES.length) use(i + 1, w) }
+    try { cleanup = make(() => { if (my !== gen || stopped) return; ticks++; onTick() }, next, interval) } catch (e) { next(String((e as Error)?.message ?? e)); return }
+    if (i + 1 < TICK_SOURCES.length) watchdog = window.setTimeout(() => { if (!ticks) next('no tick within 500 ms') }, 500)
   }
-  try {
-    const src = `let t=null;onmessage=function(e){if(e.data==='stop'){clearInterval(t);close()}else{clearInterval(t);t=setInterval(function(){postMessage(0)},e.data)}}`
-    url = URL.createObjectURL(new Blob([src], { type: 'text/javascript' }))
-    worker = new Worker(url)
-    worker.onmessage = () => { ticks++; if (!stopped && kind === 'worker') onTick() }
-    worker.onerror = (e) => fallback(`worker error: ${e.message || 'blocked'}`)
-    worker.postMessage(interval)
-    watchdog = window.setTimeout(() => { if (!ticks) fallback('no tick within 500 ms') }, 500)
-  } catch (e) { fallback(String((e as Error)?.message ?? e)) }
-  return {
-    kind: () => kind,
-    stop: () => {
-      stopped = true
-      clearTimeout(watchdog); clearTimeout(timer)
-      try { worker?.postMessage('stop'); worker?.terminate() } catch { /* ignore */ }
-      if (url) URL.revokeObjectURL(url)
-    },
-  }
+  use(0)
+  return { kind: () => kind, stop: () => { stopped = true; clearTimeout(watchdog); try { cleanup?.() } catch { /* ignore */ } cleanup = null } }
 }
 
 // ------------------------------------------------------------------ session
 interface Stroke { tool: 'pen' | 'highlighter'; color: string; pts: number[] }   // pts: x0,y0,x1,y1… normalised 0..1
 interface Plan { canvas: boolean; mime: string }
+interface Part { blob: Blob; mime: string }
+interface Card { title: string; presenter: string; org: string; app: string; footer: string; primary: string; primaryDark: string; accent: string; logo: HTMLImageElement | null }
 interface Session {
   mode: Mode
   host: Window | null       // window that owns the display capture (pop-out), or null for this window
@@ -292,6 +321,17 @@ interface Session {
   watermark: string | null
   softFocus: boolean
   bps: number
+  parts: Part[]              // finished pieces of this recording (more than one only when a recorder had to be replaced)
+  restarts: number
+  stopRequested: boolean
+  laser: Array<{ x: number; y: number; t: number }>
+  card: Card | null          // data for the intro / outro title cards
+  intro: boolean
+  outro: boolean
+  outroStart: number         // performance.now() when the outro card started (0 = not yet)
+  camShape: CamShape
+  camFilter: CamFilter
+  camBorder: string
 }
 let session: Session | null = null
 
@@ -322,12 +362,78 @@ function drawCover(ctx: CanvasRenderingContext2D, v: Src, x: number, y: number, 
   if (mirror) { ctx.save(); ctx.translate(x + w, y); ctx.scale(-1, 1); ctx.drawImage(v, sx, sy, sw, sh, 0, 0, w, h); ctx.restore() }
   else ctx.drawImage(v, sx, sy, sw, sh, x, y, w, h)
 }
-function drawContain(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, W: number, H: number) {
+function drawContain(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, X: number, Y: number, W: number, H: number) {
   const vw = v.videoWidth, vh = v.videoHeight
   if (!vw || !vh) return
   const scale = Math.min(W / vw, H / vh)
   const w = vw * scale, h = vh * scale
-  ctx.drawImage(v, (W - w) / 2, (H - h) / 2, w, h)
+  ctx.drawImage(v, X + (W - w) / 2, Y + (H - h) / 2, w, h)
+}
+export const CAM_FILTERS: Record<CamFilter, string> = { none: 'none', warm: 'sepia(0.3) saturate(1.4) brightness(1.04)', bw: 'grayscale(1) contrast(1.1)', contrast: 'contrast(1.35) saturate(1.2)' }
+const INTRO_MS = 3000, OUTRO_MS = 3000
+const ease = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3)
+/** Branded title card (intro / outro), drawn over the live picture. `t` runs 0..1 over the card's three seconds. */
+function drawCard(ctx: CanvasRenderingContext2D, W: number, H: number, card: Card, kind: 'intro' | 'outro', t: number) {
+  const alpha = kind === 'intro' ? 1 - ease((t - 0.86) / 0.14) : ease(t / 0.12)     // intro fades into the picture, outro fades in over it
+  if (alpha <= 0.01) return
+  const u = Math.min(W, H) / 100, landscape = W >= H
+  ctx.save()
+  ctx.globalAlpha = alpha
+  const g = ctx.createLinearGradient(0, 0, W, H)
+  g.addColorStop(0, card.accent); g.addColorStop(1, '#0d131d')
+  ctx.fillStyle = g
+  ctx.fillRect(0, 0, W, H)
+  // moving brand-colour bands
+  const sweep = ease(t / 0.45)
+  ctx.fillStyle = card.primary
+  ctx.beginPath(); ctx.moveTo(W * (1.02 - 0.34 * sweep), 0); ctx.lineTo(W, 0); ctx.lineTo(W, H); ctx.lineTo(W * (1.18 - 0.34 * sweep), H); ctx.closePath(); ctx.fill()
+  ctx.fillStyle = card.primaryDark
+  ctx.beginPath(); ctx.moveTo(W * (1.1 - 0.3 * sweep), 0); ctx.lineTo(W, 0); ctx.lineTo(W, H); ctx.lineTo(W * (1.24 - 0.3 * sweep), H); ctx.closePath(); ctx.fill()
+  ctx.fillStyle = card.primary
+  ctx.fillRect(0, H - u * 1.6, W * ease(t / 0.6), u * 1.6)
+  const x = u * (landscape ? 9 : 7), maxW = W * (landscape ? 0.6 : 0.8)
+  const line = (text: string, y: number, size: number, weight: number, color: string, delay: number) => {
+    if (!text) return
+    const k = ease((t - delay) / 0.22)
+    ctx.globalAlpha = alpha * k
+    ctx.fillStyle = color
+    let fs = size
+    ctx.font = `${weight} ${fs}px "Segoe UI", system-ui, sans-serif`
+    while (fs > size * 0.5 && ctx.measureText(text).width > maxW) { fs -= 2; ctx.font = `${weight} ${fs}px "Segoe UI", system-ui, sans-serif` }
+    ctx.fillText(text, x, y + (1 - k) * u * 4, maxW)
+  }
+  ctx.textBaseline = 'alphabetic'
+  let y = H * 0.3
+  if (card.logo) {
+    const lh = u * 11, lw = Math.min(maxW * 0.5, (lh * card.logo.naturalWidth) / Math.max(1, card.logo.naturalHeight)) || lh
+    ctx.globalAlpha = alpha * ease(t / 0.2)
+    try { ctx.drawImage(card.logo, x, y - lh, lw, lh) } catch { /* logo not drawable */ }
+  } else line([card.org, card.app].filter(Boolean).join(' ').toUpperCase(), y, u * 4, 700, card.primary, 0)
+  y += u * 15
+  line(kind === 'intro' ? card.title : 'Thank you for watching', y, u * 9, 800, '#ffffff', 0.08)
+  // underline grows under the title
+  ctx.globalAlpha = alpha
+  ctx.fillStyle = card.primary
+  ctx.fillRect(x, y + u * 3, u * 22 * ease((t - 0.16) / 0.3), u * 1.1)
+  y += u * 12
+  line(kind === 'intro' ? card.presenter : card.title, y, u * 4.6, 600, 'rgba(255,255,255,.92)', 0.18)
+  y += u * 7
+  line(kind === 'intro' ? new Date().toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' }) : [card.presenter, card.footer].filter(Boolean).join('  ·  '), y, u * 3.6, 500, 'rgba(255,255,255,.7)', 0.26)
+  ctx.restore()
+}
+/** The brand logo as an image that is safe to draw on the recording canvas (never taints it). */
+function loadCardLogo(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    if (!url || !url.startsWith('data:image/')) { resolve(null); return }
+    const img = new Image()
+    const t = setTimeout(() => resolve(null), 1500)
+    img.onerror = () => { clearTimeout(t); resolve(null) }
+    img.onload = () => {
+      clearTimeout(t)
+      try { const c = document.createElement('canvas'); c.width = c.height = 8; const x = c.getContext('2d')!; x.drawImage(img, 0, 0, 8, 8); x.getImageData(0, 0, 1, 1); resolve(img) } catch { resolve(null) }
+    }
+    img.src = url
+  })
 }
 
 /** "Soft focus": the centre of the camera picture stays sharp, the edges are blurred. No person segmentation involved. */
@@ -361,22 +467,36 @@ function draw(s: Session) {
   s.frames++
   ctx.fillStyle = '#0b0d14'
   ctx.fillRect(0, 0, W, H)
-  if (s.screenEl) drawContain(ctx, s.screenEl, W, H)
-  else if (s.camEl) drawCover(ctx, softFrame(s, s.camEl), 0, 0, W, H)
-  if (s.mode === 'both' && s.camEl && s.camEl.videoWidth) {
-    const d = Math.round(H * 0.27), m = Math.round(H * 0.04)
-    const x = corner === 'tl' || corner === 'bl' ? m : W - m - d
-    const y = corner === 'tl' || corner === 'tr' ? m : H - m - d
+  const side = s.mode === 'both' && s.camShape === 'side' && !!s.camEl?.videoWidth
+  const camW = side ? Math.round(W * 0.27) : 0
+  const filter = CAM_FILTERS[s.camFilter] ?? 'none'
+  const cam = (x: number, y: number, w: number, h: number, mirror: boolean) => {
+    if (filter !== 'none') ctx.filter = filter
+    drawCover(ctx, softFrame(s, s.camEl!), x, y, w, h, mirror)
+    if (filter !== 'none') ctx.filter = 'none'
+  }
+  if (s.screenEl) drawContain(ctx, s.screenEl, 0, 0, W - camW, H)
+  else if (s.camEl) cam(0, 0, W, H, false)
+  if (side) {
+    cam(W - camW, 0, camW, H, true)
+    ctx.fillStyle = s.camBorder
+    ctx.fillRect(W - camW - Math.max(3, H * 0.006), 0, Math.max(3, H * 0.006), H)
+  } else if (s.mode === 'both' && s.camEl && s.camEl.videoWidth) {
+    const round = s.camShape === 'rounded'
+    const dh = Math.round(H * 0.27), dw = round ? Math.round(dh * 1.34) : dh, m = Math.round(H * 0.04)
+    const x = corner === 'tl' || corner === 'bl' ? m : W - m - dw
+    const y = corner === 'tl' || corner === 'tr' ? m : H - m - dh
+    const shape = (inset: number) => { ctx.beginPath(); if (round) ctx.roundRect(x + inset, y + inset, dw - inset * 2, dh - inset * 2, dh * 0.16); else ctx.arc(x + dw / 2, y + dh / 2, dh / 2 - inset, 0, Math.PI * 2) }
     ctx.save()
-    ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = d * 0.12; ctx.shadowOffsetY = d * 0.03
-    ctx.beginPath(); ctx.arc(x + d / 2, y + d / 2, d / 2, 0, Math.PI * 2); ctx.fillStyle = '#111'; ctx.fill()
+    ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = dh * 0.12; ctx.shadowOffsetY = dh * 0.03
+    shape(0); ctx.fillStyle = '#111'; ctx.fill()
     ctx.restore()
     ctx.save()
-    ctx.beginPath(); ctx.arc(x + d / 2, y + d / 2, d / 2, 0, Math.PI * 2); ctx.clip()
-    drawCover(ctx, softFrame(s, s.camEl), x, y, d, d, true)
+    shape(0); ctx.clip()
+    cam(x, y, dw, dh, true)
     ctx.restore()
-    ctx.beginPath(); ctx.arc(x + d / 2, y + d / 2, d / 2 - 1.5, 0, Math.PI * 2)
-    ctx.lineWidth = Math.max(3, H * 0.005); ctx.strokeStyle = 'rgba(255,255,255,.92)'; ctx.stroke()
+    shape(1.5)
+    ctx.lineWidth = Math.max(3, H * 0.006); ctx.strokeStyle = s.camBorder; ctx.stroke()
   }
   // pen / highlighter strokes
   if (s.strokes.length) {
@@ -394,6 +514,31 @@ function draw(s: Session) {
       ctx.stroke()
     }
     ctx.restore()
+  }
+  // laser pointer: a short fading trail, nothing stays on the picture
+  if (s.laser.length) {
+    const now = performance.now()
+    while (s.laser.length && now - s.laser[0].t > 900) s.laser.shift()
+    ctx.save()
+    ctx.lineCap = 'round'
+    ctx.shadowColor = '#ff2d45'; ctx.shadowBlur = H * 0.02
+    for (let i = 1; i < s.laser.length; i++) {
+      const a = s.laser[i - 1], b = s.laser[i], k = 1 - (now - b.t) / 900
+      if (b.t - a.t > 140) continue
+      ctx.globalAlpha = Math.max(0, k) * 0.85
+      ctx.strokeStyle = '#ff2d45'
+      ctx.lineWidth = Math.max(2, H * 0.009 * k)
+      ctx.beginPath(); ctx.moveTo(a.x * W, a.y * H); ctx.lineTo(b.x * W, b.y * H); ctx.stroke()
+    }
+    const p = s.laser[s.laser.length - 1]
+    if (p) { ctx.globalAlpha = Math.max(0, 1 - (now - p.t) / 900); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x * W, p.y * H, Math.max(4, H * 0.008), 0, Math.PI * 2); ctx.fill() }
+    ctx.restore()
+  }
+  if (s.card && s.recorder) {
+    const ms = elapsed(s)
+    if (s.outroStart) drawCard(ctx, W, H, s.card, 'outro', (performance.now() - s.outroStart) / OUTRO_MS)
+    else if (s.intro && ms < INTRO_MS) { drawCard(ctx, W, H, s.card, 'intro', ms / INTRO_MS); return }
+    if (s.outroStart) return
   }
   if (s.watermark) {
     const text = `${s.watermark} · ${stamp(new Date())}`
@@ -452,8 +597,15 @@ function ensureCanvas(s: Session, w: number, h: number) {
   s.width = c.width; s.height = c.height
   draw(s)
   s.canvasTrack = c.captureStream(30).getVideoTracks()[0]
+  try { s.canvasTrack.contentHint = s.mode === 'camera' ? 'motion' : 'detail' } catch { /* optional */ }
   set({ hasCanvas: true })
   log(`rec: canvas compositor ${c.width}x${c.height} @30fps`)
+}
+
+/** Moves the chunks of the current recorder into a finished part. */
+function closePart(s: Session) {
+  if (s.chunks.length) s.parts.push({ blob: new Blob(s.chunks, { type: (s.mime.split(';')[0] || 'video/webm').trim() }), mime: s.mime })
+  s.chunks = []; s.bytes = 0
 }
 
 /** (Re)starts the MediaRecorder on plan `attempt`. A recorder that stays silent is replaced by the next plan. */
@@ -468,8 +620,9 @@ function beginRecorder(s: Session, attempt: number) {
   const rec = new MediaRecorder(s.output, { ...(plan.mime ? { mimeType: plan.mime } : {}), videoBitsPerSecond: s.bps, audioBitsPerSecond: 128_000 })
   s.recorder = rec
   s.chunks = []; s.bytes = 0
+  const part = s.parts.length + 1
   s.mime = rec.mimeType || plan.mime || 'video/webm'
-  const pipeline = `${plan.canvas ? 'canvas composite' : 'direct stream'}, ${s.mime}${s.audioTrack ? ', audio' : ', no audio'}${s.host ? ', display capture owned by the pop-out window' : ''}`
+  const pipeline = `${plan.canvas ? 'canvas composite' : 'direct stream'}, ${s.mime}${s.audioTrack ? ', audio' : ', no audio'}${s.host ? ', display capture owned by the pop-out window' : ''}${part > 1 ? `, part ${part}` : ''}`
   set({ monitor: new MediaStream([videoTrack]), pipeline })
   rec.ondataavailable = (ev) => { if (s.recorder === rec && ev.data && ev.data.size) { if (!s.bytes) log(`rec: first data chunk (${ev.data.size} bytes)`); s.chunks.push(ev.data); s.bytes += ev.data.size } }
   const next = (why: string) => {
@@ -478,17 +631,40 @@ function beginRecorder(s: Session, attempt: number) {
     log(`rec: ${why} - switching to pipeline ${attempt + 2} of ${s.plans.length}`)
     s.recorder = null
     try { rec.stop() } catch { /* already inactive */ }
-    s.acc = 0; s.segStart = performance.now(); s.bookmarks = []; s.transcript = []
-    set({ bookmarks: [], elapsedMs: 0 }); captionStore.set({ interim: '', lines: [] })
+    if (!s.parts.length) {
+      s.acc = 0; s.segStart = performance.now(); s.bookmarks = []; s.transcript = []
+      set({ bookmarks: [], elapsedMs: 0 }); captionStore.set({ interim: '', lines: [] })
+    }
     try { beginRecorder(s, attempt + 1) } catch (e) { fail(s, { iframe: false, title: 'Could not start recording', message: String((e as Error)?.message ?? e) }) }
     return true
   }
   rec.onerror = (ev) => {
-    const msg = String((ev as ErrorEvent).error ?? ev.type)
-    log(`rec: MediaRecorder error - ${msg}`)
-    if (!next(`recorder error (${msg})`)) { toast('The recorder reported an error - stopping and keeping what was captured.', 'err'); void stopRecording() }
+    /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
+    const err = (ev as any).error as DOMException | undefined
+    const msg = err ? `${err.name}: ${err.message}` : ev.type
+    log(`rec: MediaRecorder error - ${msg} (recorder ${rec.state}, ${s.bytes} bytes in this part, ${Math.round(elapsed(s))} ms)`)
+    if (!s.bytes) next(`recorder error (${msg})`)      // with data the recorder stops itself and onstop starts a new part
   }
-  rec.onstop = () => { if (s.recorder === rec) void finalize(s) }
+  rec.onstop = () => {
+    if (s.recorder !== rec) return
+    const ph = recorderStore.get().phase
+    if (s.stopRequested || s.cancelled || (ph !== 'recording' && ph !== 'paused')) { void finalize(s); return }
+    // The recorder died in the middle of the recording: keep what it produced and carry on with a new one.
+    log(`rec: the recorder stopped by itself after ${s.bytes} bytes (part ${part}) - keeping that part and starting a new recorder`)
+    const empty = !s.bytes
+    closePart(s)
+    if (s.restarts++ < 6) {
+      try {
+        beginRecorder(s, empty && attempt + 1 < s.plans.length ? attempt + 1 : attempt)
+        if (ph === 'paused') s.recorder?.pause()
+        if (s.restarts === 1) toast('The browser encoder restarted - the recording continues and the parts are joined when you stop.', 'info')
+        return
+      } catch (e) { log(`rec: could not start a new recorder - ${String(e)}`) }
+    }
+    toast('The recorder stopped - keeping what was captured.', 'err')
+    s.recorder = null
+    void stopRecording()
+  }
   rec.start(1000)
   log(`rec: MediaRecorder started (${pipeline}, ${Math.round(s.bps / 1000)} kbps, video track ${videoTrack.readyState}${videoTrack.muted ? ', muted' : ''})`)
   clearTimeout(s.watch)
@@ -518,11 +694,13 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
     mode: o.mode, host: start.host ?? null, screen: null, cam: null, mic: null, audioCtx: null, audioTrack: null, micGain: null, canvas: null, canvasTrack: null, soft: null, screenEl: null, camEl: null,
     output: null, recorder: null, plans: [], attempt: 0, chunks: [], bytes: 0, mime: '', ticker: null, watch: 0, acc: 0, segStart: 0, cancelled: false, finalized: false, width: q.w, height: q.h, ticks: 0, frames: 0,
     strokes: [], bookmarks: [], transcript: [], stopSpeech: null, watermark, softFocus: o.softFocus && o.mode !== 'screen' && softFocusSupported, bps: q.bps,
+    parts: [], restarts: 0, stopRequested: false, laser: [], card: null, intro: o.introCard, outro: o.outroCard, outroStart: 0,
+    camShape: o.camShape, camFilter: o.mode === 'screen' ? 'none' : o.camFilter, camBorder: o.camBorder ? brandColors()?.primary ?? '#ef7622' : 'rgba(255,255,255,.92)',
   }
   session = s
   captionStore.set({ interim: '', lines: [] })
   set({ phase: 'starting', error: null, result: null, elapsedMs: 0, count: 0, mode: o.mode, micMuted: false, hasMic: false, hasCanvas: false, bookmarks: [], pipeline: '' })
-  log(`rec: start requested - mode ${o.mode}, ${q.w}x${q.h}, mic ${o.micOn ? 'on' : 'off'}, system audio ${o.systemAudio ? 'on' : 'off'}, watermark ${watermark ? 'on' : 'off'}, iframe ${inIframe}, display-capture policy ${String(policyAllows('display-capture'))}${start.host ? ', capture via pop-out window' : ''}`)
+  log(`rec: start requested - mode ${o.mode}, ${q.w}x${q.h}, mic ${o.micOn ? `on (noise suppression ${o.noiseSuppression ? 'on' : 'off'}, echo cancellation ${o.echoCancellation ? 'on' : 'off'})` : 'off'}, system audio ${o.systemAudio ? 'on' : 'off'}, watermark ${watermark ? 'on' : 'off'}, iframe ${inIframe}, display-capture policy ${String(policyAllows('display-capture'))}${start.host ? ', capture via pop-out window' : ''}`)
 
   // 1. capture
   let step: Step = 'screen'
@@ -532,6 +710,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
       if (!md?.getDisplayMedia) throw new DOMException('Screen capture is not available in this browser', 'NotSupportedError')
       s.screen = await md.getDisplayMedia({ video: { width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: 30 } }, audio: o.systemAudio })
       const t = s.screen.getVideoTracks()[0]
+      try { if (t) t.contentHint = 'detail' } catch { /* optional */ }
       const ts = t?.getSettings() ?? {}
       /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
       log(`rec: display capture granted - ${(ts as any).displaySurface ?? 'surface'} ${ts.width}x${ts.height}, track ${t?.readyState}, system audio ${s.screen.getAudioTracks().length ? 'yes' : 'no'}`)
@@ -583,12 +762,21 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
     }
     if (s.cancelled || session !== s) return
 
-    // Screen only without watermark: record the display stream directly. Everything else is composited.
-    const needCanvas = o.mode === 'both' || !!watermark || s.softFocus || (o.mode === 'camera' && !isMobile)
-    const mimes = MIME_CANDIDATES.filter(supportsMime)
+    // Display capture never reaches the encoder directly: it is always drawn onto the fixed-size canvas and encoded as WebM.
+    const display = o.mode !== 'camera'
+    const cards = s.intro || s.outro
+    if (cards) {
+      const bc = brandColors(), b = brandStore.get()
+      s.card = {
+        title: o.cardTitle.trim() || 'Recording', presenter: engineOverrides.presenter ?? displayUser().name, org: orgName(), app: appName(), footer: b.packaged.footerText,
+        primary: bc?.primary ?? '#ef7622', primaryDark: bc?.primaryDark ?? '#c85a0e', accent: bc?.accent ?? '#1f2b3d', logo: await loadCardLogo(b.logo),
+      }
+    }
+    const needCanvas = display || !!watermark || s.softFocus || cards || s.camFilter !== 'none' || (o.mode === 'camera' && !isMobile)
+    const mimes = (display ? SCREEN_MIME_CANDIDATES : MIME_CANDIDATES).filter(supportsMime)
     const pref = mimes[0] ?? ''
-    const webm = mimes.find((m) => /webm/.test(m) && m !== pref)
-    s.plans = [...(needCanvas ? [] : [{ canvas: false, mime: pref }]), { canvas: true, mime: pref }, ...(webm ? [{ canvas: true, mime: webm }] : [])]
+    const alt = mimes.filter((m) => m !== pref && (display ? true : /webm/.test(m))).slice(0, 2)
+    s.plans = [...(needCanvas ? [] : [{ canvas: false, mime: pref }]), { canvas: true, mime: pref }, ...alt.map((mime) => ({ canvas: true, mime }))]
     if (needCanvas) {
       let w = q.w, h = q.h
       if (o.mode === 'camera' && s.camEl?.videoWidth) {
@@ -657,36 +845,70 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
   }
 }
 
+const looksLikeVideo = async (blob: Blob): Promise<string> => {
+  try {
+    const b = new Uint8Array(await blob.slice(0, 12).arrayBuffer())
+    if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) return 'WebM header present'
+    if (String.fromCharCode(b[4], b[5], b[6], b[7]) === 'ftyp') return 'MP4 header present'
+    return 'unknown container header'
+  } catch { return 'header not readable' }
+}
 async function finalize(s: Session) {
   if (s.finalized) return
   s.finalized = true
   const durationMs = Math.round(elapsed(s))
   if (!s.thumb) s.thumb = grabThumb(s)
-  const base = (s.mime.split(';')[0] || 'video/webm').trim()
-  const blob = new Blob(s.chunks, { type: base })
-  const width = s.width, height = s.height, thumb = s.thumb
+  closePart(s)
+  const parts = s.parts.filter((p) => p.blob.size)
+  const bytes = parts.reduce((n, p) => n + p.blob.size, 0)
+  const width = s.width, height = s.height, thumb = s.thumb, bps = s.bps
   const vt = s.output?.getVideoTracks()[0]
-  const diag = `pipeline ${s.attempt + 1}/${s.plans.length} (${recorderStore.get().pipeline}), ${s.chunks.length} chunks, ${blob.size} bytes, ${s.canvas ? `${s.frames} frames drawn, ` : ''}ticker ${s.ticker?.kind() ?? 'n/a'}, video track ${vt ? `${vt.readyState}${vt.muted ? ' muted' : ''}` : 'missing'}, measured ${durationMs} ms`
+  const diag = `pipeline ${s.attempt + 1}/${s.plans.length} (${recorderStore.get().pipeline}), ${parts.length} part${parts.length === 1 ? '' : 's'}, ${bytes} bytes, ${s.canvas ? `${s.frames} frames drawn, ` : ''}ticker ${s.ticker?.kind() ?? 'n/a'}, video track ${vt ? `${vt.readyState}${vt.muted ? ' muted' : ''}` : 'missing'}, window ${document.hidden ? 'hidden' : 'visible'}, measured ${durationMs} ms`
   const bookmarks = s.bookmarks.slice().sort((a, b) => a.t - b.t), transcript = s.transcript.slice()
   teardown(s)
   consentStore.set(false)
   const back = (error: RecError | null) => set({ phase: 'idle', monitor: null, elapsedMs: 0, hasCanvas: false, bookmarks: [], error })
   if (s.cancelled) { log('rec: cancelled - nothing kept'); back(null); return }
   log(`rec: stopped - ${diag}`)
-  if (!blob.size) {
+  if (!bytes) {
     back({ iframe: false, title: 'Nothing was recorded', message: `The recorder produced no data, so nothing was saved. Reason: ${vt && vt.readyState === 'ended' && durationMs < 1500 ? 'the shared screen or camera ended right after it started' : vt?.muted ? 'the shared source delivered no frames (it may be minimised or protected)' : 'the browser encoder returned no video'}. Try again${s.mode !== 'camera' ? ', pick "Entire screen" or another window' : ''}. Technical details: ${diag}.` })
     return
   }
-  const info = await probeVideo(blob)
-  if (!info.width && !info.durationMs) {
-    log('rec: the result does not decode as a video')
-    back({ iframe: false, title: 'The recording is not playable', message: `The browser produced ${blob.size} bytes that do not decode as a video, so nothing was saved. Try again with another quality preset. Technical details: ${diag}.` })
-    return
+  let blob = parts[0].blob, base = blob.type || 'video/webm', finalMs = durationMs
+  if (parts.length > 1) {
+    // A recorder was replaced mid-recording: play the parts back once and encode them into one file.
+    try {
+      log(`rec: joining ${parts.length} parts`)
+      const j = await joinVideos(parts.map((p) => p.blob), bps)
+      blob = j.blob; base = j.mime; finalMs = j.durationMs
+    } catch (e) {
+      const big = parts.reduce((a, p) => (p.blob.size > a.blob.size ? p : a))
+      blob = big.blob; base = blob.type || base
+      log(`rec: the parts could not be joined (${String((e as Error)?.message ?? e)}) - keeping the largest part (${blob.size} of ${bytes} bytes)`)
+      toast('The recording was captured in several parts that could not be joined - the longest part is kept.', 'err')
+    }
   }
-  const finalMs = durationMs > 200 ? durationMs : info.durationMs
-  if (finalMs < 300) { back({ iframe: false, title: 'The recording is too short', message: `Only ${finalMs} ms were captured. Keep the recording running for at least a second. Technical details: ${diag}.` }); return }
-  log(`rec: result OK - ${Math.round(finalMs / 1000)} s, ${blob.size} bytes, ${base}, decodes as ${info.width}x${info.height}`)
-  set({ phase: 'review', monitor: null, hasCanvas: false, elapsedMs: finalMs, result: { blob, mime: base, ext: /mp4/.test(base) ? 'mp4' : 'webm', durationMs: finalMs, thumb: thumb ?? info.thumb, width: width || info.width, height: height || info.height, createdAt: new Date().toISOString(), bookmarks, transcript } })
+  if (/webm/.test(base)) blob = await fixWebmDuration(blob, finalMs)       // MediaRecorder WebM has no duration: players cannot seek without it
+  let info = await probeVideo(blob, 6000)
+  if (!info.width && !info.durationMs) { await new Promise((r) => setTimeout(r, 500)); info = await probeVideo(blob, 3000) }
+  const unverified = !info.width && !info.durationMs
+  if (finalMs <= 200 && info.durationMs) finalMs = info.durationMs
+  if (!unverified && finalMs < 300) { back({ iframe: false, title: 'The recording is too short', message: `Only ${finalMs} ms were captured. Keep the recording running for at least a second. Technical details: ${diag}.` }); return }
+  const detail = unverified ? `${await looksLikeVideo(blob)}; ${diag}` : undefined
+  if (unverified) log(`rec: this window could not verify the result (${detail}) - it is kept for review: Save anyway / Download raw file`)
+  else log(`rec: result OK - ${Math.round(finalMs / 1000)} s, ${blob.size} bytes, ${base}, decodes as ${info.width}x${info.height}`)
+  set({ phase: 'review', monitor: null, hasCanvas: false, elapsedMs: finalMs, result: { blob, mime: base, ext: /mp4/.test(base) ? 'mp4' : 'webm', durationMs: finalMs, thumb: thumb ?? info.thumb, width: width || info.width, height: height || info.height, createdAt: new Date().toISOString(), bookmarks, transcript, unverified, detail } })
+}
+/** Checks an unverified result again (for example once the window is visible, or in the main window after a pop-out capture). */
+export async function reverifyResult(): Promise<boolean> {
+  const r = recorderStore.get().result
+  if (!r?.unverified) return !!r
+  const info = await probeVideo(r.blob)
+  if (!info.width && !info.durationMs) return false
+  if (recorderStore.get().result !== r) return false
+  log(`rec: the result was verified after all - decodes as ${info.width}x${info.height}, ${info.durationMs} ms`)
+  set({ result: { ...r, unverified: false, detail: undefined, thumb: r.thumb ?? info.thumb, width: r.width || info.width, height: r.height || info.height, durationMs: r.durationMs || info.durationMs } })
+  return true
 }
 
 export function togglePause() {
@@ -710,6 +932,14 @@ export async function stopRecording(): Promise<void> {
   const s = session
   const ph = recorderStore.get().phase
   if (!s || (ph !== 'recording' && ph !== 'paused')) return
+  // Outro card: keep recording three more seconds with the card on the picture (a second Stop skips it).
+  if (s.outro && s.card && s.canvas && !s.outroStart && ph === 'recording' && s.recorder?.state === 'recording') {
+    s.outroStart = performance.now()
+    log('rec: stop requested - adding the outro card first')
+    window.setTimeout(() => { if (session === s && !s.stopRequested) void stopRecording() }, OUTRO_MS)
+    return
+  }
+  s.stopRequested = true
   if (s.segStart) { s.acc += performance.now() - s.segStart; s.segStart = 0 }
   if (!s.thumb) s.thumb = grabThumb(s)
   clearTimeout(s.watch)
@@ -762,13 +992,20 @@ export function editBookmark(i: number, label: string | null) {
 }
 
 // ---- drawing (coordinates normalised to the recorded picture, 0..1) ----
+export function laserMove(x: number, y: number) {
+  const s = session
+  if (!s?.canvas || annotStore.get().tool !== 'laser') return
+  s.laser.push({ x, y, t: performance.now() })
+  if (s.laser.length > 200) s.laser.splice(0, s.laser.length - 200)
+}
 export function strokeStart(x: number, y: number) {
   const s = session; const a = annotStore.get()
   if (!s?.canvas || a.tool === 'off') return
+  if (a.tool === 'laser') { laserMove(x, y); return }
   s.strokes.push({ tool: a.tool, color: a.color, pts: [x, y] })
   annotStore.set({ ...a, count: s.strokes.length })
 }
-export function strokeMove(x: number, y: number) { const st = session?.strokes[session.strokes.length - 1]; if (st && st.pts.length < 4000) st.pts.push(x, y) }
+export function strokeMove(x: number, y: number) { if (annotStore.get().tool === 'laser') { laserMove(x, y); return } const st = session?.strokes[session.strokes.length - 1]; if (st && st.pts.length < 4000) st.pts.push(x, y) }
 export function undoStroke() { const s = session; if (!s) return; s.strokes.pop(); annotStore.set((a) => ({ ...a, count: s.strokes.length })) }
 export function clearStrokes() { const s = session; if (!s) return; s.strokes = []; annotStore.set((a) => ({ ...a, count: 0 })) }
 /** Size of the recorded picture (for mapping pointer positions). */
@@ -778,17 +1015,17 @@ export const pictureSize = () => (session ? { w: session.width, h: session.heigh
 const EXT_MIME: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', '3gp': 'video/3gpp', avi: 'video/x-msvideo' }
 
 /** Reads duration, size and a thumbnail (from a seeked frame) of a video file. Never throws: unknown values stay 0 / undefined. */
-export async function probeVideo(blob: Blob): Promise<{ durationMs: number; width: number; height: number; thumb?: string }> {
+export async function probeVideo(blob: Blob, metaMs = 10_000): Promise<{ durationMs: number; width: number; height: number; thumb?: string }> {
   const url = URL.createObjectURL(blob)
   const v = document.createElement('video')
   v.muted = true; v.playsInline = true; v.autoplay = false; v.preload = 'auto'
   const once = (ev: string, ms: number) => new Promise<boolean>((r) => { const t = setTimeout(() => r(false), ms); v.addEventListener(ev, () => { clearTimeout(t); r(true) }, { once: true }); v.addEventListener('error', () => { clearTimeout(t); r(false) }, { once: true }) })
   try {
-    const meta = once('loadedmetadata', 10_000)
+    const meta = once('loadedmetadata', metaMs)
     v.src = url
     v.load()
     if (!(await meta)) return { durationMs: 0, width: 0, height: 0 }
-    if (!Number.isFinite(v.duration)) { const s = once('seeked', 5000); v.currentTime = 1e7; await s }   // MediaRecorder WebM: duration is only known after a far seek
+    if (!Number.isFinite(v.duration)) { const s = once('seeked', 5000); v.currentTime = 1e101; await s }   // MediaRecorder WebM: duration is only known after a far seek
     const duration = Number.isFinite(v.duration) ? v.duration : v.currentTime || 0
     const seeked = once('seeked', 6000)
     v.currentTime = Math.min(1, duration / 2)
@@ -829,7 +1066,8 @@ export async function importVideo(file: File, source: 'import' | 'device camera'
 
 /** A finished recording handed over by the capture pop-out window. */
 export function acceptResult(r: RecResult, pipeline: string) {
-  log(`rec: result received from the pop-out window - ${Math.round(r.durationMs / 1000)} s, ${r.blob.size} bytes, ${r.mime}`)
+  log(`rec: result received from the pop-out window - ${Math.round(r.durationMs / 1000)} s, ${r.blob.size} bytes, ${r.mime}${r.unverified ? ' (not verified by the pop-out, checking here)' : ''}`)
+  if (r.unverified) window.setTimeout(() => void reverifyResult(), 50)
   consentStore.set(false)
   set({ phase: 'review', result: r, elapsedMs: r.durationMs, error: null, monitor: null, pipeline })
 }

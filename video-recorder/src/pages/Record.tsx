@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ChangeEvent, type PointerEvent as RPointerEvent } from 'react'
-import { QUALITY, type Corner, type Mode, type QualityKey, type Recording } from '../types'
+import { QUALITY, type CamFilter, type CamShape, type Corner, type Mode, type QualityKey, type Recording } from '../types'
 import { downloadBlob, fmtDuration, fmtSize, newId, safeFileName, stamp } from '../lib/format'
 import { optionsStore, settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
@@ -11,13 +11,14 @@ import { displayUser, libraryStore, saveCloudOnly, saveNewRecording, userStore }
 import { cancelPopout, dismissPopout, focusPopout, popoutCommand, popoutStore, startPopout } from '../services/popout'
 import { frameStrip, trimVideo, type TrimJob } from '../services/trim'
 import {
-  addBookmark, annotStore, canCamera, cancelRecording, canScreen, captionStore, clearRecError, clearStrokes, editBookmark, effectiveMode, importVideo, isMobile, clearResult, consentStore, devicesStore, getMicLevel,
+  addBookmark, annotStore, CAM_FILTERS, laserMove, reverifyResult, canCamera, cancelRecording, canScreen, captionStore, clearRecError, clearStrokes, editBookmark, effectiveMode, importVideo, isMobile, clearResult, consentStore, devicesStore, getMicLevel,
   needsPopout, openStandalone, pictureSize, previewStore, recorderStore, refreshDevices, replaceResult, screenBlockedStore, softFocusSupported, speechSupported, startPreview, startRecording, stopPreview, stopRecording,
   strokeMove, strokeStart, toggleMic, togglePause, undoStroke, type RecError, type RecResult, type Tool,
 } from '../services/recorder'
 import { Icon, type IconName } from '../components/Icon'
 import { BlobPlayer, StreamView, Switch } from '../components/common'
 import { celebrate } from '../components/Delight'
+import { Teleprompter } from '../components/Teleprompter'
 import { MetaForm, type MetaValues } from '../components/MetaForm'
 
 const MODES: { key: Mode; label: string; hint: string; icon: IconName }[] = [
@@ -28,6 +29,9 @@ const MODES: { key: Mode; label: string; hint: string; icon: IconName }[] = [
 const CORNERS: { key: Corner; label: string }[] = [
   { key: 'tl', label: 'Top left' }, { key: 'tr', label: 'Top right' }, { key: 'bl', label: 'Bottom left' }, { key: 'br', label: 'Bottom right' },
 ]
+
+const SHAPES: { key: CamShape; label: string }[] = [{ key: 'circle', label: 'Circle' }, { key: 'rounded', label: 'Rounded' }, { key: 'side', label: 'Side panel' }]
+const FILTERS: { key: CamFilter; label: string }[] = [{ key: 'none', label: 'None' }, { key: 'warm', label: 'Warm' }, { key: 'bw', label: 'B&W' }, { key: 'contrast', label: 'Vivid' }]
 
 function MicMeter({ active, muted }: { active: boolean; muted?: boolean }) {
   const bar = useRef<HTMLDivElement>(null)
@@ -142,7 +146,7 @@ function Setup() {
   const estMb = (((q.bps + (o.micOn || o.systemAudio ? 128_000 : 0)) / 8) * 60) / 1024 / 1024
 
   const bubble = (
-    <div className={`bubble ${o.corner}`}>
+    <div className={`bubble ${o.corner} shape-${o.camShape}${o.camBorder ? ' brand-border' : ''}`} style={{ filter: CAM_FILTERS[o.camFilter] }}>
       {pv.stream ? <StreamView stream={pv.stream} mirror /> : <Icon name="camera" size={26} />}
     </div>
   )
@@ -151,7 +155,7 @@ function Setup() {
       <div className="studio-main">
         <div className={`stage card${o.mode === 'camera' ? ' cam' : ''}`}>
           {o.mode === 'camera' ? (
-            pv.stream ? <StreamView stream={pv.stream} mirror={!isMobile || o.facing === 'user'} className="stage-video" /> : (
+            pv.stream ? <div className="stage-fill" style={{ filter: CAM_FILTERS[o.camFilter] }}><StreamView stream={pv.stream} mirror={!isMobile || o.facing === 'user'} className="stage-video" /></div> : (
               <div className="stage-placeholder">
                 <div className="ph-ic"><Icon name="camera" size={34} /></div>
                 <h3>{pv.busy ? 'Starting camera…' : 'Camera preview is off'}</h3>
@@ -167,6 +171,7 @@ function Setup() {
               <div className="mock-caption">{viaPopout ? 'A small pop-out window opens - you choose the screen or window there' : 'You choose the screen, window or tab after pressing Record'}</div>
             </div>
           )}
+          <Teleprompter auto={false} />
           <div className="stage-tags">
             <span className="pill">{MODES.find((m) => m.key === o.mode)!.label}</span>
             <span className="pill">{q.label} · {q.hint}</span>
@@ -217,6 +222,14 @@ function Setup() {
             ) : <span className="hint">{s.countdown ? 'A 3-2-1 countdown runs before recording starts.' : 'Recording starts immediately.'}</span>}
           </div>
         </div>
+        <div className="extras" role="group" aria-label="Extras for this recording">
+          <span className="extras-l"><Icon name="sparkle" size={15} />Extras</span>
+          <button className={`chip-toggle${o.prompter.on ? ' on' : ''}`} aria-pressed={o.prompter.on} onClick={() => setO({ prompter: { ...o.prompter, on: !o.prompter.on } })}><Icon name="script" size={15} />Teleprompter</button>
+          <button className={`chip-toggle${o.introCard ? ' on' : ''}`} aria-pressed={o.introCard} onClick={() => setO({ introCard: !o.introCard })}><Icon name="wand" size={15} />Intro card</button>
+          <button className={`chip-toggle${o.outroCard ? ' on' : ''}`} aria-pressed={o.outroCard} onClick={() => setO({ outroCard: !o.outroCard })}><Icon name="wand" size={15} />Outro card</button>
+          {usesCam && <button className={`chip-toggle${o.camFilter !== 'none' ? ' on' : ''}`} aria-pressed={o.camFilter !== 'none'} onClick={() => setO({ camFilter: FILTERS[(FILTERS.findIndex((f) => f.key === o.camFilter) + 1) % FILTERS.length].key })}><Icon name="camera" size={15} />Filter: {FILTERS.find((f) => f.key === o.camFilter)!.label}</button>}
+          <span className="hint">Pen, highlighter and laser pointer appear while you record.</span>
+        </div>
         <div className="alt-row">
           <span className="hint">{captureFallback && isMobile ? 'If live recording is blocked in this app, use your device camera - the video comes back here for review.' : 'Already have a video? Bring it into the library.'}</span>
           <FileButtons showCapture={captureFallback} disabledCapture={blocked} facing={o.facing} />
@@ -256,11 +269,28 @@ function Setup() {
           </div>
         )}
         {o.mode === 'both' && (
+          <div className="field">
+            <span className="label" id="shape-l">Camera style</span>
+            <div className="seg three" role="radiogroup" aria-labelledby="shape-l">
+              {SHAPES.map((x) => <button key={x.key} type="button" role="radio" aria-checked={o.camShape === x.key} className={o.camShape === x.key ? 'on' : ''} onClick={() => setO({ camShape: x.key })}><b>{x.label}</b></button>)}
+            </div>
+          </div>
+        )}
+        {o.mode === 'both' && o.camShape !== 'side' && (
           <div className="field inline">
-            <span className="label">Camera bubble corner</span>
+            <span className="label">Camera corner</span>
             <CornerPicker value={o.corner} onChange={(c) => setO({ corner: c })} />
           </div>
         )}
+        {usesCam && (
+          <div className="field">
+            <span className="label" id="filter-l">Camera filter</span>
+            <div className="seg four" role="radiogroup" aria-labelledby="filter-l">
+              {FILTERS.map((x) => <button key={x.key} type="button" role="radio" aria-checked={o.camFilter === x.key} className={o.camFilter === x.key ? 'on' : ''} onClick={() => setO({ camFilter: x.key })}><b>{x.label}</b></button>)}
+            </div>
+          </div>
+        )}
+        {o.mode === 'both' && <Switch label="Brand-colour camera border" checked={o.camBorder} onChange={(v) => setO({ camBorder: v })} />}
 
         <div className="field">
           <label htmlFor="mic">Microphone</label>
@@ -270,6 +300,8 @@ function Setup() {
           </select>
         </div>
         <Switch label="Record microphone" hint="You can mute and unmute while recording." checked={o.micOn} onChange={(v) => setO({ micOn: v })} />
+        {o.micOn && <Switch label="Noise suppression" hint="Filters steady background noise from the microphone." checked={o.noiseSuppression} onChange={(v) => setO({ noiseSuppression: v })} />}
+        {o.micOn && <Switch label="Echo cancellation" hint="Turn off only when recording music or with headphones." checked={o.echoCancellation} onChange={(v) => setO({ echoCancellation: v })} />}
         {canScreen && <Switch label="Record system / tab audio" hint={'Tick "Share audio" in the browser\'s share dialog.'} checked={o.systemAudio} disabled={o.mode === 'camera'} onChange={(v) => setO({ systemAudio: v })} />}
 
         <div className="field">
@@ -291,6 +323,26 @@ function Setup() {
         {speechSupported && <Switch label="Live captions & transcript" hint="Speech is turned into text by your browser's speech service and saved with the recording." checked={o.captions} disabled={!o.micOn} onChange={(v) => setO({ captions: v })} />}
         {usesCam && softFocusSupported && <Switch label="Soft-focus camera" hint="Blurs the edges of the camera picture so the surroundings are less visible." checked={o.softFocus} onChange={(v) => setO({ softFocus: v })} />}
         <Switch label="3-2-1 countdown" checked={s.countdown} onChange={(v) => settingsStore.set((x) => ({ ...x, countdown: v }))} />
+
+        <h3 className="side-h"><Icon name="wand" size={16} />Title cards</h3>
+        <Switch label="Branded intro card" hint="Three seconds with your title, name and date at the start." checked={o.introCard} onChange={(v) => setO({ introCard: v })} />
+        <Switch label="Branded outro card" hint="A three-second closing card when you press Stop." checked={o.outroCard} onChange={(v) => setO({ outroCard: v })} />
+        {(o.introCard || o.outroCard) && (
+          <div className="field">
+            <label htmlFor="card-title">Title on the card</label>
+            <input id="card-title" className="input" value={o.cardTitle} maxLength={80} placeholder="e.g. Quarterly update" onChange={(e) => setO({ cardTitle: e.target.value })} />
+          </div>
+        )}
+
+        <h3 className="side-h"><Icon name="script" size={16} />Teleprompter</h3>
+        <Switch label="Show a scrolling script" hint="Laid over the picture for you only - it is not recorded." checked={o.prompter.on} onChange={(v) => setO({ prompter: { ...o.prompter, on: v } })} />
+        {o.prompter.on && (
+          <div className="field">
+            <label htmlFor="script">Script</label>
+            <textarea id="script" className="input area" rows={5} value={o.prompter.text} maxLength={20000} placeholder="Paste or type what you want to say…" onChange={(e) => setO({ prompter: { ...o.prompter, text: e.target.value } })} />
+            <span className="hint">It starts scrolling when the recording starts. Speed, size and mirror mode are on the overlay.{o.mode !== 'camera' ? ' If you share this very window, the script would be visible in it - share another window or screen.' : ''}</span>
+          </div>
+        )}
         {s.watermark && <p className="note"><Icon name="shield" size={15} />Watermark on: "{watermarkText(displayUser().name)} · date and time" is burned into the video.</p>}
       </aside>
     </div>
@@ -299,9 +351,10 @@ function Setup() {
 
 // ---------------------------------------------------------------------------- live
 const COLORS = ['#ff4d67', '#ffd166', '#4ade80', '#38bdf8', '#ffffff']
-const TOOLS: { key: Tool; label: string; icon: IconName }[] = [
-  { key: 'pen', label: 'Pen', icon: 'pen' },
-  { key: 'highlighter', label: 'Highlighter', icon: 'highlighter' },
+const TOOLS: { key: Tool; label: string; icon: IconName; title: string }[] = [
+  { key: 'pen', label: 'Pen', icon: 'pen', title: 'Pen - draw on the recording' },
+  { key: 'highlighter', label: 'Highlighter', icon: 'highlighter', title: 'Highlighter - draw on the recording' },
+  { key: 'laser', label: 'Laser pointer', icon: 'laser', title: 'Laser pointer - a glowing trail that fades by itself' },
 ]
 
 /** Transparent layer over the live picture: pointer positions are mapped to the recorded frame and drawn into the video. */
@@ -325,7 +378,7 @@ function DrawLayer({ mirror }: { mirror: boolean }) {
   return (
     <div ref={ref} className={`draw-layer tool-${a.tool}`} aria-label="Drawing area"
       onPointerDown={(e) => { const p = point(e); if (!p) return; down.current = true; e.currentTarget.setPointerCapture(e.pointerId); strokeStart(p[0], p[1]) }}
-      onPointerMove={(e) => { if (!down.current) return; const p = point(e); if (p) strokeMove(p[0], p[1]) }}
+      onPointerMove={(e) => { const p = point(e); if (!p) return; if (a.tool === 'laser') laserMove(p[0], p[1]); else if (down.current) strokeMove(p[0], p[1]) }}
       onPointerUp={() => { down.current = false }} onPointerCancel={() => { down.current = false }} />
   )
 }
@@ -335,10 +388,10 @@ function DrawTools() {
   return (
     <div className="draw-tools" role="toolbar" aria-label="Draw on the recording">
       {TOOLS.map((t) => (
-        <button key={t.key} className={`icon-btn${a.tool === t.key ? ' on' : ''}`} aria-pressed={a.tool === t.key} aria-label={t.label} title={`${t.label} - draw on the recording`}
+        <button key={t.key} className={`icon-btn${a.tool === t.key ? ' on' : ''}`} aria-pressed={a.tool === t.key} aria-label={t.label} title={t.title}
           onClick={() => annotStore.set((x) => ({ ...x, tool: x.tool === t.key ? 'off' : t.key }))}><Icon name={t.icon} /></button>
       ))}
-      {a.tool !== 'off' && COLORS.map((c) => (
+      {a.tool !== 'off' && a.tool !== 'laser' && COLORS.map((c) => (
         <button key={c} className={`swatch${a.color === c ? ' on' : ''}`} style={{ background: c }} aria-label={`Colour ${c}`} aria-pressed={a.color === c} onClick={() => annotStore.set((x) => ({ ...x, color: c }))} />
       ))}
       {a.count > 0 && <button className="icon-btn" aria-label="Undo last stroke" title="Undo last stroke" onClick={undoStroke}><Icon name="undo" /></button>}
@@ -398,6 +451,7 @@ function Live() {
             </div>
           )}
           {active && o.captions && lastLine && <div className="cc-overlay" aria-live="off">{lastLine}</div>}
+          {(active || rec.phase === 'countdown') && <Teleprompter auto={recording} />}
           {rec.phase === 'stopping' && <div className="countdown small"><div className="spinner" /><p>Preparing your video…</p></div>}
         </div>
 
@@ -434,9 +488,9 @@ function Live() {
           {max > 0 && <div><dt>Auto-stop</dt><dd>{fmtDuration(max)}</dd></div>}
           <div><dt>Saves to</dt><dd>{cloudAvailable ? 'OneDrive + this device' : 'This device'}</dd></div>
         </dl>
-        {rec.mode === 'both' && (
+        {rec.mode === 'both' && o.camShape !== 'side' && (
           <div className="field inline">
-            <span className="label">Move the camera bubble</span>
+            <span className="label">Move the camera</span>
             <CornerPicker value={o.corner} onChange={(c) => optionsStore.set((x) => ({ ...x, corner: c }))} />
           </div>
         )}
@@ -450,7 +504,8 @@ function Live() {
         <ul className="tips">
           <li><Icon name="check" size={14} />{isMobile ? 'Keep this app open and the screen on while recording - phones pause the camera in the background.' : 'You can switch to other tabs and apps - recording continues in the background.'}</li>
           {rec.mode !== 'camera' && <li><Icon name="check" size={14} />"Stop sharing" in the browser bar also ends the recording and keeps it.</li>}
-          {rec.hasCanvas && <li><Icon name="check" size={14} />Use the pen or highlighter to draw on the picture - it is recorded.</li>}
+          {rec.hasCanvas && <li><Icon name="check" size={14} />Use the pen, highlighter or laser pointer on the picture - it is recorded.</li>}
+          {o.outroCard && <li><Icon name="check" size={14} />Stop adds the three-second outro card first; press Stop again to skip it.</li>}
         </ul>
       </aside>
     </div>
@@ -479,6 +534,7 @@ function PopoutPane() {
         </div>
         <p className="hint">The recording comes back here for review and saving as soon as you stop. Closing the pop-out before stopping discards it.</p>
       </div>
+      <Teleprompter auto={pop.phase === 'recording'} block />
     </div>
   )
 }
@@ -537,7 +593,15 @@ function Review({ result }: { result: RecResult }) {
   const s = settingsStore.get()
   const tooBig = cloudAvailable && result.blob.size > s.maxUploadMb * 1024 * 1024
   const fileName = `${safeFileName(meta.title)}.${result.ext}`
-  const canTrim = result.durationMs >= 2000 && typeof MediaRecorder !== 'undefined'
+  const canTrim = result.durationMs >= 2000 && typeof MediaRecorder !== 'undefined' && !result.unverified
+  // A file this window could not check is tried again when the window becomes visible (hidden windows defer media loading).
+  useEffect(() => {
+    if (!result.unverified) return
+    const again = () => { if (!document.hidden) void reverifyResult() }
+    document.addEventListener('visibilitychange', again)
+    const t = window.setTimeout(again, 1200)
+    return () => { document.removeEventListener('visibilitychange', again); clearTimeout(t) }
+  }, [result.unverified, result.blob])
   const trimmed = range[0] > 50 || range[1] < result.durationMs - 50
 
   useEffect(() => { setRange([0, result.durationMs]); setPos(0) }, [result.blob, result.durationMs])
@@ -594,6 +658,21 @@ function Review({ result }: { result: RecResult }) {
   return (
     <div className="studio">
       <div className="studio-main">
+        {result.unverified && (
+          <div className="alert warn" role="alert">
+            <Icon name="alert" size={20} />
+            <div className="alert-body">
+              <b>The browser could not check this recording</b>
+              <p>{fmtSize(result.blob.size)} were recorded and nothing has been thrown away, but the preview could not confirm that the file plays here. You can save it anyway, or download the raw file and open it in another player (VLC, Edge, Media Player).</p>
+              <div className="row gap6">
+                <button className="btn sm primary" onClick={save} disabled={saving}><Icon name="check" size={14} />Save anyway</button>
+                <button className="btn sm" onClick={() => downloadBlob(result.blob, `${safeFileName(meta.title)} (raw).${result.ext}`)}><Icon name="download" size={14} />Download raw file</button>
+                <button className="btn sm" onClick={() => void reverifyResult().then((ok) => toast(ok ? 'The recording plays - verified.' : 'Still not verifiable in this window.', ok ? 'ok' : 'info'))}><Icon name="refresh" size={14} />Check again</button>
+              </div>
+              {result.detail && <p className="hint">{result.detail}</p>}
+            </div>
+          </div>
+        )}
         <div className={`stage card review${result.height > result.width ? ' cam' : ''}`}>
           <BlobPlayer blob={result.blob} videoRef={video} onTime={(t) => setPos(t * 1000)} />
           {trim && <div className="countdown small"><div className="spinner" /><p>Trimming… {Math.round(trim.p * 100)}%</p><div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(trim.p * 100)}><i style={{ width: `${trim.p * 100}%` }} /></div><button className="btn sm" onClick={() => trim.job.cancel()}>Cancel</button></div>}

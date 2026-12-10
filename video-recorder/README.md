@@ -7,7 +7,55 @@ the screen, or both, and keeping the recordings in the user's own OneDrive for B
 - **One-step deploy.** Double-click `Deploy.cmd`; the only thing you type is the Environment ID.
 - **Works without a tenant.** `npm run dev` runs everything in *Local mode* (IndexedDB only).
 - **Private per user.** Each person uses their own connections and sees only their own recordings.
-- **Brandable.** Drop your organisation's logo and colours into `public/brand` (see [Branding](#branding)).
+- **Brandable.** Your organisation's logo and colours live in `src/brand` and are compiled into the app (see [Branding](#branding)).
+
+## What is new in 1.2.0
+
+**Fixed**
+
+- *Screen recordings from the pop-out were "not playable".* Root cause, reproduced in Chromium with the old code:
+  screen-only recordings fed the display-capture track **directly** into the MP4 (H.264) encoder. A shared screen or
+  window changes its resolution while it is being recorded (a window is resized, the capture settles on its real
+  size, another monitor is picked). Chrome's MP4 writer stores one picture size for the whole file, so every frame
+  after the change is undecodable (`PIPELINE_ERROR_DECODE` at the moment of the change) - the file had bytes but did
+  not play. The same recording as WebM plays. What changed:
+  - Screen and Screen + Camera **always** go through a fixed-size canvas (the preset size, letterboxed), so the
+    encoder never sees a resolution change, an odd frame size or a variable frame rate.
+  - Display capture is encoded as **WebM** (VP9, then VP8, with Opus). MP4 is only used for camera-only recordings
+    (and as the very last fallback).
+  - The WebM duration, which browsers leave out, is written into the file, so players can seek.
+  - `MediaRecorder` errors are logged. A recorder that dies mid-recording is replaced by a new one and the parts are
+    joined when you stop.
+  - **A recording is never thrown away.** If the window cannot verify the file (for example a hidden window that
+    defers media loading), it still goes to Review with **Save anyway**, **Download raw file** and **Check again**.
+  - The draw loop no longer depends on one timer: inline worker, then a same-origin worker file (`ticker.js`), then
+    the audio clock, then page timers. The audio clock keeps full frame rate in hidden and minimised windows even
+    when the host's content security policy blocks workers.
+  - Microphone and system audio are mixed into one track (verified by a test that finds both tones in the file).
+- *The brand did not show.* The organisation name, colours and logo used to be fetched at run time
+  (`brand/brand.json`), which the Power Apps host can block. They are now **compiled into the bundle** from
+  `src/brand`, so the app and the capture pop-out always show "PNC Video Recorder" and the logo.
+- *Updates were easy to miss.* A **What's new** dialog appears once per user after an update, a version badge sits in
+  the top bar, and the tour runs once more for existing users. Diagnostics shows the build version, where the brand
+  comes from and whether the dialog and the tour have been shown.
+
+**New**
+
+- **Light theme by default**, with the brand colour used boldly (navy navigation and hero, primary-colour buttons,
+  active states and charts). The dark theme is one click away; existing users are moved to light once.
+- **Teleprompter**: a scrolling script over the picture, never recorded; speed, text size, mirror mode.
+- **Branded intro / outro cards**: optional three-second animated cards (title, presenter, date) drawn into the video.
+- **Camera styles**: circle, rounded rectangle or a full-height side panel; brand-colour border; filters (warm,
+  black-and-white, vivid); noise-suppression and echo-cancellation switches.
+- **Laser pointer** next to the pen and highlighter: a glowing trail that fades by itself.
+- **QR code** of the organization link in the share panel, generated on the device (`qrcode-generator`, MIT).
+- **GIF export**: 5, 10 or 15 seconds from the player position as an animated GIF (`gifenc`, MIT).
+- **Notes and reactions** pinned to moments of a video, stored in the sidecar, shown as markers under the player.
+- **Streak and weekly goal** on the dashboard, with a few milestone badges.
+
+**If you still see the old version** after deploying: hard refresh (`Ctrl`+`F5`) or close and reopen the app. The
+script and stylesheet names contain a content hash, so a fresh `index.html` always loads the new files; only a cached
+`index.html` can keep the old ones. The version badge and Diagnostics > Build show what is running.
 
 ## What is new in 1.1.0
 
@@ -153,26 +201,31 @@ recording never needs the pop-out.
 
 ## Branding
 
-Branding is file based - the app contains **no** company logo. Supply your organisation's official artwork:
+The brand is **compiled into the app** - nothing has to be fetched at run time for the right name, colours and logo.
+The app contains **no** official company logo; supply your organisation's own artwork:
 
-| File in `public/brand/` | Used for |
+| File in `src/brand/` | Used for |
 | --- | --- |
-| `logo.svg` or `logo.png` | Navigation header, dashboard, first-run tour, Settings preview, capture pop-out |
+| `logo.svg` or `logo.png` | Navigation header, dashboard, tour, title cards, Settings preview, capture pop-out |
 | `logo-mark.svg` or `logo-mark.png` (optional) | Compact mark: collapsed navigation and the phone top bar (falls back to the logo) |
 | `brand.json` | `{ "orgName", "appName", "primary", "primaryDark", "accent", "footerText" }` |
 
 - **Use the official files.** Download the brand-approved logo (SVG preferred) and the exact colour values from your
-  company's brand portal. The shipped `logo.svg` / `logo-mark.svg` are neutral **placeholders** (a grey square with
-  initials and "YOUR LOGO"), and the colour values in `brand.json` are **approximations** - replace both.
-- Either copy the files into `public/brand` yourself, or run the deploy script with `-LogoPath <file>` and
-  `-BrandName <name>`. Without those parameters whatever is in `public/brand` is used.
-- The theme is derived from `brand.json` at start: primary buttons, the record button, gradients, focus rings and the
-  background tint. Text on the brand colour switches between white and dark by WCAG contrast, and the colours are
-  adjusted where they are used as text on the dark or the light theme. Delete `brand.json` to get the neutral theme.
-- **Settings > Branding** shows a preview, lets a user upload a logo (stored in their own OneDrive under
-  `<folder>/brand/`, overriding the packaged one for them) and pick colours, with *Reset to packaged defaults*.
-- The name appears as "<orgName> Video Recorder" in the navigation, the dashboard, the tour, the pop-out, share
-  emails and the browser title. Optional: start the burn-in watermark with "<orgName> internal".
+  company's brand portal. The shipped `logo.svg` / `logo-mark.svg` are **placeholders**: a plain rounded square in the
+  brand colour with the letters "PNC" in a generic bold font. They are not the official mark and do not imitate it.
+  The colour values in `brand.json` are approximations - replace both.
+- **Dropping in the official logo:** replace `src/brand/logo.svg` (or delete it and add `logo.png`), optionally
+  `logo-mark.svg`, then redeploy - or run the deploy script with `-LogoPath <file>` and `-BrandName <name>`, which
+  does the same before the build. Keep the files small (they are inlined into the script).
+- Optional overrides, never required: `public/brand/override.json` (empty by default) may contain any `brand.json`
+  key plus `"logo"` / `"logoMark"` file names in the same folder, to change the brand of an already built app; and
+  **Settings > Branding** lets a user upload a logo (stored in their own OneDrive under `<folder>/brand/`) and pick
+  colours, with *Reset to packaged defaults*. Diagnostics > Branding names the source in use.
+- The theme is derived from `brand.json`: navigation, hero, primary buttons, the record button, active states,
+  charts and focus rings. Text on the brand colour switches between white and dark by WCAG contrast, and the colours
+  are adjusted where they are used as text on the light or the dark theme. Delete `brand.json` for the neutral theme.
+- The name appears as "<orgName> Video Recorder" in the navigation, the dashboard, the tour, the pop-out, title
+  cards, share emails and the browser title. Optional: start the burn-in watermark with "<orgName> internal".
 
 ## Mobile (Power Apps mobile app, phones and tablets)
 
@@ -221,8 +274,12 @@ this version. Mobile support, zero-touch deployment and "no app registration" we
 
 - **Screen recording inside Power Apps.** Uses the pop-out window described above; Diagnostics shows the frame's
   permissions for camera, microphone and screen capture and which capture strategy was used.
-- **"Nothing was recorded" / "not playable".** The message contains the reason and technical details; the same lines
-  are in the operation log (`rec:`). Pick "Entire screen" or another window and try again.
+- **Still the old version after an update.** Hard refresh (`Ctrl`+`F5`) or close and reopen the app; check the
+  version badge in the top bar or Diagnostics > Build.
+- **"Nothing was recorded".** The message contains the reason and technical details; the same lines are in the
+  operation log (`rec:`). Pick "Entire screen" or another window and try again.
+- **"The browser could not check this recording".** The file is kept. Press **Check again** (it is also retried when
+  the window becomes visible), **Save anyway**, or **Download raw file** and open it in another player.
 - **Library empty or "Sync error" after a refresh.** Open Diagnostics: "Last sync" shows how the folder was read and
   why a route failed. Press **Copy diagnostics** and send the text.
 - **Captions do not appear.** Live captions need the browser's speech service (Edge / Chrome, online). The toggle is
@@ -244,8 +301,11 @@ this version. Mobile support, zero-touch deployment and "no app registration" we
   your tenant. Re-run `Deploy.cmd`; if it stays missing, press **Copy diagnostics** and send the text. Operation
   matching rules live in `OPS` in `src/services/connector.ts`.
 - **Share link fails.** Your organization's sharing policy may forbid the chosen scope (Settings > Share-link scope).
-- **Recording stops in a background tab.** Screen + camera and watermark recordings are driven by a Web Worker timer
-  and keep running; if the browser discards the tab entirely (memory saver), exclude the site from tab sleeping.
+- **Recording stutters or stops in a background window.** The draw loop uses a worker timer, or the audio clock when
+  workers are blocked, and keeps running; Diagnostics shows which one was used ("ticker ..." in the `rec:` lines). If
+  the browser discards the tab entirely (memory saver), exclude the site from tab sleeping.
+- **The teleprompter shows up in the video.** It is page content: if you share the window that shows it, it is
+  captured like anything else. Share another window or screen.
 
 ## Development
 
@@ -270,8 +330,11 @@ Development-only switches (compiled out of production builds):
 | `src/services/popout.ts`, `src/CaptureApp.tsx` | Screen capture through a pop-out window (strategies A and B) |
 | `src/services/identity.ts`, `src/lib/scope.ts` | Signed-in user, per-user storage scope |
 | `src/services/cloudstate.ts` | Settings and audit log in OneDrive |
-| `src/services/trim.ts`, `src/services/speech.ts` | Trim re-encode, Web Speech captions |
-| `src/lib/brand.ts`, `public/brand/*` | Branding: brand.json, logo files, theme variables |
+| `src/services/trim.ts`, `src/services/speech.ts` | Trim re-encode and joining of recording parts, Web Speech captions |
+| `src/lib/brand.ts`, `src/brand/*` | Branding: bundled brand.json and logo files, theme variables (`public/brand/override.json` = optional run-time override) |
+| `src/services/webm.ts`, `public/ticker.js` | WebM duration fix; same-origin timer worker for the draw loop |
+| `src/services/gif.ts`, `src/lib/qr.ts` | GIF export (gifenc), QR codes (qrcode-generator) - both run in the browser |
+| `src/components/Teleprompter.tsx`, `src/components/Delight.tsx` | Teleprompter overlay; What's new, tour, confetti |
 | `src/pages/*`, `src/components/*` | UI |
 | `src/styles.css` | All styling (no UI library, inline SVG icons) |
 

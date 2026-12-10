@@ -77,6 +77,7 @@ function fromCloud(meta: Partial<Recording>, id: string, folder: string, cur: Ro
     thumb: typeof meta.thumb === 'string' && meta.thumb.startsWith('data:image/') ? meta.thumb : cur?.thumb,
     owner: { name: String(meta.owner?.name ?? ''), email: String(meta.owner?.email ?? '') }, ownerId: String(meta.ownerId ?? ''), ownerUpn: String(meta.ownerUpn ?? ''),
     bookmarks: Array.isArray(meta.bookmarks) ? meta.bookmarks.filter((b) => b && Number.isFinite(b.t)).map((b) => ({ t: Number(b.t), label: String(b.label ?? '') })) : undefined,
+    notes: Array.isArray(meta.notes) ? meta.notes.filter((n) => n && Number.isFinite(n.t)).slice(0, 500).map((n) => ({ id: String(n.id ?? `${n.t}-${n.at}`), t: Number(n.t), text: String(n.text ?? '').slice(0, 500), emoji: n.emoji ? String(n.emoji).slice(0, 8) : undefined, at: String(n.at ?? '') })) : undefined,
     transcript: Array.isArray(meta.transcript) ? meta.transcript.filter((b) => b && Number.isFinite(b.t)).map((b) => ({ t: Number(b.t), text: String(b.text ?? '') })) : undefined,
     favorite: !!meta.favorite, collection: meta.collection ? String(meta.collection) : undefined,
     cloud: { fileId: meta.cloud?.fileId ?? cur?.cloud?.fileId ?? '', path: meta.cloud?.path ?? `${folder}/${id}.${ext}`, sidecarId: meta.cloud?.sidecarId ?? cur?.cloud?.sidecarId, shareUrl: meta.cloud?.shareUrl },
@@ -352,7 +353,7 @@ export async function uploadRecording(id: string): Promise<void> {
   }
 }
 
-export type Editable = Pick<Partial<Recording>, 'title' | 'description' | 'tags' | 'category' | 'sharing' | 'favorite' | 'collection' | 'thumb' | 'bookmarks'>
+export type Editable = Pick<Partial<Recording>, 'title' | 'description' | 'tags' | 'category' | 'sharing' | 'favorite' | 'collection' | 'thumb' | 'bookmarks' | 'notes'>
 export async function updateRecording(id: string, p: Editable, quiet = false): Promise<void> {
   const next = await patch(id, p)
   if (!next) return

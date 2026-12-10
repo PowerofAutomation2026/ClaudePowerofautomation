@@ -1,5 +1,6 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
+import { readFileSync } from 'node:fs'
 
 import pkg from './package.json' with { type: 'json' }
 
@@ -87,10 +88,24 @@ function fakeCloud(): Plugin {
   }
 }
 
+/** Puts the bundled brand name into index.html, so the tab title is right before the script has run. */
+function brandTitle(): Plugin {
+  return {
+    name: 'brand-title',
+    transformIndexHtml(html) {
+      try {
+        const b = JSON.parse(readFileSync(new URL('./src/brand/brand.json', import.meta.url), 'utf8').replace(/^\uFEFF/, '')) as { orgName?: string; appName?: string }
+        const name = [b.orgName, b.appName || 'Video Recorder'].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ').replace(/[<>&]/g, '')
+        return html.replace(/<title>[^<]*<\/title>/, `<title>${name}</title>`)
+      } catch { return html }
+    },
+  }
+}
+
 export default defineConfig({
-  define: { __BUILD__: JSON.stringify(`v${pkg.version} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`) },
+  define: { __VERSION__: JSON.stringify(pkg.version), __BUILD__: JSON.stringify(`v${pkg.version} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`) },
   base: './',
-  plugins: [react(), fakeCloud()],
+  plugins: [react(), fakeCloud(), brandTitle()],
   server: { host: '127.0.0.1', port: 3000 },
-  build: { outDir: 'dist', sourcemap: false },
+  build: { outDir: 'dist', sourcemap: false, chunkSizeWarningLimit: 900 }   // one script on purpose: simplest for pac code push,
 })

@@ -62,7 +62,7 @@ function onMessage(e: MessageEvent) {
     ready = true
     clearTimeout(handshake)
     set({ stage: 'waiting', strategy: 'A' })
-    try { const b = brandStore.get(); popup.postMessage({ vr: nonce, type: 'hello', brand: { packaged: b.packaged, logo: b.uploaded ? b.logo : '', colors: brandColors() } }, '*') } catch { /* ignore */ }
+    try { const b = brandStore.get(); popup.postMessage({ vr: nonce, type: 'hello', brand: { packaged: b.packaged, logo: b.uploaded || b.source !== 'bundled' ? b.logo : '', colors: brandColors() } }, '*') } catch { /* ignore */ }
   } else if (d.type === 'state') {
     const active = d.phase === 'recording' || d.phase === 'paused' || d.phase === 'countdown' || d.phase === 'starting' || d.phase === 'stopping'
     set({ stage: active ? 'recording' : 'waiting', phase: String(d.phase), elapsedMs: Number(d.elapsedMs) || 0 })
@@ -79,6 +79,7 @@ function onMessage(e: MessageEvent) {
           blob, mime: blob.type, ext: /mp4/.test(blob.type) ? 'mp4' : 'webm', durationMs: Number(d.durationMs) || 0, thumb: typeof d.thumb === 'string' ? d.thumb : undefined,
           width: Number(d.width) || 0, height: Number(d.height) || 0, createdAt: new Date().toISOString(),
           bookmarks: Array.isArray(d.bookmarks) ? d.bookmarks : [], transcript: Array.isArray(d.transcript) ? d.transcript : [],
+          unverified: d.unverified === true, detail: typeof d.detail === 'string' ? d.detail : undefined,
         }
         try { src.postMessage({ vr: nonce, type: 'ack' }, '*') } catch { /* ignore */ }
         lsSet('captureStrategy', 'A')
@@ -100,6 +101,8 @@ function payload(): CapturePayload {
   return {
     nonce, mode: mode === 'both' ? 'both' : 'screen', micOn: o.micOn, micId: o.micId, cameraId: o.cameraId, systemAudio: o.systemAudio, corner: o.corner, quality: o.quality,
     watermark: s.watermark ? watermarkText(displayUser().name) : null, countdown: s.countdown, maxMinutes: s.maxMinutes, captions: o.captions, softFocus: o.softFocus, theme: s.theme,
+    camShape: o.camShape, camBorder: o.camBorder, camFilter: o.camFilter, noiseSuppression: o.noiseSuppression, echoCancellation: o.echoCancellation,
+    introCard: o.introCard, outroCard: o.outroCard, cardTitle: o.cardTitle.slice(0, 80), presenter: displayUser().name,
   }
 }
 

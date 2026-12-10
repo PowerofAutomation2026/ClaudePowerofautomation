@@ -13,7 +13,7 @@ import { popoutCommand, popoutStore, startPopout } from './services/popout'
 import { addBookmark, effectiveMode, needsPopout, recorderStore, startRecording, stopRecording, togglePause } from './services/recorder'
 import { optionsStore } from './lib/settings'
 import { toast } from './lib/toast'
-import { Confetti, Tour } from './components/Delight'
+import { Confetti, RELEASE, Tour, WhatsNew } from './components/Delight'
 import { BrandLogo, BrandName } from './components/Brand'
 import { brandStore } from './lib/brand'
 import { syncBrandLogo } from './services/brandcloud'
@@ -123,7 +123,7 @@ export default function App() {
       const t = e.target as HTMLElement | null
       const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
       const st = uiStore.get()
-      if (typing || e.ctrlKey || e.metaKey || e.altKey || st.palette || st.shortcuts || st.openId || confirmStore.get() || document.querySelector('.tour')) return
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || st.palette || st.shortcuts || st.openId || st.whatsNew || confirmStore.get() || document.querySelector('.tour, .whatsnew')) return
       const k = e.key
       if (k === '?') { e.preventDefault(); uiStore.set((s) => ({ ...s, shortcuts: true })) }
       else if (k === 'r' || k === 'R') { e.preventDefault(); recordKey() }
@@ -136,6 +136,10 @@ export default function App() {
   }, [])
 
   const nav = NAV.find((n) => n.key === ui.page)!
+  // After an update: What's new first (once per user and version), then the tour (once per version, also for existing users).
+  const calm = user.resolved && !lib.loading && rec.phase === 'idle' && !ui.openId
+  const newsDue = calm && settings.seenVersion !== RELEASE && ui.page === 'dashboard'
+  const closeNews = (tour: boolean) => { settingsStore.set((s) => ({ ...s, seenVersion: RELEASE, ...(tour ? { tourVersion: '' } : {}) })); uiStore.set((s) => ({ ...s, whatsNew: false })); if (tour) go('dashboard') }
   const popLive = rec.phase === 'popout' && pop.stage === 'recording'
   const live = rec.phase === 'recording' || rec.phase === 'paused' || rec.phase === 'countdown' || rec.phase === 'starting' || popLive
   const uploading = lib.items.some((r) => r.status === 'uploading')
@@ -171,7 +175,7 @@ export default function App() {
         <div className="rail-foot">
           <button className="nav" onClick={() => uiStore.set((s) => ({ ...s, shortcuts: true }))}><Icon name="keyboard" size={20} /><span>Shortcuts</span></button>
           {brand.packaged.footerText && <div className="brand-foot">{brand.packaged.footerText}</div>}
-          <div className="build">{__BUILD__}</div>
+          <button className="build" onClick={() => uiStore.set((s) => ({ ...s, whatsNew: true }))} title="What's new in this version">{__BUILD__}</button>
         </div>
       </nav>
 
@@ -179,6 +183,7 @@ export default function App() {
         <header className="topbar">
           <span className="top-brand"><BrandLogo kind="mark" size={30} /></span>
           <div className="top-title"><h1>{nav.label}</h1><p>{nav.sub}</p></div>
+          <button className={`ver-badge${settings.seenVersion !== RELEASE ? ' fresh' : ''}`} onClick={() => uiStore.set((s) => ({ ...s, whatsNew: true }))} aria-label={`Version ${__VERSION__} - show what is new`} title="What's new in this version"><Icon name="gift" size={14} />v{RELEASE}<span>What's new</span></button>
           <div className="top-right">
             {live && (
               <button className={`rec-indicator${rec.phase === 'paused' ? ' paused' : ''}`} onClick={() => go('record')} aria-label="Recording in progress - open the recorder">
@@ -214,7 +219,7 @@ export default function App() {
           <dl className="shortcuts">{SHORTCUTS.map(([k, d]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{d}</dd></div>)}</dl>
         </Modal>
       )}
-      {user.resolved && !lib.loading && ui.page === 'dashboard' && <Tour />}
+      {(newsDue || ui.whatsNew) ? <WhatsNew onClose={closeNews} /> : calm && ui.page === 'dashboard' && <Tour />}
       <Confetti />
       <ConfirmHost />
       <Toasts />

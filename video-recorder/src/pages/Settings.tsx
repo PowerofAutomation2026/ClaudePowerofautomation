@@ -76,7 +76,7 @@ function Branding() {
             <button className="btn" onClick={() => file.current?.click()} disabled={busy}><Icon name="upload" />{busy ? 'Saving…' : 'Upload logo'}</button>
             {b.uploaded && <button className="btn" onClick={() => { removeBrandLogo(); toast('Using the packaged logo again', 'ok') }}>Use packaged logo</button>}
           </div>
-          <span className="hint">Use your organisation's official, brand-approved logo file (SVG or PNG, up to 400 KB). {cloudAvailable ? 'It is stored in your own OneDrive under <folder>/brand and replaces the packaged logo for you.' : 'Local mode: it is kept in this browser.'} To change it for everyone, replace the files in <code>public/brand</code> and redeploy.</span>
+          <span className="hint">Use your organisation's official, brand-approved logo file (SVG or PNG, up to 400 KB). {cloudAvailable ? 'It is stored in your own OneDrive under <folder>/brand and replaces the packaged logo for you.' : 'Local mode: it is kept in this browser.'} To change it for everyone, replace the files in <code>src/brand</code> and redeploy (they are compiled into the app).</span>
         </div>
         <div className="field">
           <div className="row between"><span className="label">Colours</span><button className="btn sm" onClick={resetColors} disabled={!custom}>Reset to packaged defaults</button></div>
@@ -86,7 +86,7 @@ function Branding() {
                 <label key={k} className="color-field"><input type="color" value={c[k].length === 4 ? `#${c[k].slice(1).split('').map((x) => x + x).join('')}` : c[k].toLowerCase()} onChange={(e) => setColor(k, e.target.value)} aria-label={`${COLOR_LABELS[k]} colour`} /><span><b>{COLOR_LABELS[k]}</b><code>{c[k].toUpperCase()}</code></span></label>
               ))}
             </div>
-          ) : <p className="hint">No brand colours are packaged (public/brand/brand.json) - the neutral theme is used.</p>}
+          ) : <p className="hint">No brand colours are bundled (src/brand/brand.json) - the neutral theme is used.</p>}
           <span className="hint">Take the exact values from your brand guidelines; the packaged ones are approximations.</span>
         </div>
       </div>

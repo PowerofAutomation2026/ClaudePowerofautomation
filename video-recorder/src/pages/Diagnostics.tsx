@@ -11,8 +11,9 @@ import { cloudStateInfo } from '../services/cloudstate'
 import { libraryStore, refreshLibrary, userStore } from '../services/library'
 import { popoutStore, rememberedStrategy } from '../services/popout'
 import { scopeName } from '../lib/scope'
-import { brandStore, fullName } from '../lib/brand'
-import { canCamera, canScreen, isMobile, devicesStore, inIframe, MIME_CANDIDATES, needsPopout, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
+import { brandStore, fullName, brandSource, logoIsPlaceholder } from '../lib/brand'
+import { canCamera, canScreen, isMobile, devicesStore, inIframe, MIME_CANDIDATES, SCREEN_MIME_CANDIDATES, needsPopout, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
+import { RELEASE } from '../components/Delight'
 import { Icon } from '../components/Icon'
 
 type Perm = 'granted' | 'denied' | 'prompt' | 'unknown'
@@ -44,7 +45,8 @@ export function Diagnostics() {
   const ops = opBindings()
   const md = navigator.mediaDevices
   const env: [string, string][] = [
-    ['Build', __BUILD__],
+    ['Build', `${__BUILD__} (version ${__VERSION__}; script ${(document.querySelector('script[type="module"][src]') as HTMLScriptElement | null)?.src.split('/').pop() ?? 'inline'})`],
+    ['What\'s new / tour', `What's new ${s.seenVersion === RELEASE ? `seen for v${RELEASE}` : `NOT shown yet for v${RELEASE} (last seen: ${s.seenVersion || 'never'})`}; tour ${s.tourVersion === RELEASE ? `done for v${RELEASE}` : `NOT done yet for v${RELEASE} (last: ${s.tourVersion || (s.toured ? 'an older version' : 'never')})`}; theme ${s.theme}`],
     ['Storage mode', lib.mode === 'cloud' ? 'Cloud (OneDrive for Business) - OneDrive is the source of truth' : lib.mode === 'offline' ? `Cloud unreachable: ${lib.cloudError}` : lib.mode === 'error' ? `Sync error: ${lib.cloudError}` : 'Local mode (no connectors bound)'],
     ['Data scope', cloudAvailable ? `Your OneDrive: ${cleanFolder(s.folder)} (your own connection; only your recordings are shown)` : `This browser only: ${scopeName()}`],
     ['Last sync', lib.lastSync ? `${lib.lastSync} - ${lib.syncDetail}` : lib.syncDetail || 'not yet'],
@@ -52,7 +54,7 @@ export function Diagnostics() {
     ['Data sources', dataSourceNames.join(', ') || 'none'],
     ['Current user', user.resolved ? `${user.name || '(no name)'}${user.upn ? ` <${user.upn}>` : ''} (from ${user.source})` : 'resolving…'],
     ['User id / local data scope', `${user.id || '-'} / ${scopeName()}`],
-    ['Branding', `${fullName()} - ${brand.source}; logo: ${brand.uploaded ? 'uploaded by you' : brand.packagedLogo ? 'packaged file' : 'none (neutral mark)'}`],
+    ['Branding', `${fullName()} - source: ${brandSource()}; logo: ${brand.uploaded ? 'uploaded by you (OneDrive)' : brand.packagedLogo ? `bundled file${logoIsPlaceholder() ? ' (PLACEHOLDER - replace src/brand/logo.svg with the official logo)' : ''}` : 'none (neutral mark)'}`],
     ['Platform', `${isMobile ? 'Mobile (phone / tablet)' : 'Desktop'} · ${navigator.maxTouchPoints > 0 ? 'touch' : 'no touch'} · ${window.innerWidth}×${window.innerHeight}`],
     ['Screen recording (getDisplayMedia)', canScreen ? 'available' : 'NOT available - camera, device-camera and import only'],
     ['Live camera (getUserMedia)', canCamera ? 'available' : 'NOT available - use "Record with device camera" / "Import video"'],
@@ -77,6 +79,7 @@ export function Diagnostics() {
     { label: 'Microphones found', ok: dev.mics.length > 0, text: String(dev.mics.length) },
   ]
   const chosen = pickMime()
+  const screenMime = SCREEN_MIME_CANDIDATES.find(supported) ?? ''
 
   const copy = async () => {
     const text = [
@@ -84,7 +87,7 @@ export function Diagnostics() {
       ...env.map(([k, v]) => `${k}: ${v}`), `Binary body shape: ${getBodyShape()}`, '',
       '--- Connector operations ---', ...ops.map((o) => `${o.bound ? 'BOUND  ' : 'MISSING'} ${o.key} (${o.connector}${o.required ? ', required' : ''}) ${o.bound ?? ''}`), '',
       '--- Capture ---', ...caps.map((c) => `${c.label}: ${c.text ?? (c.ok === null ? 'unknown' : c.ok ? 'yes' : 'no')}`), '',
-      '--- MIME types ---', ...MIME_CANDIDATES.map((m) => `${supported(m) ? 'yes' : 'no '} ${m}${m === chosen ? '  <- used' : ''}`), '',
+      '--- MIME types ---', ...MIME_CANDIDATES.map((m) => `${supported(m) ? 'yes' : 'no '} ${m}${m === chosen ? '  <- camera' : ''}${m === screenMime ? '  <- screen (always through the fixed-size canvas)' : ''}`), '',
       '--- Operation log ---', ...lines,
     ].join('\n')
     toast((await copyText(text)) ? 'Diagnostics copied to the clipboard' : 'Copy was blocked by the browser', 'ok')
@@ -110,7 +113,7 @@ export function Diagnostics() {
           <div className="card-head"><h2><Icon name="camera" />Capture</h2></div>
           <ul className="checks">{caps.map((c) => <li key={c.label}><span>{c.label}</span><Yes ok={c.ok} text={c.text} /></li>)}</ul>
           <h3 className="sub">Recording formats</h3>
-          <ul className="checks">{MIME_CANDIDATES.map((m) => <li key={m}><code>{m}</code><span className="row gap6">{m === chosen && <span className="pill">used</span>}<Yes ok={supported(m)} /></span></li>)}</ul>
+          <ul className="checks">{MIME_CANDIDATES.map((m) => <li key={m}><code>{m}</code><span className="row gap6">{m === chosen && <span className="pill">camera</span>}{m === screenMime && <span className="pill">screen</span>}<Yes ok={supported(m)} /></span></li>)}</ul>
         </section>
       </div>
 
