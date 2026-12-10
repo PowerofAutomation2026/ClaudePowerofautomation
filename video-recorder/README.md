@@ -1,421 +1,414 @@
-# Video Recorder
+<div align="center">
 
-A Power Apps **code app** (React 19 + TypeScript + Vite, `@microsoft/power-apps` SDK) for recording the camera,
-the screen, or both, and keeping the recordings in the user's own OneDrive for Business.
+# 🎬 PowerCapture Studio
 
-- **No Azure app registration.** Every cloud call goes through the signed-in user's own connector connections.
-- **One-step deploy.** Double-click `Deploy.cmd`; the only thing you type is the Environment ID.
-- **Works without a tenant.** `npm run dev` runs everything in *Local mode* (IndexedDB only).
-- **Private per user.** Each person uses their own connections and sees only their own recordings.
-- **Brandable.** Your organisation's logo and colours live in `src/brand` and are compiled into the app (see [Branding](#branding)).
+### Screen & camera recording for Microsoft 365, built as a Power Apps code app. Deploy it with one double-click.
 
-## What is new in 1.3.0
+**Record. Trim. Share. Straight to your own OneDrive. No Azure app registration.**
 
-**Open in OneDrive, a Share that always answers, and a set of new tools.** No new connector and no app registration:
-everything still runs on the signed-in user's own connections.
+![Version](https://img.shields.io/badge/version-1.3.0-EF7622?style=for-the-badge)
+![Power Apps](https://img.shields.io/badge/Power%20Apps-Code%20App-742774?style=for-the-badge&logo=powerapps&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?style=for-the-badge&logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-5-3178C6?style=for-the-badge&logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-7-646CFF?style=for-the-badge&logo=vite&logoColor=white)
+![OneDrive](https://img.shields.io/badge/Storage-OneDrive%20for%20Business-0078D4?style=for-the-badge&logo=microsoftonedrive&logoColor=white)
+![Zero Touch](https://img.shields.io/badge/Deploy-Zero%20Touch-2EA043?style=for-the-badge)
+![No App Registration](https://img.shields.io/badge/Azure%20App%20Registration-Not%20Required-success?style=for-the-badge)
 
-- **Open in OneDrive** - next to Download on every card and list row, in the player and in the multi-select bar:
-  *Open file in OneDrive* (web viewer) and *Open folder location*. The address is built without any extra API:
-  `https://<tenant>-my.sharepoint.com/personal/<user>/_layouts/15/onedrive.aspx?id=<file>&parent=<folder>` (folder:
-  `?id=<folder>&view=0`). The personal-site base is taken from the first source that is available, in this order:
-  `mySite` from Office 365 Users, a web URL in a connector answer, the host of a sharing link, and last the sign-in
-  name (`*.onmicrosoft.com` only). It is cached per user and Diagnostics shows which source was used ("OneDrive web
-  address"). If nothing can be derived, `https://www.office.com/launch/onedrive` opens with a notice.
-- **Why Share did nothing before, and the fix.** Three causes were found in the code: (1) `CreateShareLinkV2` takes a
-  Graph `createLink` body with lower-case values (`{"type":"view","scope":"organization"}`) but the app sent
-  `View` / `Organization`; (2) "Share to Teams" opened its window after waiting for the link, so the browser blocked
-  it silently; (3) the share panel was rendered below the fold of the player. Now V1 (query parameters, capitalised)
-  and V2 (JSON body, lower-case) are each called in their own shape, the other one is tried on failure, and every
-  failure is shown in the share sheet with the operation name, both attempts and the connector's answer (**Copy
-  details**).
-- **Share sheet.** The main button is **Share in OneDrive...**; below it: copy link (can view / can edit, with the
-  scope shown), Share to Teams, e-mail (Outlook connector, else `mailto:`), QR code and **Copy embed code**. Cards
-  show a **Shared** badge with the scope, and the library has a **Recently shared** filter (30 days).
-  - *What is verified and what is not:* OneDrive's own sharing dialog cannot be embedded or opened by URL without an
-    app registration - `sharedialog.aspx` needs list and item ids the connector does not return, and there is no
-    documented URL parameter that opens the Share pane. So the button opens the file in the OneDrive web viewer and
-    shows the hint "Click Share in OneDrive to invite people". The URL building is unit-tested; how these addresses
-    behave in your tenant has **not** been verified. The embed code (`embed.aspx?UniqueId=<guid>`, GUID read from
-    the file's ETag) is a best effort too. The connector offers organization and anonymous links only; for specific
-    people use the OneDrive dialog.
-- **Smart titles, tags and chapters** - suggested on the device from captions and bookmarks (TF-IDF, no service);
-  one click applies a chip.
-- **Thumbnail designer** - pick a frame, add a title, choose Banner, Bold, Side or Frame only, save as thumbnail or
-  download a PNG.
-- **Playlists** - ordered lists that play back to back, stored in `<folder>/playlists.json`; share as a list of
-  links (copy or e-mail).
-- **Record for a meeting** - when the Outlook connector offers a calendar-view operation, today's meetings are listed
-  on the Record page; picking one fills in title, tag and attendees (offered again in the share sheet). Hidden when
-  the operation is not bound.
-- **Video replies** - *Record a reply* in the player; replies are shown as a thread on both recordings.
-- **Cleanup assistant** (Settings > Storage) - largest, oldest and duplicates (same size and duration), with Delete
-  or *Keep only in cloud*.
-- **Polish** - button press, card lift, shimmer loaders and an animated empty state; all of it is switched off by
-  `prefers-reduced-motion`.
-- **Tests** - `npm run test:unit` (URL builders with dotted, hyphenated, apostrophe and custom-domain sign-in names;
-  smart suggestions) and `npm run test:upload`; `npm test` runs both.
+[✨ Features](#-features) •
+[🚀 Zero-touch deploy](#-zero-touch-deployment) •
+[🏗️ Architecture](#%EF%B8%8F-architecture) •
+[🔐 Security](#-security--privacy) •
+[📱 Mobile](#-mobile) •
+[🛠️ Development](#%EF%B8%8F-development) •
+[🩺 Troubleshooting](#-troubleshooting)
 
-## What is new in 1.2.1
+</div>
 
-**OneDrive uploads are now stored as real video files.** In 1.2.0 OneDrive received the base64 *text* of a recording
-(for example 2,410,008 bytes for a 1,807,471-byte file), so the upload check failed.
+---
 
-- **Cause, read from the SDK source** (`@microsoft/power-apps` 1.6.1,
-  `dist/internal/data/core/data/executors/connectorDataOperationExecutor.js`): the body of a connector operation is
-  only sent as raw bytes when its body parameter in `dataSourcesInfo` says `format: 'binary'` **and** the value is a
-  base64 string - `if (bodyParam.format === 'binary' && typeof value === 'string') { return base64ToUint8Array(value); }`
-  followed by `return JSON.stringify(value);` for everything else (a Blob, Uint8Array or `{"$content"}` object
-  included). The executor then sets `'Content-Type': 'application/octet-stream'` and `runtimeDataClient.js` wraps the
-  bytes in `new Blob([config.body], { type: 'application/octet-stream' })`. The schema generated for OneDrive
-  `CreateFile` / `UpdateFile` did not carry that marker.
-- **Fix:** at start-up the app marks the body parameter of `CreateFile` and `UpdateFile` as `format: 'binary'` in the
-  in-memory schema it hands to the SDK (`src/services/binaryfix.ts`) and always sends a base64 string. Nothing changes
-  in OneDrive, the connector or the deployment. The SDK dependency is now `^1.6.1`, the first version checked to have
-  this path.
-- **Proof:** `npm run test:upload` runs the real SDK executor from `node_modules` against a mocked Power Apps host and
-  asserts that the request body is an `application/octet-stream` Blob with exactly the bytes of the recording (same
-  length, WebM header `1A 45 DF A3`). The same test reproduces the 2,410,008-byte result without the fix.
-- **Every upload is still verified** by the size OneDrive reports. If it ever differs, the corrupt cloud file is
-  deleted again, the recording stays on the device and **Retry** is offered.
-- **Repair cloud copies** (Diagnostics): finds recordings an older version stored as text (about 4/3 of the real size)
-  and replaces them - from the local copy when there is one, otherwise by downloading, decoding and uploading again.
-  Such files also keep playing inside the app before they are repaired. A repaired file gets a new share link.
-- **Diagnostics** shows the upload mechanism in use and the result of the last upload check.
-- **Large files:** the OneDrive for Business connector offers no chunked upload operation, so a recording is still
-  sent in one request and the maximum upload size setting (default 100 MB) stays in place.
+## 💡 Why PowerCapture Studio?
 
-## What is new in 1.2.0
+Recording a quick walkthrough, a training clip or a support video inside a Microsoft 365 organization usually
+means installing desktop software, asking IT for an Azure app registration, or uploading files by hand.
+**PowerCapture Studio runs inside Power Apps** and avoids all three:
 
-**Fixed**
+| | |
+|---|---|
+| 🧩 **Native to Power Platform** | A real Power Apps **code app** (React + TypeScript) that opens from `apps.powerapps.com`, the Power Apps mobile app or a desktop shortcut. |
+| 🪪 **No app registration** | Every call goes through the signed-in user's **own connector connections**. No client IDs or secrets, and no admin consent for a custom app. |
+| ⚡ **Zero-touch provisioning** | Double-click `Deploy.cmd` and type your **Environment ID**. The script does the rest. |
+| ☁️ **Your OneDrive, your data** | Recordings, metadata, settings and the activity log live in **each user's own OneDrive**, so nothing is shared by accident. |
+| 🎨 **Polished UI** | Glassmorphism cards, light and dark themes, micro-interactions, keyboard shortcuts, a command palette and a guided tour. |
 
-- *Screen recordings from the pop-out were "not playable".* Root cause, reproduced in Chromium with the old code:
-  screen-only recordings fed the display-capture track **directly** into the MP4 (H.264) encoder. A shared screen or
-  window changes its resolution while it is being recorded (a window is resized, the capture settles on its real
-  size, another monitor is picked). Chrome's MP4 writer stores one picture size for the whole file, so every frame
-  after the change is undecodable (`PIPELINE_ERROR_DECODE` at the moment of the change) - the file had bytes but did
-  not play. The same recording as WebM plays. What changed:
-  - Screen and Screen + Camera **always** go through a fixed-size canvas (the preset size, letterboxed), so the
-    encoder never sees a resolution change, an odd frame size or a variable frame rate.
-  - Display capture is encoded as **WebM** (VP9, then VP8, with Opus). MP4 is only used for camera-only recordings
-    (and as the very last fallback).
-  - The WebM duration, which browsers leave out, is written into the file, so players can seek.
-  - `MediaRecorder` errors are logged. A recorder that dies mid-recording is replaced by a new one and the parts are
-    joined when you stop.
-  - **A recording is never thrown away.** If the window cannot verify the file (for example a hidden window that
-    defers media loading), it still goes to Review with **Save anyway**, **Download raw file** and **Check again**.
-  - The draw loop no longer depends on one timer: inline worker, then a same-origin worker file (`ticker.js`), then
-    the audio clock, then page timers. The audio clock keeps full frame rate in hidden and minimised windows even
-    when the host's content security policy blocks workers.
-  - Microphone and system audio are mixed into one track (verified by a test that finds both tones in the file).
-- *The brand did not show.* The organisation name, colours and logo used to be fetched at run time
-  (`brand/brand.json`), which the Power Apps host can block. They are now **compiled into the bundle** from
-  `src/brand`, so the app and the capture pop-out always show "PNC Video Recorder" and the logo.
-- *Updates were easy to miss.* A **What's new** dialog appears once per user after an update, a version badge sits in
-  the top bar, and the tour runs once more for existing users. Diagnostics shows the build version, where the brand
-  comes from and whether the dialog and the tour have been shown.
+---
 
-**New**
+## ✨ Features
 
-- **Light theme by default**, with the brand colour used boldly (navy navigation and hero, primary-colour buttons,
-  active states and charts). The dark theme is one click away; existing users are moved to light once.
-- **Teleprompter**: a scrolling script over the picture, never recorded; speed, text size, mirror mode.
-- **Branded intro / outro cards**: optional three-second animated cards (title, presenter, date) drawn into the video.
-- **Camera styles**: circle, rounded rectangle or a full-height side panel; brand-colour border; filters (warm,
-  black-and-white, vivid); noise-suppression and echo-cancellation switches.
-- **Laser pointer** next to the pen and highlighter: a glowing trail that fades by itself.
-- **QR code** of the organization link in the share panel, generated on the device (`qrcode-generator`, MIT).
-- **GIF export**: 5, 10 or 15 seconds from the player position as an animated GIF (`gifenc`, MIT).
-- **Notes and reactions** pinned to moments of a video, stored in the sidecar, shown as markers under the player.
-- **Streak and weekly goal** on the dashboard, with a few milestone badges.
+### 🎥 Record Studio
 
-**If you still see the old version** after deploying: hard refresh (`Ctrl`+`F5`) or close and reopen the app. The
-script and stylesheet names contain a content hash, so a fresh `index.html` always loads the new files; only a cached
-`index.html` can keep the old ones. The version badge and Diagnostics > Build show what is running.
+| Feature | What it does |
+|---|---|
+| **3 capture modes** | **Camera**, **Screen**, or **Screen + Camera** with a floating camera bubble that you can move to any corner while recording. |
+| **Pop-out screen capture** | The Power Apps player blocks screen capture inside its frame. PowerCapture opens a small **pop-out recorder window**, captures there, and hands the video back to the main app for review and upload. It falls back automatically if the pop-out can't load. |
+| **Resolution-proof encoding** | Screen recordings pass through a **fixed-size canvas** and are encoded as **WebM (VP9 → VP8)**, so resizing a window mid-recording never corrupts the file. The WebM duration is written into the file. |
+| **Self-healing recorder** | If the browser's recorder fails mid-recording, a new one starts and the parts are joined. Nothing is thrown away: unverifiable results get **Save anyway** and **Download raw file**. |
+| **Audio mixing** | Microphone and system/tab audio are mixed into one track with WebAudio. Includes a live **mic level meter**, mute and unmute, and **noise suppression / echo cancellation** toggles. |
+| **Quality presets** | Compact 720p (~1 Mbps), HD 720p (~2.5 Mbps), Full HD 1080p (~4 Mbps), with a live MB-per-minute estimate. |
+| **Countdown & controls** | 3-2-1 countdown, pause and resume, live timer, auto-stop at a maximum length. Stopping the share from the browser bar ends the recording and keeps it. |
+| **📍 Bookmarks** | Press **`B`** while recording to drop a chapter marker (optionally labelled). Markers become clickable chapters in the player. |
+| **📝 Live captions** | The Web Speech API transcribes as you talk. The transcript is saved with the recording, is searchable, and is shown beside the player. Click a line to jump there. |
+| **🖊️ Draw & laser pointer** | Pen, highlighter and a **fading laser-pointer trail** drawn straight onto the recorded picture. |
+| **📜 Teleprompter** | A scrolling script overlay with speed, font size and mirror mode. **It is not recorded.** |
+| **🎞️ Intro & outro cards** | Optional animated 3-second title cards (title, presenter, date) in your brand colors. |
+| **🎭 Camera styles** | Circle, rounded or side-panel camera, with a brand-colored border and filters (warm, B&W, high-contrast) plus a soft-focus edge effect. |
+| **🔏 Watermark & consent** | A burned-in watermark (name and timestamp), and an optional **"I have consent to record"** checkbox that must be ticked before recording starts. |
 
-## What is new in 1.1.0
+### ✂️ Review & Save
 
-**Fixed**
+- **Trim** with a frame-strip timeline and start and end handles, re-encoded right in the browser.
+- **🧠 Smart suggestions**: titles, 3–5 tags and chapter names worked out from the transcript with local
+  **TF-IDF keyword extraction**. Nothing leaves the device and no AI service is called.
+- **🖼️ Thumbnail designer**: pick any frame, add a styled title from three templates, and save it as the cover.
+- Title, description, tags, collection and category (Meeting, Training, Demo, Support, Other).
+- Sharing default: *Private* or *People in my organization*.
+- **📅 Record for a meeting**: lists today's Outlook calendar events and fills in the title, tags and attendees
+  (needs the optional Outlook connection).
 
-- *Screen recording recorded nothing inside Power Apps.* Root cause: the Power Apps player embeds the app in an iframe
-  that delegates `camera` and `microphone` but **not** `display-capture`, so `getDisplayMedia()` is refused by the
-  browser's permissions policy. Screen and Screen + Camera now record through a small **pop-out window** (see
-  [Screen recording inside Power Apps](#screen-recording-inside-power-apps)). The recorder itself was hardened too:
-  the display stream is recorded directly when nothing has to be drawn on it, the Web Worker ticker falls back to
-  page timers when it is blocked or silent for 500 ms, recording waits for the first real frame, a recorder that
-  produces no data is restarted on the next pipeline, the last chunk is flushed on stop, and an empty or undecodable
-  result is reported with the reason instead of being saved. Every stage is written to the operation log (`rec:`).
-- *Refreshing the app lost the library and the dashboard.* OneDrive is now the source of truth
-  (see [Persistence](#persistence-onedrive-is-the-source-of-truth)).
+### 📚 Library
 
-**New**
+- Grid or list view with thumbnails, duration, size, date, tags and a **sync status badge** (Cloud · Local only ·
+  Uploading · Failed + Retry).
+- Instant **search** across titles, tags, collections and **transcripts**.
+- Filters for category, tag, storage status, ⭐ **favorites** and 🔗 **recently shared**. Sort by date, duration or size.
+- **Multi-select bulk actions**: delete, add to a collection, download, open in OneDrive.
+- **Drag & drop import**: drop any video file onto the library to bring it in.
+- **🎶 Playlists**: ordered playlists that play back to back with auto-advance. Share one as a formatted list of links.
+- **💬 Video replies**: record a reply to any recording. The player shows the full reply thread.
 
-- Trim before saving (timeline with frame strip and two handles; the kept part is re-encoded with a progress bar).
-- Bookmarks: press `B` while recording, add a label; they become clickable chapters in the player.
-- Live captions / transcript (Web Speech API; toggle hidden where unsupported), saved with the recording,
-  searchable in the library, shown beside the player - click a line to seek.
-- Draw on the recording: pen and highlighter with colours, undo and clear (camera and screen + camera).
-- Soft-focus camera. This blurs the *edges* of the camera picture; it is **not** person segmentation / real
-  background blur (that needs an ML model, which was left out on purpose).
-- Library: favourites, collections, multi-select with bulk delete / add to collection / download, drag-and-drop
-  import, sort by duration and size.
-- Player: speed 0.5-2x, picture-in-picture, keys (`Space`, `J` `K` `L`, arrows, `F`), "Set thumbnail" from the
-  current frame.
-- Dashboard: 14-day activity chart, storage used against a budget, top tags, greeting with your first name.
-- First-run tour and a small celebration on the first save.
-- Per-user isolation, profile photo, sync status pill, company branding.
+### ▶️ Player
 
-## What it does
+- Playback speed 0.5×–2×, **picture-in-picture**, fullscreen.
+- YouTube-style keys: `Space`/`K` play and pause, `J`/`L` ±10 s, arrows ±5 s, `F` fullscreen, `<` `>` speed.
+- Chapter markers, a clickable transcript, and **timestamped notes** shown on the timeline.
+- **🎞️ GIF export**: turn a 5–15 second segment into an animated GIF for chats.
+- **"Use this frame as thumbnail"** in one click.
 
-| Area | Details |
-| --- | --- |
-| Record studio | Camera, Screen, or Screen + Camera (camera bubble, pick the corner, movable while recording). Camera and microphone pickers, system/tab audio, mic mute, quality presets (Compact 720p ~1 Mbps, HD 720p ~2.5 Mbps, Full HD 1080p ~4 Mbps), 3-2-1 countdown, pause/resume, live timer, live mic meter, automatic stop after a maximum length. Stopping the share from the browser bar ends and keeps the recording. |
-| Review & save | Preview player, title (auto "Recording yyyy-mm-dd HH:mm"), description, tags, category, sharing (Private / My organization). Save, Download or Discard. |
-| Library | Grid or list, thumbnail, duration, size, date, tags; search, filter by category / tag / storage status, sort. Status badge per item: Cloud, Local only, Uploading, Failed (with Retry). Player with editable details, Download, Share, Delete. |
-| Share | Copy organization link (OneDrive share link), Share to Teams, Email (Outlook connector if added, otherwise a `mailto:` draft). |
-| Security & storage | OneDrive folder, keep-local-copy, local retention with clean-up, maximum upload size, required recording consent, burn-in watermark (name + date/time), share-link scope, local audit log with CSV export. |
-| Dashboard | Recordings, total minutes, storage used, this week, 14-day activity chart, storage budget, top tags, recent recordings. |
-| Diagnostics | Connector operations bound/missing, capture capabilities and permissions, platform, recording formats, current user, operation log, "Copy diagnostics". |
-| Import | "Import video" on every platform, "Record with device camera" where live capture is blocked. Both go through the same review / save / upload flow. |
+### 🔗 Share Sheet
 
-Keyboard: `R` start/stop, `P` pause, `B` bookmark, `Ctrl+K` quick actions, `1`-`5` pages, `?` shortcut list.
-In the player: `Space`/`K` play-pause, `J`/`L` 10 s back/forward, arrows 5 s, `F` fullscreen, `<` `>` speed.
+| Action | Details |
+|---|---|
+| **Share in OneDrive…** | Opens the file in OneDrive on the web, where OneDrive's own **Share** dialog offers the people picker, permissions and expiry. |
+| **Copy link** | A OneDrive sharing link created in **your** name: *Can view* or *Can edit*, for your organization. Your tenant's sharing policy always applies. |
+| **Share to Teams** | Opens Teams' share window with the link and title. |
+| **QR code** | Generated on the device, so you can open the video on a phone by scanning it. |
+| **Copy embed code** | An `<iframe>` snippet for pages that support embedding. |
+| **Email** | Sends from your own mailbox with the Outlook connector, or opens a `mailto:` draft. |
 
-## Deploy (one step)
+### ☁️ Open in OneDrive
 
-1. Copy the `video-recorder` folder to a Windows PC.
-2. Double-click **`Deploy.cmd`**.
-3. Sign in when the browser opens, then paste the **Environment ID** (the GUID after `/environments/` in the
-   make.powerapps.com URL).
+On every card, list row, in the player and in the bulk-action bar:
+**Open file in OneDrive** (OneDrive's web viewer) or **Open folder location**. The OneDrive address is worked out
+from your profile's `mySite`, the item's web URL, a share-link host or your UPN, then cached. Diagnostics shows
+which source was used.
 
-The script installs Node.js and the Power Platform CLI if they are missing, creates the code app, checks your
-connections (and opens the browser on the right page if the OneDrive connection does not exist yet), adds the data
-sources, builds, publishes, and puts a **"Video Recorder" shortcut on the desktop** (Edge app window when Edge is
-installed, otherwise a normal link).
+### 📊 Dashboard
 
-```powershell
-# optional parameters
-.\scripts\Deploy-VideoRecorder.ps1 -EnvironmentId <guid> -DisplayName 'Video Recorder' -SkipPrereqInstall -NoDesktopShortcut
-# branding (both optional): copies the logo to public\brand and sets the organisation name before the build
-.\scripts\Deploy-VideoRecorder.ps1 -LogoPath C:\Brand\company-logo.svg -BrandName 'Contoso'
+- A personal greeting with **your name and photo**.
+- Stat tiles: recordings, total minutes, cloud storage used, this week.
+- 📈 **14-day activity chart**, storage budget meter and **top tags**.
+- 🔥 **Recording streak**, **weekly goal** ring and milestone badges.
+- 🎉 A celebration on the first save, a **What's new** dialog after each update, and a first-run **guided tour**.
+
+### 🧹 Settings & Storage
+
+- OneDrive folder (default `/Apps/Video Recorder`), keep a local copy, local retention days with auto-cleanup.
+- Maximum upload size, default share-link scope, consent requirement and watermark.
+- **Cleanup assistant**: largest, oldest and **duplicate** recordings, with one-click delete or *keep only in cloud*.
+- **Branding studio**: logo upload, color pickers, live preview and reset to defaults.
+- **Activity log**: recorded, uploaded, shared, deleted and settings-changed events, with **CSV export**.
+
+### 🩺 Diagnostics
+
+A built-in health screen for admins and support:
+
+- Each connector operation: **bound** or **missing**.
+- Camera, microphone and display-capture availability, plus the iframe permissions policy.
+- Supported recording formats and the capture strategy in use.
+- Upload method and **last upload check** (byte-for-byte size match), plus a **Repair cloud copies** button.
+- Current user, data scope, build version, brand source and a live operation log.
+- **Copy diagnostics** puts it all on the clipboard for a support ticket.
+
+### ⌨️ Keyboard First
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| `R` | Start / stop recording | `Ctrl` + `K` | Command palette |
+| `P` | Pause / resume | `1`–`5` | Jump to page |
+| `B` | Drop a bookmark | `?` | Show all shortcuts |
+
+---
+
+## 🚀 Zero-Touch Deployment
+
+> **One file. One question. No app registration.**
+
+```text
+1. Copy the folder to a Windows PC
+2. Double-click  Deploy.cmd
+3. Enter your Environment ID   ← that's it
 ```
 
-Re-running the script updates the same app. Keep `power.config.json` and `.deploy-state\` - they link the folder to
-the published app. After deploying, share the app in make.powerapps.com; every user works with their own OneDrive.
+The **Environment ID** is the GUID after `/environments/` in the `make.powerapps.com` address bar.
 
-> **Never use a shared or service connection.** When you share the app, do **not** give users a shared connection:
-> each person must consent with their **own** account on first launch. Recordings, settings and the audit log are
-> stored in the OneDrive of whoever owns the connection - a shared connection would put everybody's recordings in one
-> person's OneDrive and show them to everyone.
+### What the script does for you
 
-## Connectors
+```mermaid
+flowchart LR
+    A[Deploy.cmd] --> B{Node.js & PAC CLI?}
+    B -- missing --> C[Install via winget / dotnet]
+    B -- present --> D[Sign in: pac auth]
+    C --> D
+    D --> E[Select environment]
+    E --> F[pac code init]
+    F --> G{OneDrive connection?}
+    G -- missing --> H[Open the browser on the<br/>right Connections page]
+    H --> G
+    G -- found --> I[pac code add-data-source]
+    I --> J[npm install + build]
+    J --> K[pac code push]
+    K --> L[🖥️ Desktop shortcut<br/>Edge app window]
+```
 
-| Connector | API name | Needed | Used for |
-| --- | --- | --- | --- |
-| OneDrive for Business | `shared_onedriveforbusiness` | Required for cloud storage | Upload video + metadata, list, download, delete, share links |
-| Office 365 Users | `shared_office365users` | Optional | Your name and email (owner, watermark); `mySite` for "Open in OneDrive" |
-| Office 365 Outlook | `shared_office365` | Optional | E-mail from the share sheet; today's meetings on the Record page |
+- ✅ Installs **Node.js LTS** and the **Power Platform CLI** if they're missing.
+- ✅ Signs you in and selects the environment.
+- ✅ Checks your connections and **opens the exact page** to create any that are missing (OAuth sign-in can't be
+  scripted, so this is the one click it needs from you).
+- ✅ Builds, publishes and **updates the same app in place** on later runs.
+- ✅ Recovers from common `pac` problems: `ApplicationDisplayNameIsInUse`, a UTF-8 BOM in `power.config.json`, and
+  code-generation type errors.
+- ✅ Creates a **"Video Recorder" desktop shortcut** that opens the app in a clean Edge app window.
 
-Without OneDrive the app still works, in Local mode.
+### Optional parameters
 
-### Storage layout
+```powershell
+.\scripts\Deploy-VideoRecorder.ps1 -EnvironmentId <guid> -DisplayName 'Video Recorder'
+.\scripts\Deploy-VideoRecorder.ps1 -SkipPrereqInstall -NoDesktopShortcut
+.\scripts\Deploy-VideoRecorder.ps1 -LogoPath C:\Brand\logo.svg -BrandName 'Contoso'
+```
 
-For each recording, in the folder from Settings (default `/Apps/Video Recorder`, created automatically):
+> 💾 Keep `power.config.json` and `.deploy-state\` after the first run. They link the folder to the published app, so
+> the next run updates it instead of creating a new one. To upgrade, extract a new release **over** the old folder.
 
-- `<id>.webm` or `<id>.mp4` - the video
-- `<id>.json` - a sidecar with title, description, tags, category, sharing, duration, size, MIME type, owner, creation
-  time, the OneDrive file id and a small base64 JPEG thumbnail
+### Requirements
 
-Next to them: `library.json` (index of all recordings, no thumbnails), `settings.json`, `audit.json` and
-`brand/logo.<ext>` (only if you upload a logo in Settings).
+- Windows 10/11 with PowerShell 5.1+ for the deploy script.
+- A Power Platform environment with **code apps enabled**.
+- Power Apps licenses for users. Code apps and their connectors may need **premium** licensing in your tenant.
 
-### Persistence: OneDrive is the source of truth
+---
 
-When the OneDrive connector is bound, nothing important lives only in the browser:
+## 🔌 Connectors
 
-1. On start (and on **Refresh**) the app reads `library.json` by path and shows the library immediately, then lists
-   the folder and reconciles it with the `<id>.json` sidecars (new files appear, deleted ones disappear, thumbnails
-   come from the sidecars).
-2. `library.json` is rewritten after every save, edit and delete. If listing the folder does not work in a tenant
-   (operation missing or named differently), the index alone keeps the library complete.
-3. Listing tries several routes - folder id from `GetFileMetadataByPath` / `GetFolderMetadataByPath` then
-   `ListFolder(V2)`, list-by-path, a walk from the root folder - follows paging and accepts both `{ value: [] }` and
-   plain arrays. Diagnostics shows which route was used.
-4. Playback and Download fetch the video from OneDrive on demand and cache it (memory, IndexedDB).
-5. Settings and the audit log are written to `settings.json` / `audit.json` (debounced) and read back on start.
-6. The pill in the top bar shows **Synced / Syncing / Offline / Sync error** (details in the tooltip and in
-   Settings). On an error the local copy stays visible - the library is never silently emptied.
+| Connector | API name | Required? | Used for |
+|---|---|---|---|
+| **OneDrive for Business** | `shared_onedriveforbusiness` | ✅ For cloud storage | Upload video and metadata, list, download, delete, share links |
+| **Office 365 Users** | `shared_office365users` | Optional | Name, email and photo; `mySite` for *Open in OneDrive* |
+| **Office 365 Outlook** | `shared_office365` | Optional | Email sharing; *Record for a meeting* calendar prefill |
 
-In Local mode (no connectors) everything stays in IndexedDB / localStorage as before. Changing the folder in Settings
-only affects new recordings; existing files are not moved.
+Without any connector the app still runs fully in **Local mode**, keeping everything on the device.
 
-### Each user sees only their own data
+---
 
-The signed-in user comes from the Power Apps context (`getContext().user`: object id, UPN, name), with Office 365
-Users `MyProfile` as fallback; the photo comes from `UserPhoto` when that connector is added (initials otherwise).
-Every recording, sidecar, index entry and audit entry carries `ownerId` / `ownerUpn`. Local data is separated per
-user (IndexedDB database and localStorage keys are named `vr-<objectId>`), and only entries whose owner matches are
-shown. Files without an owner (written by v1.0.0) are adopted only when they are found in the user's own OneDrive
-folder. Diagnostics shows the current user id and the data scope.
+## 🏗️ Architecture
 
-## Screen recording inside Power Apps
+```mermaid
+flowchart TB
+    subgraph Browser["Power Apps player (iframe)"]
+        UI[React UI<br/>Dashboard · Record · Library · Settings · Diagnostics]
+        REC[Recorder engine<br/>MediaRecorder · canvas compositor · WebAudio mixer]
+        LIB[Library service<br/>sync · cache · retention]
+        CON[Connector layer<br/>operation discovery · binary fix]
+        IDB[(IndexedDB<br/>per-user cache)]
+    end
+    POP[Pop-out capture window<br/>top-level, getDisplayMedia] -- postMessage + nonce --> REC
+    UI --> REC --> LIB
+    LIB --> IDB
+    LIB --> CON
+    CON -- "@microsoft/power-apps SDK<br/>user's own connections" --> OD[(OneDrive for Business<br/>/Apps/Video Recorder)]
+    CON --> O365[Office 365 Users / Outlook]
+```
 
-The Power Apps player does not let embedded apps capture the screen, so Screen and Screen + Camera use a pop-out:
+### Highlights under the hood
 
-1. **Start in pop-out window** opens a small window with the app's own address in capture mode (strategy A). Press
-   Start there and pick **Entire screen** or **another window** - not the Power Apps tab. On Stop the recording is
-   handed back (window message, checked with a one-time code) and the normal Review & save screen opens.
-2. If that window does not report ready within 8 seconds (the app address may not load outside the player), a
-   plain blank window is used instead (strategy B): the main app draws a small Start / Pause / Stop panel into it and
-   records through it. The strategy that worked is remembered, so the wait happens once.
-3. If no pop-out can be opened at all, record with the system tool (Windows: `Win`+`Alt`+`R` or the Snipping Tool,
-   Mac: `Shift`+`Cmd`+`5`) and use **Import video**.
+- **🔎 Operation discovery.** Connector operations are found by REST path, verb and normalized operation id in the
+  generated `dataSourcesInfo`, so differences in generated method names between `pac` versions don't break the app.
+- **🧬 The binary upload fix.** The Power Apps SDK sends a request body as raw `application/octet-stream` bytes only
+  when the parameter is marked `format: "binary"`, and the generated OneDrive schema doesn't mark it. Without this
+  fix, videos would be stored as base64 text, 4/3 of the real size. PowerCapture marks the parameter at runtime and
+  then **checks every upload byte for byte**. A test (`npm run test:upload`) runs the **real SDK executor** and
+  confirms the WebM header `1A 45 DF A3` goes out unchanged.
+- **☁️ OneDrive is the source of truth.** Each recording is stored as `<id>.webm|mp4` plus an `<id>.json`
+  sidecar (metadata and thumbnail). Next to them sit `library.json` (a fast index), `settings.json`, `audit.json` and
+  `playlists.json`. A browser refresh, a new device or a cleared cache loses nothing. A **Synced / Syncing /
+  Offline / Error** pill shows the state.
+- **⏱️ A draw loop that keeps running.** The compositor's frame ticker falls back from a Blob worker to a bundled
+  worker, then an audio clock, then page timers, so recording continues while the tab is in the background.
 
-The main window shows "Recording in pop-out window..." with the live timer and **Bring pop-out to front**. Allow
-pop-ups for `apps.powerapps.com` (and the app's own address) if the browser blocks the window. Camera-only
-recording never needs the pop-out.
+### Project layout
 
-## Branding
+```text
+video-recorder/
+├── Deploy.cmd                      # double-click entry point
+├── scripts/Deploy-VideoRecorder.ps1
+├── src/
+│   ├── App.tsx / CaptureApp.tsx    # main shell / pop-out capture app
+│   ├── pages/                      # Dashboard, Record, Library, Settings, Diagnostics
+│   ├── components/                 # Player, ShareSheet, Teleprompter, ThumbDesigner, Playlists, ...
+│   ├── services/                   # recorder, library, cloud, connector, binaryfix, identity, ...
+│   ├── lib/                        # store, settings, audit, smart (TF-IDF), onedriveUrl, qr, brand, ...
+│   └── brand/                      # brand.json + logo files, compiled into the bundle
+└── tests/                          # unit tests + real-SDK upload proof
+```
 
-The brand is **compiled into the app** - nothing has to be fetched at run time for the right name, colours and logo.
-The app contains **no** official company logo; supply your organisation's own artwork:
+---
 
-| File in `src/brand/` | Used for |
-| --- | --- |
-| `logo.svg` or `logo.png` | Navigation header, dashboard, tour, title cards, Settings preview, capture pop-out |
-| `logo-mark.svg` or `logo-mark.png` (optional) | Compact mark: collapsed navigation and the phone top bar (falls back to the logo) |
-| `brand.json` | `{ "orgName", "appName", "primary", "primaryDark", "accent", "footerText" }` |
+## 🔐 Security & Privacy
 
-- **Use the official files.** Download the brand-approved logo (SVG preferred) and the exact colour values from your
-  company's brand portal. The shipped `logo.svg` / `logo-mark.svg` are **placeholders**: a plain rounded square in the
-  brand colour with the letters "PNC" in a generic bold font. They are not the official mark and do not imitate it.
-  The colour values in `brand.json` are approximations - replace both.
-- **Dropping in the official logo:** replace `src/brand/logo.svg` (or delete it and add `logo.png`), optionally
-  `logo-mark.svg`, then redeploy - or run the deploy script with `-LogoPath <file>` and `-BrandName <name>`, which
-  does the same before the build. Keep the files small (they are inlined into the script).
-- Optional overrides, never required: `public/brand/override.json` (empty by default) may contain any `brand.json`
-  key plus `"logo"` / `"logoMark"` file names in the same folder, to change the brand of an already built app; and
-  **Settings > Branding** lets a user upload a logo (stored in their own OneDrive under `<folder>/brand/`) and pick
-  colours, with *Reset to packaged defaults*. Diagnostics > Branding names the source in use.
-- The theme is derived from `brand.json`: navigation, hero, primary buttons, the record button, active states,
-  charts and focus rings. Text on the brand colour switches between white and dark by WCAG contrast, and the colours
-  are adjusted where they are used as text on the light or the dark theme. Delete `brand.json` for the neutral theme.
-- The name appears as "<orgName> Video Recorder" in the navigation, the dashboard, the tour, the pop-out, title
-  cards, share emails and the browser title. Optional: start the burn-in watermark with "<orgName> internal".
+- 🪪 **No app registration and no secrets.** The app holds no credentials. It acts only through connections each
+  user creates and consents to.
+- 👤 **Per-user isolation.** Every recording, sidecar, index entry and audit entry is stamped with the owner's
+  object id. Local caches are separate for each user (`vr-<objectId>`), and only your own items are shown.
+- ⚠️ **Never share a connection.** When you share the app, every user must sign in with **their own** account. A
+  shared connection would put everyone's recordings in one person's OneDrive.
+- 🔗 **Links follow your tenant policy.** Sharing links are created in the user's name, so your organization's
+  sharing restrictions, DLP and retention policies keep applying.
+- ✅ **Consent and watermark** options for regulated recording scenarios.
+- 🧾 **An activity log** of every record, upload, share and delete, exportable to CSV.
+- 🧹 **Local retention**: device copies are cleaned up automatically once they're safe in the cloud.
 
-## Mobile (Power Apps mobile app, phones and tablets)
+---
 
-The layout adapts down to 360 px: below 768 px the navigation rail becomes a bottom tab bar, tap targets are at least
-44 px, safe areas (notch / home indicator) are respected, and nothing depends on hover.
+## 🎨 Branding
 
-| Feature | Phone / tablet |
-| --- | --- |
-| Camera recording | Yes, when the webview exposes `getUserMedia`. Front / Back switch, portrait and landscape. |
-| Screen and Screen + Camera | **No.** iOS, Android and the mobile webviews have no `getDisplayMedia`. The two modes are hidden and a note explains why. |
-| Record with device camera | Yes. Opens the phone's own camera app (`<input type="file" accept="video/*" capture>`); use it when live recording is blocked. Duration and thumbnail are read from the returned file. |
-| Import video | Yes, any video from the device. |
-| Review, save, upload | Yes. The maximum-upload setting is enforced: larger videos stay on the device with a clear message. Phone videos are often 100+ MB per minute - use the device camera's lower quality setting or raise the limit. |
-| Library, playback, edit, delete | Yes (playback inline). |
-| Share | Copy link and Email as on desktop. Teams share is shown as a normal link (pop-ups are blocked on phones). |
-| Settings, audit log, diagnostics | Yes. Diagnostics shows the platform and whether screen recording is available. |
+Make it yours in minutes. The brand is **compiled into the bundle**, so nothing is fetched at run time:
 
-Platform limits to know:
+| File (`src/brand/`) | Purpose |
+|---|---|
+| `logo.svg` / `logo.png` | Navigation header, dashboard, tour, title cards, pop-out |
+| `logo-mark.svg` (optional) | Compact mark for the collapsed navigation and the phone top bar |
+| `brand.json` | `orgName`, `appName`, `primary`, `primaryDark`, `accent`, `footerText` |
 
-- No screen recording on phones and tablets (operating-system restriction).
-- Phones pause the camera when the app goes to the background or the screen locks. Keep the app open while recording.
-- System/tab audio capture does not exist on mobile.
-- Local copies live in the webview's storage; the operating system may clear it when the device runs low on space.
-  The cloud copy is the durable one.
-- Keyboard shortcuts need a hardware keyboard.
+The theme (navigation, buttons, charts, focus rings, record button) is derived from `brand.json`. Text on the
+brand color automatically picks white or dark for **WCAG contrast**. Users can also override the logo and colors in
+**Settings → Branding**; their choices are stored in their own OneDrive.
 
-## Requirement assumptions - please confirm
+> Only use logos and colors you're authorized to use. The bundled logo files are neutral placeholders.
 
-The original requirements email ("Request: Video Recording Application for T...") was **only partly readable**.
-Five bullets were visible; only some lead-ins could be read. Everything below is an interpretation:
+---
 
-| Bullet in the email | Readable? | What was built |
-| --- | --- | --- |
-| 1. **Video Recording** | Lead-in readable, text not | Camera / screen / screen + camera recording with device selection and quality presets |
-| 2. **Recording ...** | Partly ("Recording" + unreadable word) | Assumed "Recording controls / management": countdown, pause, resume, stop, timer, max length, review and save |
-| 3. (unreadable) | No | **Inferred:** a searchable library with playback and metadata |
-| 4. (unreadable) | No | **Inferred:** sharing (organization link, Teams, email) |
-| 5. **Security & Storage** | Lead-in readable, text not | OneDrive storage in the user's own account, consent, watermark, retention, upload limit, share scope, audit log |
+## 📱 Mobile
 
-The audience ("for T...") could not be read either; the app is not tied to a specific team or product. Bullets 3 and 4
-are guesses and bullet 2 is half a guess - if the email asked for something else (for example transcription,
-Teams-meeting recording, SharePoint storage, approval steps or a retention policy enforced by IT), that is **not** in
-this version. Mobile support, zero-touch deployment and "no app registration" were stated separately and are covered.
+Works in the **Power Apps mobile app** and in mobile browsers:
 
-## Troubleshooting
+- A responsive layout down to **360 px**, with a bottom tab bar, 44 px touch targets and safe-area support.
+- **Camera recording** with a front/back switch and portrait support.
+- **Record with device camera**: a fallback that uses the phone's camera app when live capture is blocked.
+- **Import video** from the gallery.
+- Library, player, sharing, QR codes, playlists and settings all work by touch.
+- Phones don't allow web apps to capture the screen, so the Screen modes are hidden there.
 
-- **Screen recording inside Power Apps.** Uses the pop-out window described above; Diagnostics shows the frame's
-  permissions for camera, microphone and screen capture and which capture strategy was used.
-- **Still the old version after an update.** Hard refresh (`Ctrl`+`F5`) or close and reopen the app; check the
-  version badge in the top bar or Diagnostics > Build.
-- **"Nothing was recorded".** The message contains the reason and technical details; the same lines are in the
-  operation log (`rec:`). Pick "Entire screen" or another window and try again.
-- **"The browser could not check this recording".** The file is kept. Press **Check again** (it is also retried when
-  the window becomes visible), **Save anyway**, or **Download raw file** and open it in another player.
-- **Library empty or "Sync error" after a refresh.** Open Diagnostics: "Last sync" shows how the folder was read and
-  why a route failed. Press **Copy diagnostics** and send the text.
-- **Captions do not appear.** Live captions need the browser's speech service (Edge / Chrome, online). The toggle is
-  hidden where the browser has none.
-- **Camera or microphone blocked inside Power Apps.** The app runs in an iframe of the Power Apps player; if
-  that frame does not pass the permission through, the browser never asks. The app detects this and shows
-  **Open in its own window**. Note: in that separate window the Power Apps connection bridge may be unavailable, and
-  the browser keeps a separate local store for it - record there, press **Download**, and bring the file back with
-  **Import video** inside the app. On phones use **Record with device camera**.
-- **"Screen sharing was not started".** The share dialog was cancelled. Press Record again and choose a screen, window
-  or tab. Tick "Share audio" there to capture system/tab audio.
-- **Upload fails or the file is too large.** Recordings over the limit in Settings (default 100 MB) stay on the
-  device. Connector uploads send the whole file in one request (the connector has no chunked upload), so very large files can fail or time out;
-  lower the quality preset or the maximum length. Failed uploads keep the local copy and show **Retry**.
-- **Uploaded file does not play from OneDrive.** It was uploaded by a version before 1.2.1, which stored the base64
-  text instead of the video. Open **Diagnostics > Repair cloud copies** once. New uploads are sent as raw bytes and
-  checked; "Upload mechanism" and "Last upload check" in Diagnostics show what happened. If a check ever fails, the
-  corrupt cloud file is removed and the recording stays on the device - send **Copy diagnostics** to your
-  administrator. The mechanism is explained in `src/services/binaryfix.ts` and proven by `npm run test:upload`.
-- **Something is "Missing" in Diagnostics.** The connector was not added, or its operation is named differently in
-  your tenant. Re-run `Deploy.cmd`; if it stays missing, press **Copy diagnostics** and send the text. Operation
-  matching rules live in `OPS` in `src/services/connector.ts`.
-- **Share link fails.** Your organization's sharing policy may forbid the chosen scope (Settings > Share-link scope).
-- **Recording stutters or stops in a background window.** The draw loop uses a worker timer, or the audio clock when
-  workers are blocked, and keeps running; Diagnostics shows which one was used ("ticker ..." in the `rec:` lines). If
-  the browser discards the tab entirely (memory saver), exclude the site from tab sleeping.
-- **The teleprompter shows up in the video.** It is page content: if you share the window that shows it, it is
-  captured like anything else. Share another window or screen.
+---
 
-## Development
+## 🛠️ Development
 
 ```bash
 npm install
-npm run dev      # http://127.0.0.1:3000 - Local mode, no connectors
-npm run build    # tsc --noEmit && vite build
-npm test         # unit tests + upload proof (no browser, no tenant)
+npm run dev          # Local mode in the browser at http://127.0.0.1:3000
+npm run build        # type-check + production bundle
+npm test             # unit tests + real-SDK binary upload proof
 ```
 
-Development-only switches (compiled out of production builds):
+Development-only switches, which are **removed from production builds**:
 
-- `?fakecloud=1` - an in-memory fake OneDrive served by the Vite dev server replaces the connectors, so sync, reload
-  and sharing can be exercised without a tenant (`?fakecloud=nolist` also breaks folder listing, `nosite` hides `mySite`, `noanon` refuses anonymous links).
-- `?user=alice` - pretend to be another signed-in user; a user switcher appears in the top bar.
+| URL flag | Effect |
+|---|---|
+| `?fakecloud=1` | An in-memory "fake OneDrive" that behaves like the SDK on the wire |
+| `?user=alice` | Simulate different signed-in users to test per-user isolation |
+| `?nobinfix=1` | Turn off the binary fix to reproduce the base64-upload bug |
 
-| Path | Purpose |
-| --- | --- |
-| `src/services/connector.ts` | Discovers connector operations from `.power/schemas/appschemas/dataSourcesInfo.ts`, calls them through the SDK |
-| `src/services/cloud.ts` | OneDrive / Office 365 operations, binary encode / decode |
-| `src/services/library.ts` | Library state, IndexedDB + OneDrive sync, upload, share, retention |
-| `src/lib/onedriveUrl.ts`, `src/services/onedrive.ts` | OneDrive web addresses (pure builders + per-user base cache) |
-| `src/lib/smart.ts`, `src/services/playlists.ts` | Smart suggestions (TF-IDF); playlists |
-| `src/services/recorder.ts` | Capture, canvas compositing, audio mixing, MediaRecorder, bookmarks, captions, drawing, import |
-| `src/services/popout.ts`, `src/CaptureApp.tsx` | Screen capture through a pop-out window (strategies A and B) |
-| `src/services/identity.ts`, `src/lib/scope.ts` | Signed-in user, per-user storage scope |
-| `src/services/cloudstate.ts` | Settings and audit log in OneDrive |
-| `src/services/trim.ts`, `src/services/speech.ts` | Trim re-encode and joining of recording parts, Web Speech captions |
-| `src/lib/brand.ts`, `src/brand/*` | Branding: bundled brand.json and logo files, theme variables (`public/brand/override.json` = optional run-time override) |
-| `src/services/webm.ts`, `public/ticker.js` | WebM duration fix; same-origin timer worker for the draw loop |
-| `src/services/gif.ts`, `src/lib/qr.ts` | GIF export (gifenc), QR codes (qrcode-generator) - both run in the browser |
-| `src/components/Teleprompter.tsx`, `src/components/Delight.tsx` | Teleprompter overlay; What's new, tour, confetti |
-| `src/pages/*`, `src/components/*` | UI |
-| `src/styles.css` | All styling (no UI library, inline SVG icons) |
+**Tech stack:** React 19 · TypeScript 5 · Vite 7 · `@microsoft/power-apps` SDK · MediaRecorder · Canvas ·
+WebAudio · Web Speech API · IndexedDB · `qrcode-generator` · `gifenc`. All the CSS is hand-written: no UI kit and
+no icon packages.
 
-`src/generated` (created by `pac code add-data-source`) is excluded from type-checking and not imported.
+---
+
+## 🩺 Troubleshooting
+
+<details>
+<summary><b>Screen recording doesn't start</b></summary>
+
+Allow pop-ups for `apps.powerapps.com` and the app's own address. In the browser's share dialog, pick
+**Entire screen** or **another window**, not the Power Apps tab itself. As a last resort, record with
+`Win`+`Alt`+`R` or the Snipping Tool and use **Import video**.
+</details>
+
+<details>
+<summary><b>An upload says "Failed"</b></summary>
+
+The recording is safe on the device. Open **Diagnostics** to see the upload method and the last upload check,
+then press **Retry**. Recordings uploaded by older builds as base64 text can be fixed with **Repair cloud copies**.
+</details>
+
+<details>
+<summary><b>I still see the old version after redeploying</b></summary>
+
+Press **Ctrl+F5** or reopen the app. The version badge in the top bar shows the running build.
+</details>
+
+<details>
+<summary><b>"Open in OneDrive" opens the wrong place</b></summary>
+
+Add the **Office 365 Users** connection so the app can read your `mySite`. Diagnostics shows which source the
+OneDrive address came from.
+</details>
+
+<details>
+<summary><b>Large recordings don't upload</b></summary>
+
+Each file goes up in a single connector request, so very large files may be refused. The **Max upload size**
+setting keeps bigger files on the device with a clear message. Use the Compact preset for long sessions.
+</details>
+
+<details>
+<summary><b>A connector operation shows as "missing"</b></summary>
+
+Re-run `Deploy.cmd` so the connection is added as a data source, then click **Copy diagnostics** and check the
+operations listed for that connector.
+</details>
+
+---
+
+## 🗺️ Release History
+
+| Version | Highlights |
+|---|---|
+| **1.3.0** | Open in OneDrive (file and folder), a rebuilt share sheet, smart titles, thumbnail designer, playlists, meeting prefill, video replies, cleanup assistant |
+| **1.2.1** | Raw-byte OneDrive uploads (SDK binary fix), byte-for-byte upload check, Repair cloud copies |
+| **1.2.0** | Resolution-proof WebM screen recording, built-in branding, teleprompter, title cards, camera styles, QR, GIF export, notes, streaks |
+| **1.1.0** | Pop-out screen capture, OneDrive as source of truth, per-user isolation, trim, bookmarks, live captions, drawing, favorites, collections, bulk actions |
+| **1.0.0** | First release: camera, screen and screen + camera recording, library, sharing, zero-touch deploy, mobile layout |
+
+---
+
+<div align="center">
+
+### ⭐ If PowerCapture Studio saves you time, give the repo a star!
+
+<br/>
+
+**Created by Power of Automation — Kirolos**
+
+<sub>Built with ❤️ on Microsoft Power Platform</sub>
+
+</div>
