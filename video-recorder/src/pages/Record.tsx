@@ -4,6 +4,7 @@ import { downloadBlob, fmtDuration, fmtSize, newId, safeFileName, stamp } from '
 import { optionsStore, settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
+import { watermarkText } from '../lib/brand'
 import { confirmAsk, go } from '../lib/ui'
 import { cloudAvailable } from '../services/cloud'
 import { displayUser, libraryStore, saveCloudOnly, saveNewRecording, userStore } from '../services/library'
@@ -290,7 +291,7 @@ function Setup() {
         {speechSupported && <Switch label="Live captions & transcript" hint="Speech is turned into text by your browser's speech service and saved with the recording." checked={o.captions} disabled={!o.micOn} onChange={(v) => setO({ captions: v })} />}
         {usesCam && softFocusSupported && <Switch label="Soft-focus camera" hint="Blurs the edges of the camera picture so the surroundings are less visible." checked={o.softFocus} onChange={(v) => setO({ softFocus: v })} />}
         <Switch label="3-2-1 countdown" checked={s.countdown} onChange={(v) => settingsStore.set((x) => ({ ...x, countdown: v }))} />
-        {s.watermark && <p className="note"><Icon name="shield" size={15} />Watermark on: "{displayUser().name} · date and time" is burned into the video.</p>}
+        {s.watermark && <p className="note"><Icon name="shield" size={15} />Watermark on: "{watermarkText(displayUser().name)} · date and time" is burned into the video.</p>}
       </aside>
     </div>
   )

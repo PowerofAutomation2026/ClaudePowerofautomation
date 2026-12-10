@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Settings } from '../types'
 import { audit, auditStore, clearAudit, exportAuditCsv } from '../lib/audit'
 import { fmtDate } from '../lib/format'
@@ -11,10 +11,13 @@ import { bound } from '../services/connector'
 import { libraryStore, refreshLibrary, retentionCleanup, userStore } from '../services/library'
 import { Icon } from '../components/Icon'
 import { Empty, Switch } from '../components/common'
+import { BrandLogo, BrandName } from '../components/Brand'
+import { brandColors, brandStore, contrast, fullName, isHex, onColor, orgName, type BrandColors } from '../lib/brand'
+import { removeBrandLogo, uploadBrandLogo } from '../services/brandcloud'
 
 const LABELS: Partial<Record<keyof Settings, string>> = {
   folder: 'OneDrive folder', keepLocal: 'Keep local copy', retentionDays: 'Local retention (days)', maxUploadMb: 'Max upload size (MB)', requireConsent: 'Require recording consent',
-  watermark: 'Burn-in watermark', shareScope: 'Share-link scope', defaultSharing: 'Default sharing', displayName: 'Display name', storageBudgetGb: 'Storage budget (GB)', maxMinutes: 'Max length (min)', countdown: 'Countdown',
+  watermark: 'Burn-in watermark', watermarkOrg: 'Watermark organisation prefix', shareScope: 'Share-link scope', defaultSharing: 'Default sharing', displayName: 'Display name', storageBudgetGb: 'Storage budget (GB)', maxMinutes: 'Max length (min)', countdown: 'Countdown',
 }
 
 function change<K extends keyof Settings>(key: K, value: Settings[K]) {
@@ -31,6 +34,67 @@ function CommitInput({ id, value, onCommit, type = 'text', min, max, placeholder
   return <input id={id} className="input" type={type} min={min} max={max} value={draft} placeholder={placeholder} onChange={(e) => setDraft(e.target.value)} onBlur={() => onCommit(draft)} onKeyDown={(e) => { if (e.key === 'Enter') (e.target as HTMLInputElement).blur() }} />
 }
 const clampInt = (v: string, lo: number, hi: number, fallback: number) => { const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fallback }
+
+const COLOR_LABELS: Record<keyof BrandColors, string> = { primary: 'Primary', primaryDark: 'Primary (dark)', accent: 'Accent' }
+
+function Branding() {
+  const s = useStore(settingsStore)
+  const b = useStore(brandStore)
+  const [busy, setBusy] = useState(false)
+  const file = useRef<HTMLInputElement>(null)
+  const c = brandColors()
+  const custom = !!s.brandColors
+  const setColor = (k: keyof BrandColors, v: string) => {
+    if (!c || !isHex(v)) return
+    settingsStore.set((x) => ({ ...x, brandColors: { ...c, [k]: v } }))
+  }
+  const resetColors = () => { if (!custom) return; settingsStore.set((x) => ({ ...x, brandColors: null })); audit('settings changed', 'Brand colours', 'reset to the packaged defaults'); toast('Colours reset to the packaged defaults', 'ok') }
+  const upload = async (f: File | undefined) => {
+    if (!f) return
+    setBusy(true)
+    try { toast(`Logo saved to ${await uploadBrandLogo(f)}`, 'ok') }
+    catch (e) { toast(String((e as Error)?.message ?? e), 'err') }
+    finally { setBusy(false) }
+  }
+  const on = c ? onColor(c.primary, c.primaryDark) : '#ffffff'
+  const ratio = c ? Math.min(contrast(on, c.primary), contrast(on, c.primaryDark)) : 0
+  return (
+    <section className="card">
+      <div className="card-head"><h2><Icon name="sparkle" />Branding</h2><span className="hint">{b.source}{b.uploaded ? ' + your uploaded logo' : ''}{custom ? ' + your colours' : ''}</span></div>
+      <div className="brand-preview" aria-label="Brand preview">
+        <BrandLogo size={44} /><BrandName />
+        <span className="grow" />
+        <button className="btn primary" tabIndex={-1} aria-hidden="true">Primary button</button>
+        <button className="rec-btn" tabIndex={-1} aria-hidden="true"><span className="rec-btn-dot" /><span>Record</span></button>
+      </div>
+      {c && <p className="hint">Text on the brand colour is {on === '#ffffff' ? 'white' : 'dark'} - contrast <b className={ratio >= 4.5 ? 'contrast-ok' : 'contrast-bad'}>{ratio.toFixed(1)}:1</b> {ratio >= 4.5 ? '(passes WCAG AA)' : ratio >= 3 ? '(AA for large text only - pick a darker "Primary (dark)" for small text)' : '(too low - pick different colours)'}. Colours are adjusted automatically where they are used as text on the dark or light theme.</p>}
+      <div className="field-pair pad-top">
+        <div className="field">
+          <span className="label">Logo</span>
+          <div className="row gap6 wrap">
+            <input ref={file} type="file" accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void upload(f) }} />
+            <button className="btn" onClick={() => file.current?.click()} disabled={busy}><Icon name="upload" />{busy ? 'Saving…' : 'Upload logo'}</button>
+            {b.uploaded && <button className="btn" onClick={() => { removeBrandLogo(); toast('Using the packaged logo again', 'ok') }}>Use packaged logo</button>}
+          </div>
+          <span className="hint">Use your organisation's official, brand-approved logo file (SVG or PNG, up to 400 KB). {cloudAvailable ? 'It is stored in your own OneDrive under <folder>/brand and replaces the packaged logo for you.' : 'Local mode: it is kept in this browser.'} To change it for everyone, replace the files in <code>public/brand</code> and redeploy.</span>
+        </div>
+        <div className="field">
+          <div className="row between"><span className="label">Colours</span><button className="btn sm" onClick={resetColors} disabled={!custom}>Reset to packaged defaults</button></div>
+          {c ? (
+            <div className="color-row">
+              {(Object.keys(COLOR_LABELS) as (keyof BrandColors)[]).map((k) => (
+                <label key={k} className="color-field"><input type="color" value={c[k].length === 4 ? `#${c[k].slice(1).split('').map((x) => x + x).join('')}` : c[k].toLowerCase()} onChange={(e) => setColor(k, e.target.value)} aria-label={`${COLOR_LABELS[k]} colour`} /><span><b>{COLOR_LABELS[k]}</b><code>{c[k].toUpperCase()}</code></span></label>
+              ))}
+            </div>
+          ) : <p className="hint">No brand colours are packaged (public/brand/brand.json) - the neutral theme is used.</p>}
+          <span className="hint">Take the exact values from your brand guidelines; the packaged ones are approximations.</span>
+        </div>
+      </div>
+      {orgName() && <Switch label={`Start the watermark with "${orgName()} internal"`} hint={`Burned-in text becomes "${orgName()} internal · your name · date and time". Needs "Burn-in watermark" to be on.`} checked={s.watermarkOrg} disabled={!s.watermark} onChange={(v) => change('watermarkOrg', v)} />}
+      <p className="hint">Shown as "{fullName()}" in the navigation, the dashboard, the first-run tour, the capture pop-out, share emails and the browser title.</p>
+    </section>
+  )
+}
 
 export function SettingsPage() {
   const s = useStore(settingsStore)
@@ -49,7 +113,7 @@ export function SettingsPage() {
   }
   const cleanup = async () => { const n = await retentionCleanup(); toast(n ? `Removed ${n} local cop${n === 1 ? 'y' : 'ies'} (cloud copies kept)` : 'Nothing to clean up', 'ok') }
   const wipeLog = async () => {
-    if (await confirmAsk({ title: 'Clear the audit log?', message: 'All audit entries stored in this browser will be removed. Export a CSV first if you need a record.', confirmLabel: 'Clear log', danger: true })) clearAudit()
+    if (await confirmAsk({ title: 'Clear the audit log?', message: 'All of your audit entries will be removed. Export a CSV first if you need a record.', confirmLabel: 'Clear log', danger: true })) clearAudit()
   }
 
   return (
@@ -116,11 +180,13 @@ export function SettingsPage() {
         </section>
       </div>
 
+      <Branding />
+
       <section className="card">
         <div className="card-head">
           <h2><Icon name="list" />Audit log</h2>
           <div className="row gap6">
-            <span className="hint">{log.length} entr{log.length === 1 ? 'y' : 'ies'} · stored in this browser</span>
+            <span className="hint">{log.length} entr{log.length === 1 ? 'y' : 'ies'}{cloudAvailable ? ' · kept in your OneDrive' : ' · stored in this browser'}</span>
             <button className="btn sm" onClick={exportAuditCsv} disabled={!log.length}><Icon name="download" size={14} />Export CSV</button>
             <button className="btn sm danger-ghost" onClick={wipeLog} disabled={!log.length}>Clear</button>
           </div>

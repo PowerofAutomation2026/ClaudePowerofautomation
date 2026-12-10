@@ -4,6 +4,7 @@ import { audit } from '../lib/audit'
 import { copyText, downloadBlob, fmtDate, fmtDuration, fmtSize, safeFileName } from '../lib/format'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
+import { fullName } from '../lib/brand'
 import { confirmAsk, openRecording } from '../lib/ui'
 import { cloudAvailable, mailAvailable, sendMail } from '../services/cloud'
 import { isMobile } from '../services/recorder'
@@ -40,12 +41,12 @@ function SharePanel({ r }: { r: Recording }) {
     const list = to.trim()
     if (mailAvailable && list) {
       if (!/^[^\s@;,]+@[^\s@;,]+(\s*[;,]\s*[^\s@;,]+@[^\s@;,]+)*$/.test(list)) { toast('Enter one or more email addresses, separated by ";".', 'info'); return }
-      await sendMail(list, subject, `<p>I shared a recording with you: <b>${esc(r.title)}</b> (${fmtDuration(r.durationMs)}).</p>${r.description ? `<p>${esc(r.description)}</p>` : ''}<p><a href="${esc(url)}">Open the recording</a></p>`)
+      await sendMail(list, subject, `<p>I shared a recording with you: <b>${esc(r.title)}</b> (${fmtDuration(r.durationMs)}).</p>${r.description ? `<p>${esc(r.description)}</p>` : ''}<p><a href="${esc(url)}">Open the recording</a></p><p style="color:#6b7280;font-size:12px">Shared with ${esc(fullName())}</p>`)
       audit('shared', r.title, `emailed to ${list}`)
       toast(`Link emailed to ${list}`, 'ok')
       setTo('')
     } else {
-      window.location.href = `mailto:${list.replace(/[^\w.@;,+-]/g, '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(`${r.title}\n${url}`)}`
+      window.location.href = `mailto:${list.replace(/[^\w.@;,+-]/g, '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(`${r.title}\n${url}\n\nShared with ${fullName()}`)}`
       audit('shared', r.title, 'email draft opened')
     }
   })

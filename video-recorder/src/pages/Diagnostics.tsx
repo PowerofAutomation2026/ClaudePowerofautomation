@@ -11,6 +11,7 @@ import { cloudStateInfo } from '../services/cloudstate'
 import { libraryStore, refreshLibrary, userStore } from '../services/library'
 import { popoutStore, rememberedStrategy } from '../services/popout'
 import { scopeName } from '../lib/scope'
+import { brandStore, fullName } from '../lib/brand'
 import { canCamera, canScreen, isMobile, devicesStore, inIframe, MIME_CANDIDATES, needsPopout, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
 import { Icon } from '../components/Icon'
 
@@ -28,6 +29,7 @@ export function Diagnostics() {
   const user = useStore(userStore)
   const dev = useStore(devicesStore)
   const pop = useStore(popoutStore)
+  const brand = useStore(brandStore)
   const rec = useStore(recorderStore)
   const s = useStore(settingsStore)
   useSyncExternalStore(subscribeLog, logVersion, logVersion)
@@ -50,6 +52,7 @@ export function Diagnostics() {
     ['Data sources', dataSourceNames.join(', ') || 'none'],
     ['Current user', user.resolved ? `${user.name || '(no name)'}${user.upn ? ` <${user.upn}>` : ''} (from ${user.source})` : 'resolving…'],
     ['User id / local data scope', `${user.id || '-'} / ${scopeName()}`],
+    ['Branding', `${fullName()} - ${brand.source}; logo: ${brand.uploaded ? 'uploaded by you' : brand.packagedLogo ? 'packaged file' : 'none (neutral mark)'}`],
     ['Platform', `${isMobile ? 'Mobile (phone / tablet)' : 'Desktop'} · ${navigator.maxTouchPoints > 0 ? 'touch' : 'no touch'} · ${window.innerWidth}×${window.innerHeight}`],
     ['Screen recording (getDisplayMedia)', canScreen ? 'available' : 'NOT available - camera, device-camera and import only'],
     ['Live camera (getUserMedia)', canCamera ? 'available' : 'NOT available - use "Record with device camera" / "Import video"'],

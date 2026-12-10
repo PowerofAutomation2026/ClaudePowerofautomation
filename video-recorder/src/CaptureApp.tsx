@@ -4,6 +4,7 @@
  * and posts the finished recording back to `window.opener`.
  */
 import { useEffect, useRef, useState } from 'react'
+import { adoptBrand, fullName, type Brand, type BrandColors } from './lib/brand'
 import type { CapturePayload } from './lib/dev'
 import { downloadBlob, fmtDuration, fmtSize } from './lib/format'
 import { DEFAULT_SETTINGS, optionsStore, settingsStore } from './lib/settings'
@@ -13,6 +14,7 @@ import {
 } from './services/recorder'
 import { Icon } from './components/Icon'
 import { StreamView, Toasts } from './components/common'
+import { BrandLogo, BrandName } from './components/Brand'
 
 const opener = (): Window | null => { try { return window.opener && window.opener !== window ? (window.opener as Window) : null } catch { return null } }
 
@@ -26,13 +28,14 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
   // Take over the options of the main window (nothing is read from or written to this window's own settings).
   useEffect(() => {
     engineOverrides.watermarkName = p.watermark
-    document.title = 'Video Recorder - screen capture'
-    settingsStore.set({ ...DEFAULT_SETTINGS, theme: p.theme, countdown: p.countdown, maxMinutes: p.maxMinutes, requireConsent: false, watermark: !!p.watermark })
+    document.title = `${fullName()} - screen capture`
+    settingsStore.set({ ...DEFAULT_SETTINGS, brandColors: settingsStore.get().brandColors, theme: p.theme, countdown: p.countdown, maxMinutes: p.maxMinutes, requireConsent: false, watermark: !!p.watermark })
     optionsStore.set((o) => ({ ...o, mode: p.mode, micOn: p.micOn, micId: p.micId, cameraId: p.cameraId, systemAudio: p.systemAudio, corner: p.corner, quality: p.quality, captions: p.captions, softFocus: p.softFocus }))
     const onMsg = (e: MessageEvent) => {
-      const d = e.data as { vr?: string; type?: string; cmd?: string } | null
+      const d = e.data as { vr?: string; type?: string; cmd?: string; brand?: { packaged: Brand; logo: string; colors: BrandColors | null } } | null
       if (!d || d.vr !== p.nonce || e.source !== opener()) return
-      if (d.type === 'ack') { setSent('done'); setTimeout(() => window.close(), 150) }
+      if (d.type === 'hello' && d.brand?.packaged) { adoptBrand(d.brand); document.title = `${fullName()} - screen capture` }
+      else if (d.type === 'ack') { setSent('done'); setTimeout(() => window.close(), 150) }
       else if (d.type === 'cmd' && d.cmd === 'stop') void stopRecording()
       else if (d.type === 'cmd' && d.cmd === 'pause') togglePause()
     }
@@ -60,7 +63,7 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
   const r = result.current
   return (
     <div className="capture">
-      <header><span className="brand-mark"><span /></span><b>Video Recorder</b><span className="pill">Screen capture</span></header>
+      <header><BrandLogo size={30} /><BrandName /><span className="pill">Screen capture</span></header>
       {rec.phase === 'idle' && (
         <div className="capture-body">
           <h1>{p.mode === 'both' ? 'Record screen + camera' : 'Record your screen'}</h1>

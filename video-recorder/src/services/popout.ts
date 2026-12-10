@@ -20,6 +20,7 @@ import { lsGet, lsSet } from '../lib/scope'
 import { optionsStore, settingsStore } from '../lib/settings'
 import { createStore } from '../lib/store'
 import { toast } from '../lib/toast'
+import { brandColors, brandStore, fullName, onColor, watermarkText } from '../lib/brand'
 import { displayUser } from './identity'
 import { acceptResult, cancelRecording, consentStore, effectiveMode, recorderStore, setRecorder, startRecording, stopRecording, togglePause, type RecResult } from './recorder'
 
@@ -61,7 +62,7 @@ function onMessage(e: MessageEvent) {
     ready = true
     clearTimeout(handshake)
     set({ stage: 'waiting', strategy: 'A' })
-    try { popup.postMessage({ vr: nonce, type: 'hello' }, '*') } catch { /* ignore */ }
+    try { const b = brandStore.get(); popup.postMessage({ vr: nonce, type: 'hello', brand: { packaged: b.packaged, logo: b.uploaded ? b.logo : '', colors: brandColors() } }, '*') } catch { /* ignore */ }
   } else if (d.type === 'state') {
     const active = d.phase === 'recording' || d.phase === 'paused' || d.phase === 'countdown' || d.phase === 'starting' || d.phase === 'stopping'
     set({ stage: active ? 'recording' : 'waiting', phase: String(d.phase), elapsedMs: Number(d.elapsedMs) || 0 })
@@ -98,7 +99,7 @@ function payload(): CapturePayload {
   const mode = effectiveMode(o.mode)
   return {
     nonce, mode: mode === 'both' ? 'both' : 'screen', micOn: o.micOn, micId: o.micId, cameraId: o.cameraId, systemAudio: o.systemAudio, corner: o.corner, quality: o.quality,
-    watermark: s.watermark ? displayUser().name : null, countdown: s.countdown, maxMinutes: s.maxMinutes, captions: o.captions, softFocus: o.softFocus, theme: s.theme,
+    watermark: s.watermark ? watermarkText(displayUser().name) : null, countdown: s.countdown, maxMinutes: s.maxMinutes, captions: o.captions, softFocus: o.softFocus, theme: s.theme,
   }
 }
 
@@ -189,20 +190,24 @@ async function hostCapture(w: Window) {
   log('popout: hosted capture window ready (strategy B)')
   const dark = settingsStore.get().theme === 'dark'
   const el = <K extends keyof HTMLElementTagNameMap>(tag: K, css: string, text = ''): HTMLElementTagNameMap[K] => { const n = doc!.createElement(tag); n.style.cssText = css; if (text) n.textContent = text; return n }
-  doc.title = 'Video Recorder - screen capture'
+  const bc = brandColors(), bs = brandStore.get()
+  doc.title = `${fullName()} - screen capture`
   doc.body.style.cssText = `margin:0;font:15px/1.5 "Segoe UI",system-ui,sans-serif;background:${dark ? '#0f1220' : '#f3f5fb'};color:${dark ? '#eef0f8' : '#1a1d2b'};display:flex;min-height:100vh`
   doc.body.textContent = ''
   const box = el('div', 'margin:auto;padding:28px;max-width:420px;text-align:center')
+  const head = el('div', 'display:flex;align-items:center;justify-content:center;gap:10px;margin:0 0 18px;font-weight:700')
+  if (bs.logo) { const img = el('img', 'height:36px;max-width:140px;object-fit:contain'); img.src = bs.logo; img.alt = `${fullName()} logo`; head.append(img) }
+  head.append(el('span', '', fullName()))
   const h = el('h1', 'font-size:20px;margin:0 0 8px', 'Screen recording')
-  const hint = el('p', 'margin:0 0 18px;opacity:.8', 'Press Start, then pick "Entire screen" or another window (not this small window). The recording is sent straight back to Video Recorder.')
+  const hint = el('p', 'margin:0 0 18px;opacity:.8', 'Press Start, then pick "Entire screen" or another window (not this small window). The recording is sent straight back to the main window.')
   const timer = el('div', 'font:600 34px/1.2 "Segoe UI",system-ui,sans-serif;font-variant-numeric:tabular-nums;margin:6px 0 16px;display:none', '00:00')
   const btnCss = 'font:600 15px "Segoe UI",system-ui,sans-serif;padding:12px 22px;border-radius:999px;border:0;cursor:pointer;margin:4px;min-height:44px'
-  const start = el('button', `${btnCss};background:#e5484d;color:#fff`, 'Start recording')
+  const start = el('button', `${btnCss};background:${bc ? bc.primary : '#e5484d'};color:${bc ? onColor(bc.primary) : '#fff'}`, 'Start recording')
   const pause = el('button', `${btnCss};background:${dark ? '#2a2f45' : '#dfe3f0'};color:inherit;display:none`, 'Pause')
   const stop = el('button', `${btnCss};background:#e5484d;color:#fff;display:none`, 'Stop')
   const status = el('p', 'margin:14px 0 0;opacity:.75;min-height:1.5em', '')
   status.setAttribute('aria-live', 'polite')
-  box.append(h, hint, timer, start, pause, stop, status)
+  box.append(head, h, hint, timer, start, pause, stop, status)
   doc.body.append(box)
   set({ stage: 'waiting', strategy: 'B' })
 

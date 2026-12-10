@@ -8,6 +8,8 @@ import { libraryStore, userStore } from '../services/library'
 import { canScreen } from '../services/recorder'
 import { Icon, type IconName } from '../components/Icon'
 import { Empty, StatusBadge, Thumb } from '../components/common'
+import { BrandLogo } from '../components/Brand'
+import { brandStore, fullName } from '../lib/brand'
 
 function Tile({ icon, label, value, sub, tone }: { icon: IconName; label: string; value: string; sub: string; tone: string }) {
   return (
@@ -23,6 +25,7 @@ function Tile({ icon, label, value, sub, tone }: { icon: IconName; label: string
 export function Dashboard() {
   const lib = useStore(libraryStore)
   const user = useStore(userStore)
+  const brand = useStore(brandStore)
   const budgetGb = useStore(settingsStore).storageBudgetGb
   const stats = useMemo(() => {
     const items = lib.items
@@ -67,6 +70,7 @@ export function Dashboard() {
     <div className="page">
       <section className="hero card">
         <div className="hero-text">
+          {(brand.logo || brand.packaged.orgName) && <div className="hero-brand"><BrandLogo size={30} /><span>{fullName()}</span></div>}
           <h1>{hello}{first ? `, ${first}` : ''}</h1>
           <p>{canScreen ? 'Record your camera, your screen, or both.' : 'Record with your camera or bring in a video.'} Recordings are saved to {cloudAvailable ? 'your OneDrive and kept on this device' : 'this device'}, ready to share.</p>
           <div className="hero-actions">

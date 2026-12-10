@@ -5,6 +5,8 @@ import { createStore, useStore } from '../lib/store'
 import { go } from '../lib/ui'
 import type { Page } from '../types'
 import { Icon, type IconName } from './Icon'
+import { BrandLogo } from './Brand'
+import { brandStore, fullName } from '../lib/brand'
 
 const confettiStore = createStore(0)
 /** Confetti - once per user, on their first save. */
@@ -36,13 +38,14 @@ export function Confetti() {
 }
 
 const STEPS: { icon: IconName; title: string; text: string; page: Page }[] = [
-  { icon: 'record', title: 'Record in one click', text: 'Camera, screen, or screen with a camera bubble. Press R anywhere to start, P to pause, B to drop a bookmark.', page: 'record' },
+  { icon: 'record', title: 'Record in one click', text: 'Record in one click: camera, screen, or screen with a camera bubble. Press R anywhere to start, P to pause, B to drop a bookmark.', page: 'record' },
   { icon: 'scissors', title: 'Polish before you save', text: 'Trim the start and end, draw on the picture while recording, and let live captions build a searchable transcript.', page: 'record' },
   { icon: 'library', title: 'Everything in your library', text: 'Recordings live in your own OneDrive, so they are there on every device. Star favourites, group them in collections, search what was said.', page: 'library' },
   { icon: 'shield', title: 'Private by default', text: 'Only you see your recordings. Share one with an organization link, to Teams or by email when you decide to.', page: 'settings' },
 ]
 export function Tour() {
   const toured = useStore(settingsStore).toured
+  const brand = useStore(brandStore)
   const [i, setI] = useState(0)
   if (toured) return null
   const done = () => { settingsStore.set((s) => ({ ...s, toured: true })); go('dashboard') }
@@ -51,8 +54,8 @@ export function Tour() {
   return (
     <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="tour-title">
       <div className="tour card">
-        <div className="tour-ic"><Icon name={st.icon} size={34} /></div>
-        <h2 id="tour-title">{st.title}</h2>
+        {i === 0 && brand.logo ? <div className="tour-logo"><BrandLogo size={64} /></div> : <div className="tour-ic"><Icon name={st.icon} size={34} /></div>}
+        <h2 id="tour-title">{i === 0 ? `Welcome to ${fullName()}` : st.title}</h2>
         <p>{st.text}</p>
         <div className="tour-dots" aria-label={`Step ${i + 1} of ${STEPS.length}`}>{STEPS.map((_, n) => <i key={n} className={n === i ? 'on' : ''} />)}</div>
         <div className="row between">

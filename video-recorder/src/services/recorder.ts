@@ -16,6 +16,7 @@ import { log } from '../lib/oplog'
 import { optionsStore, settingsStore } from '../lib/settings'
 import { createStore } from '../lib/store'
 import { toast } from '../lib/toast'
+import { watermarkText } from '../lib/brand'
 import { displayUser } from './identity'
 import { speechSupported, startSpeech } from './speech'
 
@@ -512,7 +513,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
   }
   const q = QUALITY[o.quality]
   stopPreview()
-  const watermark = engineOverrides.watermarkName !== undefined ? engineOverrides.watermarkName : st.watermark ? displayUser().name : null
+  const watermark = engineOverrides.watermarkName !== undefined ? engineOverrides.watermarkName : st.watermark ? watermarkText(displayUser().name) : null
   const s: Session = {
     mode: o.mode, host: start.host ?? null, screen: null, cam: null, mic: null, audioCtx: null, audioTrack: null, micGain: null, canvas: null, canvasTrack: null, soft: null, screenEl: null, camEl: null,
     output: null, recorder: null, plans: [], attempt: 0, chunks: [], bytes: 0, mime: '', ticker: null, watch: 0, acc: 0, segStart: 0, cancelled: false, finalized: false, width: q.w, height: q.h, ticks: 0, frames: 0,

@@ -14,6 +14,9 @@ import { addBookmark, effectiveMode, needsPopout, recorderStore, startRecording,
 import { optionsStore } from './lib/settings'
 import { toast } from './lib/toast'
 import { Confetti, Tour } from './components/Delight'
+import { BrandLogo, BrandName } from './components/Brand'
+import { brandStore } from './lib/brand'
+import { syncBrandLogo } from './services/brandcloud'
 import { Icon, type IconName } from './components/Icon'
 import { ConfirmHost, Modal, Toasts } from './components/common'
 import { PlayerModal } from './components/PlayerModal'
@@ -106,11 +109,12 @@ export default function App() {
   const settings = useStore(settingsStore)
   const user = useStore(userStore)
   const pop = useStore(popoutStore)
+  const brand = useStore(brandStore)
   const mainRef = useRef<HTMLElement>(null)
   const who = displayUser()
 
   // Who is signed in comes first: everything that is loaded afterwards is scoped to that person.
-  useEffect(() => { void resolveUser().then(() => initLibrary()) }, [])
+  useEffect(() => { void resolveUser().then(() => initLibrary()).then(() => syncBrandLogo()) }, [])
   useEffect(() => { mainRef.current?.scrollTo({ top: 0 }) }, [ui.page])
 
   useEffect(() => {
@@ -146,14 +150,14 @@ export default function App() {
     try { const u = new URL(window.location.href); u.searchParams.set('user', id); window.history.replaceState(null, '', u) } catch { /* ignore */ }
     uiStore.set((s) => ({ ...s, openId: null }))
     applyUser({ id, upn: `${id}@contoso.example`, name: id.charAt(0).toUpperCase() + id.slice(1), source: 'dev user switcher' })
-    void initLibrary()
+    void initLibrary().then(() => syncBrandLogo())
   }
 
   return (
     <div className="shell">
       <a className="skip" href="#main">Skip to content</a>
       <nav className="rail" aria-label="Main">
-        <div className="brand"><span className="brand-mark"><span /></span><span className="brand-name">Video Recorder</span></div>
+        <div className="brand"><BrandLogo /><BrandName /></div>
         <ul>
           {NAV.map((n, i) => (
             <li key={n.key}>
@@ -166,12 +170,14 @@ export default function App() {
         </ul>
         <div className="rail-foot">
           <button className="nav" onClick={() => uiStore.set((s) => ({ ...s, shortcuts: true }))}><Icon name="keyboard" size={20} /><span>Shortcuts</span></button>
+          {brand.packaged.footerText && <div className="brand-foot">{brand.packaged.footerText}</div>}
           <div className="build">{__BUILD__}</div>
         </div>
       </nav>
 
       <div className="content">
         <header className="topbar">
+          <span className="top-brand"><BrandLogo kind="mark" size={30} /></span>
           <div className="top-title"><h1>{nav.label}</h1><p>{nav.sub}</p></div>
           <div className="top-right">
             {live && (

@@ -16,22 +16,34 @@
 .PARAMETER DisplayName        App display name.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 .PARAMETER NoDesktopShortcut  Don't create the "Video Recorder" desktop shortcut.
+.PARAMETER LogoPath           Optional. Your organisation's official logo file (.svg or .png). Copied to public\brand\logo.<ext> before the build.
+.PARAMETER BrandName          Optional. Organisation name shown in the app ("<BrandName> Video Recorder"). Written to public\brand\brand.json.
+                              Without -LogoPath / -BrandName the files already in public\brand are used as they are.
 
 .EXAMPLE
   ./scripts/Deploy-VideoRecorder.ps1
 .EXAMPLE
   ./scripts/Deploy-VideoRecorder.ps1 -EnvironmentId 00000000-0000-0000-0000-000000000000
+.EXAMPLE
+  ./scripts/Deploy-VideoRecorder.ps1 -LogoPath C:\Brand\company-logo.svg -BrandName 'Contoso'
 #>
 [CmdletBinding()]
 param(
   [string]$EnvironmentId,
   [string]$DisplayName = 'Video Recorder',
   [switch]$SkipPrereqInstall,
-  [switch]$NoDesktopShortcut
+  [switch]$NoDesktopShortcut,
+  [string]$LogoPath,
+  [string]$BrandName
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
+# Resolve a relative -LogoPath against the folder the script was started from, before changing directory.
+if ($LogoPath) {
+  if (-not (Test-Path -LiteralPath $LogoPath -PathType Leaf)) { throw "Logo file not found: $LogoPath" }
+  $LogoPath = (Resolve-Path -LiteralPath $LogoPath).Path
+}
 Set-Location $root
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
@@ -139,6 +151,8 @@ Save-ConfigBackup
 
 # ---------- 5. connectors ----------
 Step 'Wiring connectors (uses YOUR connections - no app registration)'
+Write-Host '    Every user signs in to the connectors with THEIR OWN account. Never use a shared or service connection:' -ForegroundColor Gray
+Write-Host '    recordings are stored in the OneDrive of whoever owns the connection, so a shared one would mix everybody''s data.' -ForegroundColor Gray
 $needed = @(
   @{ Label = 'OneDrive for Business (stores the recordings)';          Apis = @('shared_onedriveforbusiness'); Link = 'shared_onedriveforbusiness' },
   @{ Label = 'Office 365 Users (optional: your name on recordings)';   Apis = @('shared_office365users');      Link = 'shared_office365users'; Optional = $true },
@@ -210,6 +224,43 @@ foreach ($n in $needed) {
     elseif ($out -match '(?i)already') { Ok "$($n.Label): already added" }
     else { Warn "$($n.Label): could not add - $($out.Trim())" }
   }
+}
+
+# ---------- 5b. branding (optional) ----------
+$brandDir = Join-Path $root 'public\brand'
+if ($LogoPath -or $BrandName) {
+  Step 'Applying branding'
+  New-Item -ItemType Directory -Force -Path $brandDir | Out-Null
+  if ($LogoPath) {
+    $logoExt = [System.IO.Path]::GetExtension($LogoPath).ToLowerInvariant()
+    if ($logoExt -ne '.svg' -and $logoExt -ne '.png') { throw 'The logo must be an .svg or .png file.' }
+    # Remove the placeholder (and any earlier logo) so exactly one logo file is packaged. The mark falls back to the logo.
+    foreach ($old in @('logo.svg', 'logo.png', 'logo-mark.svg', 'logo-mark.png')) {
+      $oldPath = Join-Path $brandDir $old
+      if (Test-Path $oldPath) { Remove-Item $oldPath -Force }
+    }
+    Copy-Item -LiteralPath $LogoPath -Destination (Join-Path $brandDir ('logo' + $logoExt)) -Force
+    Ok "Logo copied to public\brand\logo$logoExt"
+  }
+  if ($BrandName) {
+    $brandJson = Join-Path $brandDir 'brand.json'
+    $brand = $null
+    if (Test-Path $brandJson) {
+      try { $brand = [System.IO.File]::ReadAllText($brandJson).TrimStart([char]0xFEFF) | ConvertFrom-Json } catch { $brand = $null }
+    }
+    if (-not $brand) {
+      $brand = New-Object PSObject
+      $brand | Add-Member -NotePropertyName appName -NotePropertyValue 'Video Recorder'
+      $brand | Add-Member -NotePropertyName footerText -NotePropertyValue ''
+      Warn 'public\brand\brand.json was missing or unreadable - created a new one without colours (the neutral theme is used until you add primary / primaryDark / accent).'
+    }
+    if ($brand.PSObject.Properties['orgName']) { $brand.orgName = $BrandName }
+    else { $brand | Add-Member -NotePropertyName orgName -NotePropertyValue $BrandName }
+    [System.IO.File]::WriteAllText($brandJson, ($brand | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+    Ok "Organisation name set to '$BrandName' in public\brand\brand.json"
+  }
+} elseif (Test-Path (Join-Path $brandDir 'brand.json')) {
+  Write-Host '    Branding: using the files already in public\brand (pass -LogoPath / -BrandName to change them).' -ForegroundColor Gray
 }
 
 # ---------- 6. build + publish ----------
@@ -335,5 +386,11 @@ if ($playUrl) {
 Write-Host "Or from https://make.powerapps.com/environments/$EnvironmentId/apps  (look for '$DisplayName')." -ForegroundColor Green
 Write-Host 'First launch: approve the connector consent prompts, then allow camera / microphone when the browser asks.' -ForegroundColor Gray
 Write-Host 'Phones and tablets: open the app from the Power Apps mobile app (camera recording, device-camera capture and import work there; screen recording does not).' -ForegroundColor Gray
-Write-Host 'Share the app with colleagues in make.powerapps.com - each person uses their own OneDrive connection.' -ForegroundColor Gray
+Write-Host 'Share the app with colleagues in make.powerapps.com - each person signs in with their OWN connections on first launch.' -ForegroundColor Gray
+Write-Host 'IMPORTANT: when sharing, do NOT give users a shared connection. Each user must consent with their own account, so that' -ForegroundColor Yellow
+Write-Host '           everyone sees and stores only their own recordings (in their own OneDrive).' -ForegroundColor Yellow
+if (Test-Path (Join-Path $root 'public\brand\logo.svg')) {
+  $logoText = [System.IO.File]::ReadAllText((Join-Path $root 'public\brand\logo.svg'))
+  if ($logoText -match 'PLACEHOLDER') { Write-Host 'Branding: the app still shows the PLACEHOLDER logo. Put your official logo in public\brand or re-run with -LogoPath <file>.' -ForegroundColor Yellow }
+}
 Write-Host 'Keep power.config.json and the .deploy-state folder - they link this folder to the published app for future updates.' -ForegroundColor Gray

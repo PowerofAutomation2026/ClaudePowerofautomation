@@ -79,6 +79,9 @@ export interface Settings {
   maxMinutes: number
   displayName: string
   storageBudgetGb: number
+  brandColors: { primary: string; primaryDark: string; accent: string } | null   // null = the packaged brand.json colours
+  brandLogo: string            // file name of an uploaded logo in <folder>/brand ('' = packaged logo)
+  watermarkOrg: boolean        // watermark starts with "<orgName> internal"
   toured: boolean
   celebrated: boolean
   countdown: boolean
