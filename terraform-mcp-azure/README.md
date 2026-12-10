@@ -1,18 +1,48 @@
-# Azure Terraform MCP
+<div align="center">
+
+# Terraform MCP for Copilot Studio
+
+<p><b><big>Chat to Azure, with a human in the loop</big></b></p>
 
 **Ask in Copilot Studio. Approve with one click. Apply to Azure with Terraform.**
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/hero-dark.svg">
-  <img src="docs/img/hero-light.svg" alt="Azure Terraform MCP banner. Three steps in a row: 1 Ask, in Copilot Studio. 2 Approve, with one click. 3 Apply, to Azure with Terraform. Below: the agent plans, a person approves, a separate identity applies." width="100%">
+  <img src="docs/img/hero-light.svg" alt="Banner. Three steps in a row: 1 Ask, in Copilot Studio. 2 Approve, with one click. 3 Apply, to Azure with Terraform. Below: the agent plans, a person approves, a separate identity applies." width="100%">
 </picture>
 
 <p>
-  <img src="https://img.shields.io/badge/version-2.3.11-0B6B5E" alt="Version 2.3.11">
-  <img src="https://img.shields.io/badge/Python-3.12-444444" alt="Python 3.12">
-  <img src="https://img.shields.io/badge/Terraform-1.9-444444" alt="Terraform 1.9">
-  <img src="https://img.shields.io/badge/protocol-MCP-444444" alt="Protocol: Model Context Protocol (MCP)">
+  <a href="https://github.com/PowerofAutomation2026/Terraform-MCP-for-Copilot-Studio-chat-to-Azure-with-a-human-in-the-loop/stargazers"><img src="https://img.shields.io/github/stars/PowerofAutomation2026/Terraform-MCP-for-Copilot-Studio-chat-to-Azure-with-a-human-in-the-loop?style=for-the-badge&label=Stars&color=1240e0" alt="GitHub stars for this repository"></a>
+  <img src="https://img.shields.io/badge/version-2.3.11-1240e0?style=for-the-badge" alt="Version 2.3.11">
+  <img src="https://img.shields.io/badge/tested-end%20to%20end%20in%20Azure-0a7a3c?style=for-the-badge" alt="Tested end to end in a real Azure tenant">
 </p>
+<p>
+  <img src="https://img.shields.io/badge/Copilot%20Studio-MCP%20tool-444444" alt="Works as a Copilot Studio MCP tool">
+  <img src="https://img.shields.io/badge/Terraform-1.9-444444" alt="Terraform 1.9">
+  <img src="https://img.shields.io/badge/Python-3.12-444444" alt="Python 3.12">
+  <img src="https://img.shields.io/badge/sign--in-Dynamic%20discovery-444444" alt="Sign-in: Dynamic discovery OAuth">
+</p>
+<p>
+  <a href="https://www.linkedin.com/in/kirolos-erian-39014349/"><img src="https://img.shields.io/badge/Built%20by-Power%20of%20Automation-1240e0?style=for-the-badge" alt="Built by Power of Automation"></a>
+  <a href="https://www.linkedin.com/in/kirolos-erian-39014349/"><img src="https://img.shields.io/badge/LinkedIn-Kirolos%20Erian-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="Kirolos Erian on LinkedIn"></a>
+  <a href="https://github.com/PowerofAutomation2026"><img src="https://img.shields.io/badge/GitHub-PowerofAutomation2026-181717?style=for-the-badge&logo=github&logoColor=white" alt="PowerofAutomation2026 on GitHub"></a>
+</p>
+
+**[Quick start](#quick-start)** · **[Connect to Copilot Studio](#connect-to-copilot-studio)** · **[Security model](#security-model)** · **[Troubleshooting](#troubleshooting)** · **[Built by](#built-by-power-of-automation)**
+
+</div>
+
+<br>
+
+> **In one sentence:** your Copilot Studio agent writes the Terraform plan, *you* click Approve on a page the agent can never reach, and a separate identity ships it to Azure.
+
+<table>
+  <tr>
+    <td width="33%" valign="top"><b><big>Ask</big></b><br>"Create a network security group called web-prod." The agent picks an approved template and runs <code>terraform plan</code> with a <b>read-only</b> identity.</td>
+    <td width="33%" valign="top"><b><big>Approve</big></b><br>You open the link, sign in fresh and see every change, the risk and the cost. One click: <b>Approve exactly this</b>.</td>
+    <td width="33%" valign="top"><b><big>Apply</big></b><br>A separate executor re-checks the plan file and policy, then runs <code>terraform apply</code> with its <b>own</b> identity.</td>
+  </tr>
+</table>
 
 A Model Context Protocol (MCP) server that lets a Copilot Studio agent plan Azure infrastructure from approved
 Terraform templates. **The agent cannot change or destroy anything on its own** - not when it is prompt-injected,
@@ -20,9 +50,9 @@ not with a stolen user token, not when the model is jailbroken. Every apply and 
 decision on a separate approval page that the agent has no way to reach, and the process the agent talks to has
 no write access to Azure at all.
 
-> [!IMPORTANT]
-> Built and tested without a live Azure tenant or Copilot Studio environment. Run it in a sandbox subscription
-> first and expect to adjust. Details: [What was tested, and what was not](#what-was-tested-and-what-was-not).
+> [!TIP]
+> Proven end to end in a real tenant: Copilot Studio Dynamic discovery sign-in, plan, approval page, apply.
+> Still start in a sandbox subscription. Details: [What was tested, and what was not](#what-was-tested-and-what-was-not).
 
 **Contents:** [Why](#why) · [How it works](#how-it-works) · [What it does](#what-it-does) ·
 [Quick start](#quick-start) · [Connect to Copilot Studio](#connect-to-copilot-studio) ·
@@ -305,14 +335,20 @@ follow [SECURITY.md, Reporting a vulnerability](SECURITY.md#reporting-a-vulnerab
 
 ## What was tested, and what was not
 
-No Azure tenant and no Copilot Studio environment were available. Everything was tested locally (unit and
-integration tests, locally signed tokens, fake `az` / `pac` CLIs, a stand-in for Entra ID). Nothing was tested
-against live Azure, live Entra ID or the real Copilot Studio wizard.
+**Live, in a real tenant (v2.3.11):** `Install.cmd` on Windows with Azure CLI 2.84, the 13-check smoke test,
+Copilot Studio **Dynamic discovery** sign-in, a Terraform plan for a new deployment from the chat, the approval
+page with a fresh Microsoft sign-in, and `apply` to Azure. Every live failure found on the way is fixed and listed
+in [Troubleshooting](#troubleshooting) and [CHANGELOG.md](CHANGELOG.md).
+
+**Locally, on every change:** 374 unit and integration tests, headless-browser tests of the approval page, and
+the installer and deploy script run against fake `az` / `pac` CLIs and a stand-in for Entra ID. Features not yet
+exercised live (two-person approval, scheduled jobs, private networking, most templates) are covered only by
+those local tests.
 
 <details>
-<summary>Full list of what was and was not tested</summary>
+<summary>Full list of what was tested locally (written before the first live run)</summary>
 
-No Azure tenant and no Copilot Studio environment were available. Tested locally:
+Tested locally:
 
 * **267 unit/integration tests** (`pytest`; 3 more run against the Azurite storage emulator): RBAC matrix,
   per-user visibility, out-of-band approval (two-person, self, replay, expiry, stale sign-in, MFA claim,
@@ -453,6 +489,20 @@ This removes the server's resource group `rg-<prefix>` (server, state, logs) and
 groups, their locks, policy assignments, the custom role definitions, or the Power Platform solution
 "Azure Terraform MCP" (delete that in make.powerapps.com > Solutions). The installer prints the commands for what
 it leaves behind. Without the installer: `./Deploy-AzureTerraformMcp.ps1 -SubscriptionId <guid> -Destroy`.
+
+## Built by Power of Automation
+
+<div align="center">
+
+<a href="https://www.linkedin.com/in/kirolos-erian-39014349/"><img src="https://img.shields.io/badge/Connect%20on%20LinkedIn-Kirolos%20Erian-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="Connect with Kirolos Erian on LinkedIn"></a>
+<a href="https://github.com/PowerofAutomation2026"><img src="https://img.shields.io/badge/Follow%20on%20GitHub-PowerofAutomation2026-181717?style=for-the-badge&logo=github&logoColor=white" alt="Follow PowerofAutomation2026 on GitHub"></a>
+
+**Power of Automation** builds Copilot Studio agents that do real work, safely.<br>
+Created by **[Kirolos Erian](https://www.linkedin.com/in/kirolos-erian-39014349/)**. Questions, ideas and war stories are welcome.
+
+If this saved you a ticket queue, **[star the repository](https://github.com/PowerofAutomation2026/Terraform-MCP-for-Copilot-Studio-chat-to-Azure-with-a-human-in-the-loop)** so others can find it.
+
+</div>
 
 ## Contributing
 
