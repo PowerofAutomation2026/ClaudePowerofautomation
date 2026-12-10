@@ -126,6 +126,16 @@ export const OPS = {
     o.find((x) => x.norm === 'userphotov2'),
     o.find((x) => x.norm === 'userphoto'),
     o.find((x) => x.method === 'GET' && /photo\/(\$value|value)$/i.test(bare(x.path)))) },
+  /** Today's meetings ("Record for a meeting"). Optional. */
+  calendarView: () => { const o = allOps().filter(outlook); return pick(
+    o.find((x) => x.norm === 'geteventscalendarviewv3'),
+    o.find((x) => x.norm === 'geteventscalendarviewv2'),
+    o.find((x) => /^geteventscalendarview/.test(x.norm)),
+    o.find((x) => x.method === 'GET' && /calendarview$/i.test(bare(x.path)))) },
+  calendars: () => { const o = allOps().filter(outlook); return pick(
+    o.find((x) => x.norm === 'calendargettablesv2'),
+    o.find((x) => x.norm === 'calendargettables'),
+    o.find((x) => x.method === 'GET' && /\/datasets\/calendars(\/v\d)?\/tables$/i.test(bare(x.path)))) },
   sendMail: () => { const o = allOps().filter(outlook); return pick(
     o.find((x) => x.norm === 'sendemailv2'),
     o.find((x) => x.method === 'POST' && /\/v2\/Mail$/i.test(bare(x.path)))) },
@@ -147,6 +157,8 @@ export const OP_INFO: Record<OpKey, { label: string; connector: string; required
   myProfile: { label: 'Your name and email (MyProfile)', connector: 'Office 365 Users', required: false },
   userPhoto: { label: 'Your photo (UserPhoto)', connector: 'Office 365 Users', required: false },
   sendMail: { label: 'Email a link (SendEmailV2)', connector: 'Office 365 Outlook', required: false },
+  calendarView: { label: "Today's meetings (GetEventsCalendarView)", connector: 'Office 365 Outlook', required: false },
+  calendars: { label: 'Find the default calendar (CalendarGetTables)', connector: 'Office 365 Outlook', required: false },
 }
 
 export const bound = (k: OpKey): Op | null => OPS[k]()

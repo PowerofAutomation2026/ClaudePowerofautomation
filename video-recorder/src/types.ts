@@ -14,8 +14,18 @@ export interface CloudRef {
   fileId: string        // OneDrive id of the video file
   path: string          // <folder>/<id>.<ext>
   sidecarId?: string    // OneDrive id of the <id>.json sidecar
-  shareUrl?: string     // organization link, once created
+  shareUrl?: string     // the link created last (kept under this name since 1.0)
+  shareScope?: LinkScope
+  shareType?: LinkType
+  sharedAt?: string     // ISO time of the last share action (link created, Teams, email, opened in OneDrive to share)
+  links?: Record<string, string>   // every link created so far, keyed `<type>:<scope>`
+  webUrl?: string       // item web URL, when the connector returned one
+  uniqueId?: string     // SharePoint item GUID (from the ETag), used for the embed code
 }
+export type LinkScope = 'Organization' | 'Anonymous'
+export type LinkType = 'View' | 'Edit'
+export interface Playlist { id: string; name: string; items: string[]; updatedAt: string }
+export interface MeetingInfo { subject: string; start: string; end: string; attendees: string[]; organizer: string }
 
 /** Everything in here except the local-only block is what gets written to the <id>.json sidecar. */
 export interface Recording {
@@ -41,6 +51,9 @@ export interface Recording {
   notes?: Note[]
   favorite?: boolean
   collection?: string
+  replyTo?: string      // id of the recording this one answers (video reply)
+  attendees?: string[]  // e-mail addresses from the meeting it was recorded for (prefills sharing)
+  meeting?: string      // subject of that meeting
   cloud?: CloudRef
   // ---- local-only ----
   hasLocal: boolean
@@ -107,5 +120,5 @@ export interface Settings {
   view: 'grid' | 'list'
 }
 
-export type AuditAction = 'recorded' | 'uploaded' | 'shared' | 'deleted' | 'settings changed' | 'downloaded' | 'edited' | 'cleanup' | 'repaired'
+export type AuditAction = 'recorded' | 'uploaded' | 'shared' | 'deleted' | 'settings changed' | 'downloaded' | 'edited' | 'cleanup' | 'repaired' | 'opened'
 export interface AuditEntry { at: string; action: AuditAction; user: string; userId: string; target: string; detail: string }

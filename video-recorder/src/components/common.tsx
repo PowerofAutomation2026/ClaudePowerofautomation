@@ -132,7 +132,7 @@ export function Thumb({ r, big }: { r: Pick<Recording, 'thumb' | 'durationMs' | 
 }
 
 /** <video> for a Blob. MediaRecorder WebM files carry no duration; seeking far ahead once makes the browser compute it. */
-export function BlobPlayer({ blob, autoPlay, videoRef, onTime }: { blob: Blob; autoPlay?: boolean; videoRef?: { current: HTMLVideoElement | null }; onTime?: (sec: number) => void }) {
+export function BlobPlayer({ blob, autoPlay, videoRef, onTime, onEnded }: { blob: Blob; autoPlay?: boolean; videoRef?: { current: HTMLVideoElement | null }; onTime?: (sec: number) => void; onEnded?: () => void }) {
   const [url, setUrl] = useState('')
   useEffect(() => {
     const u = URL.createObjectURL(blob)
@@ -151,6 +151,7 @@ export function BlobPlayer({ blob, autoPlay, videoRef, onTime }: { blob: Blob; a
   }
   if (!url) return <div className="player skeleton" />
   return <video ref={(v) => { ref.current = v; if (videoRef) videoRef.current = v }} className="player" src={url} controls playsInline autoPlay={autoPlay} onLoadedMetadata={fixDuration}
+    onEnded={() => { if (!fixing.current) onEnded?.() }}
     onTimeUpdate={(e) => { if (!fixing.current) onTime?.(e.currentTarget.currentTime) }} aria-label="Recording playback" />
 }
 

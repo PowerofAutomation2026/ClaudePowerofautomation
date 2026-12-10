@@ -9,7 +9,7 @@
  *   - Local mode      : IndexedDB (`vr-<userId>`).
  * Only recordings whose owner is the signed-in user are ever shown.
  */
-import type { Recording } from '../types'
+import type { LinkScope, LinkType, Recording } from '../types'
 import { audit } from '../lib/audit'
 import { db } from '../lib/db'
 import { fmtSize } from '../lib/format'
@@ -21,6 +21,9 @@ import * as cloud from './cloud'
 import { hydrateCloudState } from './cloudstate'
 import { bound } from './connector'
 import { currentUserId, userStore } from './identity'
+import { uniqueIdFromETag } from '../lib/onedriveUrl'
+import { learnOneDriveBase } from './onedrive'
+import { hydratePlaylists } from './playlists'
 
 export { displayUser, userStore } from './identity'
 
@@ -39,7 +42,7 @@ const fresh = (): LibraryState => ({ items: [], loading: true, syncing: false, m
 export const libraryStore = createStore<LibraryState>(fresh())
 
 type Row = Recording & { cloudStamp?: string }
-const RESERVED = new Set(['library.json', 'settings.json', 'audit.json'])
+const RESERVED = new Set(['library.json', 'settings.json', 'audit.json', 'playlists.json'])
 const errText = (e: unknown) => String((e as Error)?.message ?? e)
 const items = () => libraryStore.get().items as Row[]
 const find = (id: string) => items().find((r) => r.id === id)
@@ -80,7 +83,13 @@ function fromCloud(meta: Partial<Recording>, id: string, folder: string, cur: Ro
     notes: Array.isArray(meta.notes) ? meta.notes.filter((n) => n && Number.isFinite(n.t)).slice(0, 500).map((n) => ({ id: String(n.id ?? `${n.t}-${n.at}`), t: Number(n.t), text: String(n.text ?? '').slice(0, 500), emoji: n.emoji ? String(n.emoji).slice(0, 8) : undefined, at: String(n.at ?? '') })) : undefined,
     transcript: Array.isArray(meta.transcript) ? meta.transcript.filter((b) => b && Number.isFinite(b.t)).map((b) => ({ t: Number(b.t), text: String(b.text ?? '') })) : undefined,
     favorite: !!meta.favorite, collection: meta.collection ? String(meta.collection) : undefined,
-    cloud: { fileId: meta.cloud?.fileId ?? cur?.cloud?.fileId ?? '', path: meta.cloud?.path ?? `${folder}/${id}.${ext}`, sidecarId: meta.cloud?.sidecarId ?? cur?.cloud?.sidecarId, shareUrl: meta.cloud?.shareUrl },
+    replyTo: meta.replyTo ? String(meta.replyTo) : undefined, meeting: meta.meeting ? String(meta.meeting) : undefined,
+    attendees: Array.isArray(meta.attendees) ? meta.attendees.map(String).filter((a) => /^[^\s@]+@[^\s@]+$/.test(a)).slice(0, 60) : undefined,
+    cloud: {
+      fileId: meta.cloud?.fileId ?? cur?.cloud?.fileId ?? '', path: meta.cloud?.path ?? `${folder}/${id}.${ext}`, sidecarId: meta.cloud?.sidecarId ?? cur?.cloud?.sidecarId, shareUrl: meta.cloud?.shareUrl,
+      shareScope: meta.cloud?.shareScope, shareType: meta.cloud?.shareType, sharedAt: meta.cloud?.sharedAt, webUrl: meta.cloud?.webUrl ?? cur?.cloud?.webUrl, uniqueId: meta.cloud?.uniqueId ?? cur?.cloud?.uniqueId,
+      links: meta.cloud?.links && typeof meta.cloud.links === 'object' ? meta.cloud.links : undefined,
+    },
     hasLocal: cur?.hasLocal ?? false, status: 'cloud', cloudStamp: cur?.cloudStamp,
   })
 }
@@ -110,6 +119,7 @@ export async function initLibrary() {
   libraryStore.set((s) => ({ ...s, loading: s.items.length === 0, syncing: true }))
   await hydrateCloudState()                      // settings first: they may point to another folder
   if (gen !== generation) return
+  void hydratePlaylists()
   await refreshLibrary()
   await retentionCleanup()
 }
@@ -334,10 +344,14 @@ export async function uploadRecording(id: string): Promise<void> {
   try {
     const folder = folderNow()
     const video = await cloud.createFile(folder, `${id}.${r.ext}`, blob)
-    let cur = (await patch(id, { cloud: { fileId: video.id, path: `${folder}/${id}.${r.ext}` } }))!
+    let cur = (await patch(id, { cloud: { fileId: video.id, path: `${folder}/${id}.${r.ext}`, webUrl: video.webUrl, uniqueId: uniqueIdFromETag(video.etag) || undefined } }))!
+    learnOneDriveBase(video.webUrl, 'the item web URL returned by CreateFile')
     if (cur.sharing === 'org' && bound('shareLink')) {
-      try { const url = await cloud.shareLink(video.id, s.shareScope); cur = (await patch(id, { cloud: { ...cur.cloud!, shareUrl: url } }))! }
-      catch (e) { log(`share link for ${id} failed: ${errText(e)}`) }
+      try {
+        const url = await cloud.shareLink(video.id, s.shareScope)
+        learnOneDriveBase(url, 'the sharing link returned by CreateShareLink')
+        cur = (await patch(id, { cloud: { ...cur.cloud!, shareUrl: url, shareScope: s.shareScope, shareType: 'View', sharedAt: new Date().toISOString(), links: { [`View:${s.shareScope}`]: url } } }))!
+      } catch (e) { log(`share link for ${id} failed: ${errText(e)}`); toast(`"${cur.title}" was saved, but the sharing link could not be created: ${errText(e)}`, 'err') }
     }
     cur = await writeSidecar(cur)
     await patch(id, { status: 'cloud', note: undefined })
@@ -353,7 +367,7 @@ export async function uploadRecording(id: string): Promise<void> {
   }
 }
 
-export type Editable = Pick<Partial<Recording>, 'title' | 'description' | 'tags' | 'category' | 'sharing' | 'favorite' | 'collection' | 'thumb' | 'bookmarks' | 'notes'>
+export type Editable = Pick<Partial<Recording>, 'title' | 'description' | 'tags' | 'category' | 'sharing' | 'favorite' | 'collection' | 'thumb' | 'bookmarks' | 'notes' | 'attendees'>
 export async function updateRecording(id: string, p: Editable, quiet = false): Promise<void> {
   const next = await patch(id, p)
   if (!next) return
@@ -448,18 +462,44 @@ export async function repairCloudCopies(onProgress?: (text: string) => void): Pr
   return rep
 }
 
-/** Organization link via the OneDrive connector; cached on the recording. */
-export async function getShareLink(id: string): Promise<string> {
+/**
+ * A sharing link via the OneDrive connector (created once per type + scope, then cached on the recording).
+ * Throws with the connector's full answer when it cannot be created - callers show that text.
+ */
+export async function getShareLink(id: string, type: LinkType = 'View', scope: LinkScope = settingsStore.get().shareScope): Promise<string> {
   const r = find(id)
   if (!r) throw new Error('Recording not found')
-  if (r.cloud?.shareUrl) { audit('shared', r.title, 'link copied (existing link)'); return r.cloud.shareUrl }
+  const key = `${type}:${scope}`
+  const known = r.cloud?.links?.[key] ?? (type === 'View' && (r.cloud?.shareScope ?? settingsStore.get().shareScope) === scope ? r.cloud?.shareUrl : undefined)
+  if (known) { learnOneDriveBase(known, 'a sharing link created earlier'); return known }
   if (!r.cloud?.fileId || !cloud.cloudAvailable) throw new Error('Only recordings saved to OneDrive can be shared with a link. Download the file to share it another way.')
-  const scope = settingsStore.get().shareScope
-  const url = await cloud.shareLink(r.cloud.fileId, scope)
-  const next = await patch(id, { cloud: { ...r.cloud, shareUrl: url }, sharing: 'org' })
-  audit('shared', r.title, `${scope} link created`)
+  if (!bound('shareLink')) throw new Error('The OneDrive connector in this build has no CreateShareLink operation (see Diagnostics). Use "Share in OneDrive" instead.')
+  const url = await cloud.shareLink(r.cloud.fileId, scope, type)
+  learnOneDriveBase(url, 'the sharing link returned by CreateShareLink')
+  const next = await patch(id, { cloud: { ...r.cloud, shareUrl: url, shareScope: scope, shareType: type, sharedAt: new Date().toISOString(), links: { ...(r.cloud.links ?? {}), [key]: url } }, sharing: 'org' })
+  audit('shared', r.title, `${type.toLowerCase()} link for ${scope === 'Organization' ? 'the organization' : 'anyone'} created`)
   if (next) await writeSidecar(next).catch((e) => log(`sidecar update after share failed: ${errText(e)}`))
   return url
+}
+/** Remembers that the recording was shared (Teams, email, opened in OneDrive to share): drives the "Shared" badge and filter. */
+export async function markShared(id: string, how: string): Promise<void> {
+  const r = find(id)
+  if (!r) return
+  audit('shared', r.title, how)
+  if (!r.cloud) return
+  const next = await patch(id, { cloud: { ...r.cloud, sharedAt: new Date().toISOString() } })
+  if (next && cloud.cloudAvailable && next.status === 'cloud') void writeSidecar(next).catch((e) => log(`sidecar update after share failed: ${errText(e)}`))
+}
+
+/** "Keep only in cloud": removes the copy on this device of a recording that is safely in OneDrive. */
+export async function dropLocalCopy(id: string): Promise<boolean> {
+  const r = find(id)
+  if (!r || !r.hasLocal || r.status !== 'cloud' || !r.cloud) return false
+  await db.delBlob(id).catch(() => undefined)
+  blobCache.delete(id)
+  await patch(id, { hasLocal: false })
+  audit('cleanup', r.title, 'local copy removed (kept in OneDrive)')
+  return true
 }
 
 /** Frees local copies that are safely in the cloud and older than the retention window. */

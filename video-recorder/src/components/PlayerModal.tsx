@@ -1,93 +1,25 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Note, Recording } from '../types'
 import { audit } from '../lib/audit'
-import { copyText, downloadBlob, fmtDate, fmtDuration, fmtSize, newId, safeFileName } from '../lib/format'
+import { downloadBlob, fmtDate, fmtDuration, fmtSize, newId, safeFileName } from '../lib/format'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
-import { fullName } from '../lib/brand'
-import { confirmAsk, openRecording } from '../lib/ui'
-import { makeQr, qrPng, qrSvg } from '../lib/qr'
+import { confirmAsk, contextStore, go, openRecording, openShare, openThumbDesigner, uiStore } from '../lib/ui'
+import { OneDriveMenu } from './OneDriveMenu'
+import { SharedBadge } from './ShareSheet'
+import { SmartSuggest } from './SmartSuggest'
 import { exportGif, type GifJob } from '../services/gif'
-import { cloudAvailable, mailAvailable, sendMail } from '../services/cloud'
+import { cloudAvailable } from '../services/cloud'
 import { isMobile } from '../services/recorder'
-import { getRecordingBlob, getShareLink, libraryStore, removeRecording, updateRecording, uploadRecording } from '../services/library'
+import { getRecordingBlob, libraryStore, removeRecording, updateRecording, uploadRecording } from '../services/library'
 import { Icon } from './Icon'
-import { BlobPlayer, Modal, StatusBadge } from './common'
+import { BlobPlayer, Modal, StatusBadge, Thumb } from './common'
 import { MetaForm, type MetaValues } from './MetaForm'
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 const errText = (e: unknown) => String((e as Error)?.message ?? e)
 const metaOf = (r: Recording): MetaValues => ({ title: r.title, description: r.description, tags: r.tags, category: r.category, sharing: r.sharing, collection: r.collection ?? '' })
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const REACTIONS = ['👍', '⭐', '❓', '💡', '✅']
-
-function SharePanel({ r }: { r: Recording }) {
-  const [busy, setBusy] = useState('')
-  const [to, setTo] = useState('')
-  const [qrUrl, setQrUrl] = useState('')
-  const qr = useMemo(() => (qrUrl ? makeQr(qrUrl) : null), [qrUrl])
-  const canLink = !!r.cloud?.fileId && cloudAvailable
-  const withLink = async (what: string, run: (url: string) => Promise<void> | void) => {
-    setBusy(what)
-    try { await run(await getShareLink(r.id)) }
-    catch (e) { toast(errText(e), 'err') }
-    finally { setBusy('') }
-  }
-  const copy = () => withLink('copy', async (url) => { toast((await copyText(url)) ? 'Organization link copied to the clipboard' : `Copy was blocked - here is the link: ${url}`, 'ok') })
-  const teamsHref = (url: string) => `https://teams.microsoft.com/share?href=${encodeURIComponent(url)}&msgText=${encodeURIComponent(r.title)}`
-  const teams = () => withLink('teams', (url) => {
-    if (isMobile) return   // the link below becomes a normal <a>: pop-ups after an async call are blocked on phones
-    window.open(teamsHref(url), '_blank', 'noopener,width=720,height=640')
-    audit('shared', r.title, 'Share to Teams dialog opened')
-  })
-  const showQr = () => (qrUrl ? setQrUrl('') : void withLink('qr', (url) => { setQrUrl(url); audit('shared', r.title, 'QR code shown') }))
-  const saveQr = async () => { if (!qr) return; const png = await qrPng(qr); if (png) downloadBlob(png, `${safeFileName(r.title)} - QR code.png`); else toast('The QR image could not be created.', 'err') }
-  const mobileTeamsUrl = isMobile && r.cloud?.shareUrl ? teamsHref(r.cloud.shareUrl) : ''
-  const email = () => withLink('mail', async (url) => {
-    const subject = `Recording: ${r.title}`
-    const list = to.trim()
-    if (mailAvailable && list) {
-      if (!/^[^\s@;,]+@[^\s@;,]+(\s*[;,]\s*[^\s@;,]+@[^\s@;,]+)*$/.test(list)) { toast('Enter one or more email addresses, separated by ";".', 'info'); return }
-      await sendMail(list, subject, `<p>I shared a recording with you: <b>${esc(r.title)}</b> (${fmtDuration(r.durationMs)}).</p>${r.description ? `<p>${esc(r.description)}</p>` : ''}<p><a href="${esc(url)}">Open the recording</a></p><p style="color:#6b7280;font-size:12px">Shared with ${esc(fullName())}</p>`)
-      audit('shared', r.title, `emailed to ${list}`)
-      toast(`Link emailed to ${list}`, 'ok')
-      setTo('')
-    } else {
-      window.location.href = `mailto:${list.replace(/[^\w.@;,+-]/g, '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(`${r.title}\n${url}\n\nShared with ${fullName()}`)}`
-      audit('shared', r.title, 'email draft opened')
-    }
-  })
-  return (
-    <div className="share-panel">
-      {!canLink && (
-        <p className="note"><Icon name="info" size={15} />{cloudAvailable ? 'Links work once the recording is saved to OneDrive.' : 'Local mode: there is no cloud copy to link to. Use Download and share the file.'}</p>
-      )}
-      <div className="share-actions">
-        <button className="btn" disabled={!canLink || !!busy} onClick={copy}><Icon name="link" />{busy === 'copy' ? 'Creating link…' : 'Copy organization link'}</button>
-        {mobileTeamsUrl
-          ? <a className="btn" href={mobileTeamsUrl} target="_blank" rel="noopener noreferrer" onClick={() => audit('shared', r.title, 'Share to Teams link opened')}><Icon name="teams" />Share to Teams</a>
-          : <button className="btn" disabled={!canLink || !!busy} onClick={teams}><Icon name="teams" />{isMobile ? (busy === 'teams' ? 'Creating link…' : 'Get Teams link') : 'Share to Teams'}</button>}
-        <button className={`btn${qrUrl ? ' active' : ''}`} disabled={!canLink || !!busy} onClick={showQr} aria-expanded={!!qrUrl}><Icon name="qr" />{busy === 'qr' ? 'Creating link…' : 'QR code'}</button>
-      </div>
-      {qrUrl && (
-        <div className="qr-box">
-          {qr ? <div className="qr-img" role="img" aria-label="QR code of the organization link" dangerouslySetInnerHTML={{ __html: qrSvg(qr, 200) }} /> : <p className="note err"><Icon name="alert" size={15} />This link is too long for a QR code - copy the link instead.</p>}
-          <div className="qr-side">
-            <b>Scan to open</b>
-            <p className="hint">Point a phone camera at the code. It contains the organization link, so people still sign in with their work account. The code is drawn on this device - the link is not sent to any QR service.</p>
-            {qr && <button className="btn sm" onClick={() => void saveQr()}><Icon name="download" size={14} />Save as PNG</button>}
-          </div>
-        </div>
-      )}
-      <div className="share-mail">
-        <label htmlFor="share-to" className="sr-only">Email recipients</label>
-        <input id="share-to" className="input" type="text" inputMode="email" placeholder="name@company.com; …" value={to} disabled={!canLink} onChange={(e) => setTo(e.target.value)} />
-        <button className="btn" disabled={!canLink || !!busy} onClick={email}><Icon name="mail" />{busy === 'mail' ? 'Sending…' : mailAvailable && to.trim() ? 'Send email' : 'Email link'}</button>
-      </div>
-      <p className="hint">{mailAvailable ? 'Sent from your own mailbox through the Office 365 Outlook connector. Leave the address empty to open a draft instead.' : 'Opens a draft in your mail app (the Outlook connector is not added).'}</p>
-    </div>
-  )
-}
 
 export function PlayerModal({ id }: { id: string }) {
   const lib = useStore(libraryStore)
@@ -96,7 +28,6 @@ export function PlayerModal({ id }: { id: string }) {
   const [loadErr, setLoadErr] = useState('')
   const [draft, setDraft] = useState<MetaValues | null>(r ? metaOf(r) : null)
   const [saving, setSaving] = useState(false)
-  const [share, setShare] = useState(false)
   const [busy, setBusy] = useState('')
   const [speed, setSpeed] = useState(1)
   const [pos, setPos] = useState(0)
@@ -123,6 +54,7 @@ export function PlayerModal({ id }: { id: string }) {
     const onKey = (e: KeyboardEvent) => {
       const v = video.current
       const t = e.target as HTMLElement | null
+      if (uiStore.get().shareId || uiStore.get().thumbId) return
       if (!v || e.ctrlKey || e.metaKey || e.altKey || (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.tagName === 'BUTTON' || t.tagName === 'A' || t.isContentEditable))) return
       const k = e.key.toLowerCase()
       const seek = (d: number) => { v.currentTime = Math.max(0, Math.min(Number.isFinite(v.duration) ? v.duration : 1e9, v.currentTime + d)) }
@@ -202,6 +134,9 @@ export function PlayerModal({ id }: { id: string }) {
     } catch (e) { if (errText(e) !== 'cancelled') toast(`The GIF could not be created: ${errText(e)}`, 'err') }
     finally { gifJob.current = null; setGif((g) => ({ ...g, job: null, p: 0 })) }
   }
+  const parent = r.replyTo ? lib.items.find((x) => x.id === r.replyTo) : undefined
+  const replies = lib.items.filter((x) => x.replyTo === r.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const reply = () => { video.current?.pause(); contextStore.set((c) => ({ ...c, replyTo: r.id })); close(); go('record'); toast(`Recording a reply to "${r.title}"`, 'info') }
   const marks = r.bookmarks ?? []
   const lines = r.transcript ?? []
   const needle = tq.trim().toLowerCase()
@@ -233,6 +168,7 @@ export function PlayerModal({ id }: { id: string }) {
                 </label>
                 {canPip && <button className="btn sm" onClick={() => void pip()}><Icon name="pip" size={15} />Picture-in-picture</button>}
                 <button className="btn sm" onClick={() => void setThumb()} title="Use the frame shown now as the thumbnail"><Icon name="image" size={15} />Set thumbnail</button>
+                <button className="btn sm" onClick={() => { video.current?.pause(); openThumbDesigner(r.id) }} title="Pick a frame and add a title in brand style"><Icon name="wand" size={15} />Design thumbnail</button>
                 <button className={`btn sm${gif.open ? ' active' : ''}`} onClick={() => setGif((g) => ({ ...g, open: !g.open }))} aria-expanded={gif.open} title="Save a short part as an animated GIF"><Icon name="gif" size={15} />Export GIF</button>
                 <span className="grow" />
                 {!isMobile && <span className="hint keys"><kbd>Space</kbd><kbd>J</kbd><kbd>K</kbd><kbd>L</kbd><kbd>←</kbd><kbd>→</kbd><kbd>F</kbd></span>}
@@ -252,6 +188,7 @@ export function PlayerModal({ id }: { id: string }) {
           )}
           <div className="player-meta">
             <StatusBadge r={r} />
+            <SharedBadge r={r} />
             <span><Icon name="clock" size={14} />{fmtDuration(r.durationMs)}</span>
             <span>{fmtSize(r.size)}</span>
             {r.width > 0 && <span>{r.width}×{r.height}</span>}
@@ -261,14 +198,24 @@ export function PlayerModal({ id }: { id: string }) {
           {r.note && <p className={`note${r.status === 'failed' ? ' err' : ''}`}><Icon name={r.status === 'failed' ? 'alert' : 'info'} size={15} />{r.note}</p>}
           <div className="player-actions">
             <button className="btn" onClick={download} disabled={!!busy}><Icon name="download" />{busy === 'download' ? 'Preparing…' : 'Download'}</button>
-            <button className={`btn${share ? ' active' : ''}`} onClick={() => setShare((v) => !v)} aria-expanded={share}><Icon name="share" />Share</button>
+            <OneDriveMenu recs={[r]} variant="button" />
+            <button className="btn" onClick={() => { video.current?.pause(); openShare(r.id) }}><Icon name="share" />Share</button>
+            <button className="btn" onClick={reply} title="Record a video that answers this one"><Icon name="reply" />Record a reply</button>
             {cloudAvailable && r.hasLocal && (r.status === 'failed' || r.status === 'local') && (
               <button className="btn" onClick={() => void uploadRecording(r.id)}><Icon name={r.status === 'failed' ? 'retry' : 'cloudUp'} />{r.status === 'failed' ? 'Retry upload' : 'Upload to OneDrive'}</button>
             )}
             <span className="grow" />
             <button className="btn danger-ghost" onClick={del} disabled={!!busy}><Icon name="trash" />{busy === 'delete' ? 'Deleting…' : 'Delete'}</button>
           </div>
-          {share && <SharePanel r={r} />}
+          {(parent || replies.length > 0 || r.replyTo) && (
+            <div className="thread" data-testid="thread">
+              <span className="label"><Icon name="reply" size={13} /> Reply thread</span>
+              {r.replyTo && (parent
+                ? <button className="thread-row parent" onClick={() => openRecording(parent.id)}><Thumb r={parent} /><span><small>In reply to</small><b>{parent.title}</b></span></button>
+                : <p className="hint">In reply to a recording that is no longer in your library.</p>)}
+              {replies.map((x) => <button key={x.id} className="thread-row" onClick={() => openRecording(x.id)}><Thumb r={x} /><span><small>Reply · {fmtDate(x.createdAt)}</small><b>{x.title}</b></span></button>)}
+            </div>
+          )}
         </div>
         <div className="player-side">
           <div className={`seg ${lines.length > 0 ? 'three' : 'two'}`} role="tablist" aria-label="Side panel">
@@ -313,6 +260,9 @@ export function PlayerModal({ id }: { id: string }) {
           ) : (
             <>
               <MetaForm idPrefix="pm" value={draft} onChange={setDraft} />
+              <SmartSuggest transcript={r.transcript} durationMs={r.durationMs} title={draft.title} tags={draft.tags} bookmarks={marks}
+                onTitle={(t) => setDraft((d) => (d ? { ...d, title: t } : d))} onTag={(t) => setDraft((d) => (d && !d.tags.includes(t) ? { ...d, tags: [...d.tags, t] } : d))}
+                onChapters={(c) => void updateRecording(r.id, { bookmarks: [...marks, ...c].sort((x, y) => x.t - y.t) }, true)} />
               <div className="row end">
                 <button className="btn" disabled={!dirty || saving} onClick={() => setDraft(metaOf(r))}>Reset</button>
                 <button className="btn primary" disabled={!dirty || saving} onClick={save}>{saving ? 'Saving…' : 'Save changes'}</button>

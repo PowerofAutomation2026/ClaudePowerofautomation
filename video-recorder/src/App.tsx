@@ -20,6 +20,9 @@ import { syncBrandLogo } from './services/brandcloud'
 import { Icon, type IconName } from './components/Icon'
 import { ConfirmHost, Modal, Toasts } from './components/common'
 import { PlayerModal } from './components/PlayerModal'
+import { ShareSheet } from './components/ShareSheet'
+import { ThumbDesigner } from './components/ThumbDesigner'
+import { PlaylistPlayer } from './components/Playlists'
 import { Dashboard } from './pages/Dashboard'
 import { Diagnostics } from './pages/Diagnostics'
 import { Library } from './pages/Library'
@@ -123,7 +126,7 @@ export default function App() {
       const t = e.target as HTMLElement | null
       const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
       const st = uiStore.get()
-      if (typing || e.ctrlKey || e.metaKey || e.altKey || st.palette || st.shortcuts || st.openId || st.whatsNew || confirmStore.get() || document.querySelector('.tour, .whatsnew')) return
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || st.palette || st.shortcuts || st.openId || st.shareId || st.thumbId || st.playing || st.whatsNew || confirmStore.get() || document.querySelector('.tour, .whatsnew')) return
       const k = e.key
       if (k === '?') { e.preventDefault(); uiStore.set((s) => ({ ...s, shortcuts: true })) }
       else if (k === 'r' || k === 'R') { e.preventDefault(); recordKey() }
@@ -213,6 +216,9 @@ export default function App() {
       </div>
 
       {ui.openId && <PlayerModal key={ui.openId} id={ui.openId} />}
+      {ui.playing && <PlaylistPlayer />}
+      {ui.thumbId && <ThumbDesigner key={ui.thumbId} id={ui.thumbId} />}
+      {ui.shareId && <ShareSheet key={ui.shareId} id={ui.shareId} />}
       {ui.palette && <Palette onClose={() => uiStore.set((s) => ({ ...s, palette: false }))} />}
       {ui.shortcuts && (
         <Modal title="Keyboard shortcuts" onClose={() => uiStore.set((s) => ({ ...s, shortcuts: false }))} labelId="sc-title">

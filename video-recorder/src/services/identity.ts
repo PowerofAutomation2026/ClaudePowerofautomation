@@ -12,6 +12,7 @@ import { createStore } from '../lib/store'
 import type { Owner } from '../types'
 import { bound, call, hasConnectors } from './connector'
 import { setFakeUser } from './fakecloud'
+import { learnFromUpn, learnOneDriveBase } from './onedrive'
 
 export interface User { id: string; upn: string; name: string; photo: string; source: string; resolved: boolean }
 export const userStore = createStore<User>({ id: '', upn: '', name: '', photo: '', source: '', resolved: false })
@@ -19,7 +20,7 @@ const inFrame = (() => { try { return window !== window.top } catch { return tru
 const errText = (e: unknown) => String((e as Error)?.message ?? e)
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-async function lookup(): Promise<Omit<User, 'photo' | 'resolved'>> {
+async function lookup(): Promise<Omit<User, 'photo' | 'resolved'> & { mySite?: string }> {
   if (import.meta.env.DEV && devUser) {
     const id = devUser.toLowerCase().replace(/[^a-z0-9-]/g, '') || 'dev'
     return { id, upn: `${id}@contoso.example`, name: id.charAt(0).toUpperCase() + id.slice(1), source: 'dev user switcher' }
@@ -32,9 +33,11 @@ async function lookup(): Promise<Omit<User, 'photo' | 'resolved'>> {
       if (u) { id = String(u.objectId ?? ''); upn = String(u.userPrincipalName ?? ''); name = String(u.fullName ?? ''); if (id || upn) source = 'Power Apps context' }
     } catch (e) { log(`identity: getContext failed - ${errText(e)}`) }
   }
-  if ((!id || !name) && hasConnectors && bound('myProfile')) {
+  let mySite = ''
+  if (hasConnectors && bound('myProfile')) {
     try {
       const p: any = await call(bound('myProfile')!, { timeoutMs: 15_000 })
+      mySite = String(p?.mySite ?? p?.MySite ?? '')
       id = id || String(p?.id ?? p?.Id ?? '')
       upn = upn || String(p?.userPrincipalName ?? p?.UserPrincipalName ?? p?.mail ?? p?.Mail ?? '')
       name = name || String(p?.displayName ?? p?.DisplayName ?? '')
@@ -43,7 +46,7 @@ async function lookup(): Promise<Omit<User, 'photo' | 'resolved'>> {
   }
   if (!id && upn) id = upn                                   // still a stable per-user key
   if (!id) return { id: 'local', upn: '', name: '', source: hasConnectors ? 'not resolved' : 'local mode' }
-  return { id, upn, name: name || upn, source }
+  return { id, upn, name: name || upn, source, mySite }
 }
 
 /** Switches the whole app to this user: storage scope, audit stamping, in-memory identity. */
@@ -57,9 +60,26 @@ export function applyUser(u: Omit<User, 'photo' | 'resolved'>) {
 
 export async function resolveUser(): Promise<User> {
   if (import.meta.env.DEV && fakeCloud) setFakeUser(devUser ?? 'dev')
-  applyUser(await lookup())
+  const { mySite, ...u } = await lookup()
+  applyUser(u)
+  // Where this user's OneDrive lives (for "Open in OneDrive"): the profile's mySite, else a best effort from the UPN.
+  if (mySite) learnOneDriveBase(mySite, 'mySite from the Office 365 Users profile')
+  else if (hasConnectors) { void loadMySite(); learnFromUpn(u.upn) }
   void loadPhoto()
   return userStore.get()
+}
+
+/** MyProfile (V2) only returns mySite when it is asked for by name; older versions have no $select at all. */
+async function loadMySite() {
+  const op = bound('myProfile')
+  const sel = op?.params.find((p) => p.in === 'query' && /^\$?select$/i.test(p.name))
+  if (!op || !sel) { log('onedrive: the profile has no mySite and MyProfile has no $select parameter'); return }
+  try {
+    const p: any = await call(op, { query: { [sel.name]: 'mySite' }, timeoutMs: 15_000 })
+    const site = String(p?.mySite ?? p?.MySite ?? '')
+    if (site) learnOneDriveBase(site, 'mySite from the Office 365 Users profile ($select=mySite)')
+    else log('onedrive: MyProfile($select=mySite) returned no mySite')
+  } catch (e) { log(`onedrive: MyProfile($select=mySite) failed - ${errText(e).slice(0, 140)}`) }
 }
 
 async function loadPhoto() {

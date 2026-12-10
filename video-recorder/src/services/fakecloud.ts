@@ -22,13 +22,16 @@ export const FAKE_INFO: Record<string, any> = {
     DeleteFile: { path: `${P}/files/{id}`, method: 'DELETE', parameters: [id] },
     ListFolderV2: { path: `${P}/foldersV2/{id}`, method: 'GET', parameters: [id, q('skipToken')] },
     ListRootFolderV2: { path: `${P}/foldersV2`, method: 'GET', parameters: [q('skipToken')] },
-    CreateShareLinkV2: { path: `${P}/files/{id}/share`, method: 'POST', parameters: [id, q('type', true), q('scope')] },
+    // V2 = Graph createLink: JSON body with lower-case values
+    CreateShareLinkV2: { path: '/{connectionId}/codeless/v1.0/me/drive/items/{id}/createLink', method: 'POST', parameters: [id, { name: 'body', in: 'body', required: true, type: 'object' }] },
   } },
   office365users: { apis: {
-    MyProfile_V2: { path: '/{connectionId}/codeless/v1.0/me', method: 'GET', parameters: [] },
+    MyProfile_V2: { path: '/{connectionId}/codeless/v1.0/me', method: 'GET', parameters: [q('$select')] },
   } },
   office365: { apis: {
     SendEmailV2: { path: '/{connectionId}/v2/Mail', method: 'POST', parameters: [{ name: 'emailMessage', in: 'body', required: true }] },
+    CalendarGetTables_V2: { path: '/{connectionId}/codeless/v1.0/me/calendars', method: 'GET', parameters: [] },
+    GetEventsCalendarViewV3: { path: '/{connectionId}/datasets/calendars/v3/tables/{calendarId}/calendarview', method: 'GET', parameters: [{ name: 'calendarId', in: 'path', required: true, type: 'string' }, q('startDateTimeUtc', true), q('endDateTimeUtc', true)] },
   } },
 }
 

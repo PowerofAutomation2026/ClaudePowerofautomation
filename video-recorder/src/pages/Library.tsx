@@ -5,7 +5,11 @@ import { downloadBlob, fmtDate, fmtDuration, fmtSize, safeFileName } from '../li
 import { toast } from '../lib/toast'
 import { settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
-import { confirmAsk, go, openRecording } from '../lib/ui'
+import { confirmAsk, go, openRecording, openShare } from '../lib/ui'
+import { OneDriveMenu } from '../components/OneDriveMenu'
+import { SharedBadge } from '../components/ShareSheet'
+import { PlaylistsPanel } from '../components/Playlists'
+import { addToPlaylist, createPlaylist, playlistStore } from '../services/playlists'
 import { cloudAvailable } from '../services/cloud'
 import { getRecordingBlob, libraryStore, refreshLibrary, removeRecording, updateRecording, uploadRecording } from '../services/library'
 import { importVideo } from '../services/recorder'
@@ -23,6 +27,8 @@ const SORTS: Record<Sort, { label: string; cmp: (a: Recording, b: Recording) => 
   smallest: { label: 'Smallest', cmp: (a, b) => a.size - b.size },
 }
 
+const isRecentlyShared = (r: Recording) => !!r.cloud?.sharedAt && Date.now() - new Date(r.cloud.sharedAt).getTime() < 30 * 86400_000
+
 function RetryButton({ r }: { r: Recording }) {
   if (!cloudAvailable || !r.hasLocal || r.status !== 'failed') return null
   return <button className="btn sm" onClick={(e) => { e.stopPropagation(); void uploadRecording(r.id) }}><Icon name="retry" size={14} />Retry</button>
@@ -38,6 +44,10 @@ export function Library() {
   const [sort, setSort] = useState<Sort>('newest')
   const [col, setCol] = useState('')
   const [favOnly, setFavOnly] = useState(false)
+  const [sharedOnly, setSharedOnly] = useState(false)
+  const [showLists, setShowLists] = useState(false)
+  const [bulkList, setBulkList] = useState('')
+  const lists = useStore(playlistStore)
   const [picked, setPicked] = useState<Set<string>>(new Set())
   const [selecting, setSelecting] = useState(false)
   const [bulkCol, setBulkCol] = useState('')
@@ -51,14 +61,14 @@ export function Library() {
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase()
     return lib.items
-      .filter((r) => (!cat || r.category === cat) && (!tag || r.tags.includes(tag)) && (!status || r.status === status) && (!col || r.collection === col) && (!favOnly || r.favorite))
+      .filter((r) => (!cat || r.category === cat) && (!tag || r.tags.includes(tag)) && (!status || r.status === status) && (!col || r.collection === col) && (!favOnly || r.favorite) && (!sharedOnly || isRecentlyShared(r)))
       .filter((r) => !needle || [r.title, r.description, r.category, r.collection ?? '', ...r.tags, ...(r.transcript ?? []).map((l) => l.text)].some((s) => s.toLowerCase().includes(needle)))
-      .sort(SORTS[sort].cmp)
-  }, [lib.items, q, cat, tag, status, sort, col, favOnly])
+      .sort(sharedOnly ? (a, b) => (b.cloud?.sharedAt ?? '').localeCompare(a.cloud?.sharedAt ?? '') : SORTS[sort].cmp)
+  }, [lib.items, q, cat, tag, status, sort, col, favOnly, sharedOnly])
   const needle = q.trim().toLowerCase()
   const saidMatch = (r: Recording) => (needle ? (r.transcript ?? []).find((l) => l.text.toLowerCase().includes(needle)) : undefined)
-  const filtered = !!(q || cat || tag || status || col || favOnly)
-  const clear = () => { setQ(''); setCat(''); setTag(''); setStatus(''); setCol(''); setFavOnly(false) }
+  const filtered = !!(q || cat || tag || status || col || favOnly || sharedOnly)
+  const clear = () => { setQ(''); setCat(''); setTag(''); setStatus(''); setCol(''); setFavOnly(false); setSharedOnly(false) }
 
   // ---- multi-select ----
   const sel = shown.filter((r) => picked.has(r.id))
@@ -82,6 +92,26 @@ export function Library() {
     toast(name ? `${sel.length} added to "${name}"` : `${sel.length} removed from their collection`, 'ok')
     endSelect()
   }
+  const bulkPlaylist = () => {
+    const ids = sel.map((r) => r.id)
+    const existing = lists.find((p) => p.id === bulkList)
+    const name = existing ? existing.name : createPlaylist(bulkList === '+new' || !bulkList ? `Playlist ${lists.length + 1}` : bulkList, ids).name
+    if (existing) addToPlaylist(existing.id, ids)
+    toast(`${ids.length} added to the playlist "${name}"`, 'ok')
+    endSelect(); setShowLists(true)
+  }
+  const downloadOne = async (r: Recording) => {
+    try { const b = await getRecordingBlob(r.id); downloadBlob(b, `${safeFileName(r.title)}.${r.ext}`); audit('downloaded', r.title, fmtSize(b.size)) }
+    catch (e) { toast(`Could not download "${r.title}": ${String((e as Error)?.message ?? e)}`, 'err') }
+  }
+  /** Download, Open in OneDrive, Share - on every card and row. */
+  const actions = (r: Recording) => (
+    <span className="card-actions" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
+      <button className="icon-btn sm act" aria-label={`Download ${r.title}`} title="Download" onClick={() => void downloadOne(r)}><Icon name="download" size={15} /></button>
+      <OneDriveMenu recs={[r]} />
+      <button className="icon-btn sm act" aria-label={`Share ${r.title}`} title="Share" onClick={() => openShare(r.id)}><Icon name="share" size={15} /></button>
+    </span>
+  )
   const bulkDownload = async () => {
     setBusy('download')
     let failed = 0
@@ -143,12 +173,14 @@ export function Library() {
         <select className="input select" value={sort} onChange={(e) => setSort(e.target.value as Sort)} aria-label="Sort">
           {(Object.keys(SORTS) as Sort[]).map((s) => <option key={s} value={s}>{SORTS[s].label}</option>)}
         </select>
+        <button className={`btn chip-btn${sharedOnly ? ' active' : ''}`} aria-pressed={sharedOnly} title="Recordings you shared in the last 30 days, most recent first" onClick={() => setSharedOnly((v) => !v)}><Icon name="users" size={15} />Recently shared</button>
         <button className={`icon-btn star${favOnly ? ' on' : ''}`} aria-pressed={favOnly} aria-label="Show favourites only" title="Favourites only" onClick={() => setFavOnly((v) => !v)}><Icon name={favOnly ? 'starFill' : 'star'} /></button>
         <div className="seg icons" role="group" aria-label="View">
           <button className={view === 'grid' ? 'on' : ''} aria-pressed={view === 'grid'} aria-label="Grid view" title="Grid view" onClick={() => settingsStore.set((s) => ({ ...s, view: 'grid' }))}><Icon name="grid" /></button>
           <button className={view === 'list' ? 'on' : ''} aria-pressed={view === 'list'} aria-label="List view" title="List view" onClick={() => settingsStore.set((s) => ({ ...s, view: 'list' }))}><Icon name="list" /></button>
         </div>
         <button className={`btn${selecting ? ' active' : ''}`} aria-pressed={selecting} onClick={() => (selecting ? endSelect() : setSelecting(true))} disabled={!lib.items.length}><Icon name="check" />{selecting ? 'Done' : 'Select'}</button>
+        <button className={`btn${showLists ? ' active' : ''}`} aria-pressed={showLists} onClick={() => setShowLists((v) => !v)}><Icon name="queue" />Playlists{lists.length ? ` (${lists.length})` : ''}</button>
         <button className="btn" onClick={() => fileRef.current?.click()} title="Import a video file (or drop one anywhere on this page)"><Icon name="upload" />Import</button>
         {cloudAvailable && (
           <button className="icon-btn" aria-label="Refresh from OneDrive" title="Refresh from OneDrive" disabled={lib.syncing} onClick={() => void refreshLibrary(true)}><Icon name="refresh" className={lib.syncing ? 'spin' : ''} /></button>
@@ -163,10 +195,15 @@ export function Library() {
           <span className="bulk-col"><input className="input sm" value={bulkCol} list="bulk-cols" maxLength={40} placeholder="Collection name" aria-label="Collection name" onChange={(e) => setBulkCol(e.target.value)} />
             <datalist id="bulk-cols">{collections.map((c) => <option key={c} value={c} />)}</datalist>
             <button className="btn sm" disabled={!sel.length || !!busy} onClick={() => void bulkCollect()}><Icon name="folder" size={14} />{bulkCol.trim() ? 'Add to collection' : 'Clear collection'}</button></span>
+          <span className="bulk-col"><select className="input select sm" value={bulkList} aria-label="Playlist" onChange={(e) => setBulkList(e.target.value)}>
+            <option value="">New playlist</option>{lists.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+            <button className="btn sm" disabled={!sel.length || !!busy} onClick={bulkPlaylist}><Icon name="queue" size={14} />Add to playlist</button></span>
+          <OneDriveMenu recs={sel} variant="small" label="Open in OneDrive" />
           <button className="btn sm" disabled={!sel.length || !!busy} onClick={() => void bulkDownload()}><Icon name="download" size={14} />{busy === 'download' ? 'Downloading…' : 'Download'}</button>
           <button className="btn sm danger-ghost" disabled={!sel.length || !!busy} onClick={() => void bulkDelete()}><Icon name="trash" size={14} />{busy === 'delete' ? 'Deleting…' : 'Delete'}</button>
         </div>
       )}
+      {showLists && <PlaylistsPanel />}
       <div className="result-line">
         <span>{lib.loading ? 'Loading…' : `${shown.length} of ${lib.items.length} recording${lib.items.length === 1 ? '' : 's'}`}{lib.syncing ? ' · syncing with OneDrive…' : ''}{lib.mode === 'error' ? ' · showing the copy on this device' : ''}</span>
         {filtered && <button className="link" onClick={clear}>Clear filters</button>}
@@ -194,16 +231,18 @@ export function Library() {
               {saidMatch(r) && <div className="said"><Icon name="captions" size={13} /><span className="num">{fmtDuration(saidMatch(r)!.t)}</span> “{saidMatch(r)!.text}”</div>}
               <div className="rec-foot">
                 <StatusBadge r={r} />
+                <SharedBadge r={r} />
                 <RetryButton r={r} />
                 <span className="tags">{r.tags.slice(0, 3).map((t) => <span key={t} className="chip mini">{t}</span>)}{r.tags.length > 3 && <span className="chip mini">+{r.tags.length - 3}</span>}</span>
               </div>
+              <div className="rec-actions">{r.replyTo && <span className="chip mini" title="This is a video reply"><Icon name="reply" size={11} /> Reply</span>}<span className="grow" />{actions(r)}</div>
             </div>
           ))}
         </div>
       ) : (
         <div className="card table-wrap">
           <table className="table">
-            <thead><tr><th>Recording</th><th>Collection</th><th>Category</th><th>Tags</th><th>Duration</th><th>Size</th><th>Date</th><th>Storage</th></tr></thead>
+            <thead><tr><th>Recording</th><th>Collection</th><th>Category</th><th>Tags</th><th>Duration</th><th>Size</th><th>Date</th><th>Storage</th><th><span className="sr-only">Actions</span></th></tr></thead>
             <tbody>
               {shown.map((r) => (
                 <tr key={r.id} tabIndex={0} className={picked.has(r.id) ? 'picked' : ''} onClick={() => open(r)} onKeyDown={(e) => { if (e.key === 'Enter') open(r) }} aria-label={`${selecting ? 'Select' : 'Open'} ${r.title}`}>
@@ -214,7 +253,8 @@ export function Library() {
                   <td className="num">{fmtDuration(r.durationMs)}</td>
                   <td className="num">{fmtSize(r.size)}</td>
                   <td>{fmtDate(r.createdAt)}</td>
-                  <td><span className="row gap6"><StatusBadge r={r} /><RetryButton r={r} /></span></td>
+                  <td><span className="row gap6"><StatusBadge r={r} /><SharedBadge r={r} /><RetryButton r={r} /></span></td>
+                  <td>{actions(r)}</td>
                 </tr>
               ))}
             </tbody>

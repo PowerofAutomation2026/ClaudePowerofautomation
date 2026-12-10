@@ -12,8 +12,12 @@ function fakeCloud(): Plugin {
   interface F { id: string; path: string; b64: string; modified: string }
   const stores = new Map<string, Map<string, F>>()     // user -> lower-case path -> file
   let seq = 1
+  const mails: unknown[] = []
   const norm = (p: string) => '/' + String(p ?? '').split('/').filter(Boolean).join('/')
-  const meta = (f: F) => ({ Id: f.id, Name: f.path.split('/').pop(), DisplayName: f.path.split('/').pop(), Path: f.path, Size: Buffer.from(f.b64, 'base64').length, LastModified: f.modified, IsFolder: false })
+  const guid = (f: F) => `4f6b1c2d-0a1b-4c3d-9e8f-${f.id.replace(/\D/g, '').padStart(12, '0')}`
+  const seg = (user: string) => `${user}_contoso_com`
+  const host = 'https://contoso-my.sharepoint.com'
+  const meta = (f: F) => ({ ETag: `"{${guid(f).toUpperCase()}},1"`, Id: f.id, Name: f.path.split('/').pop(), DisplayName: f.path.split('/').pop(), Path: f.path, Size: Buffer.from(f.b64, 'base64').length, LastModified: f.modified, IsFolder: false })
   const folderMeta = (p: string) => ({ Id: `dir:${p}`, Name: p.split('/').pop() ?? '', Path: p, Size: 0, LastModified: '', IsFolder: true })
   const fail = (status: number, message: string) => ({ success: false, error: { status, message: JSON.stringify({ status, message }) } })
   const children = (st: Map<string, F>, dir: string) => {
@@ -61,9 +65,24 @@ function fakeCloud(): Plugin {
         if (!String(p.id).startsWith('dir:')) return fail(404, 'itemNotFound')
         return { success: true, data: { value: children(st, String(p.id).slice(4)) } }
       }
-      case 'CreateShareLinkV2': { const f = byId(p.id); return f ? { success: true, data: { WebUrl: `https://contoso-my.sharepoint.example/:v:/p/${user}/${f.id}?scope=${p.scope}` } } : fail(404, 'itemNotFound') }
-      case 'MyProfile_V2': return { success: true, data: { id: user, displayName: user.charAt(0).toUpperCase() + user.slice(1) + ' Example', mail: `${user}@contoso.example`, userPrincipalName: `${user}@contoso.example` } }
-      case 'SendEmailV2': return { success: true, data: undefined }
+      case 'CreateShareLinkV2': {       // Graph createLink: lower-case enum values in a JSON body, answer = a permission with link.webUrl
+        const f = byId(p.id); if (!f) return fail(404, 'itemNotFound')
+        const b = p.body ?? {}
+        if (!['view', 'edit'].includes(b.type) || !['organization', 'anonymous'].includes(b.scope)) return fail(400, `invalidRequest: createLink expects type view|edit and scope organization|anonymous, got ${JSON.stringify(b)}`)
+        if (variant === 'noanon' && b.scope === 'anonymous') return fail(403, 'accessDenied: sharing with anyone has been disabled by your administrator')
+        return { success: true, data: { id: `perm-${f.id}`, roles: [b.type === 'edit' ? 'write' : 'read'], link: { type: b.type, scope: b.scope, webUrl: `${host}/:v:/g/personal/${seg(user)}/E${Buffer.from(guid(f)).toString('base64url').slice(0, 22)}?e=${b.type[0]}${b.scope[0]}` } } }
+      }
+      case 'MyProfile_V2': return { success: true, data: { id: user, displayName: user.charAt(0).toUpperCase() + user.slice(1) + ' Example', mail: `${user}@contoso.example`, userPrincipalName: `${user}@contoso.example`, ...(/mySite/i.test(String(p.$select ?? '')) && variant !== 'nosite' ? { mySite: `${host}/personal/${seg(user)}/` } : {}) } }
+      case 'SendEmailV2': mails.push({ user, ...(p.emailMessage ?? {}) }); return { success: true, data: undefined }
+      case 'CalendarGetTables_V2': return { success: true, data: { value: [{ name: 'cal-birthdays', displayName: 'Birthdays' }, { name: 'cal-default', displayName: 'Calendar' }] } }
+      case 'GetEventsCalendarViewV3': {
+        if (p.calendarId !== 'cal-default') return fail(404, `calendar ${p.calendarId} not found`)
+        const at = (h: number, m = 0) => { const d = new Date(); d.setHours(h, m, 0, 0); return d.toISOString().replace(/Z$/, '0000') }
+        return { success: true, data: { value: [
+          { subject: 'Quarterly business review', start: at(14), end: at(15), requiredAttendees: 'bob@contoso.example;carol@contoso.example;', optionalAttendees: 'dave@contoso.example', organizer: `${user}@contoso.example` },
+          { subject: 'Daily stand-up', start: at(9), end: at(9, 15), requiredAttendees: 'team@contoso.example', optionalAttendees: '', organizer: 'bob@contoso.example' },
+        ] } }
+      }
       default: return fail(404, `Unknown fake operation ${op}`)
     }
   }
@@ -73,8 +92,9 @@ function fakeCloud(): Plugin {
     configureServer(server) {
       server.middlewares.use('/__fakecloud', (req, res) => {
         const send = (o: unknown) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(o)) }
-        if (req.method === 'DELETE') { stores.clear(); return send({ cleared: true }) }   // test helper: start from an empty fake OneDrive
+        if (req.method === 'DELETE') { stores.clear(); mails.length = 0; return send({ cleared: true }) }   // test helper: start from an empty fake OneDrive
         if (req.method === 'GET') {   // test helper: what is stored, per user
+          if (/mails/.test(req.url ?? '')) return send(mails)
           return send(Object.fromEntries([...stores].map(([u, st]) => [u, [...st.values()].map((f) => ({ path: f.path, size: Buffer.from(f.b64, 'base64').length }))])))
         }
         let body = ''

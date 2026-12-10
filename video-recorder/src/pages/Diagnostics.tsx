@@ -11,6 +11,7 @@ import { cloudStateInfo } from '../services/cloudstate'
 import { libraryStore, refreshLibrary, repairCloudCopies, userStore } from '../services/library'
 import { popoutStore, rememberedStrategy } from '../services/popout'
 import { scopeName } from '../lib/scope'
+import { oneDriveInfo, oneDriveStore } from '../services/onedrive'
 import { brandStore, fullName, brandSource, logoIsPlaceholder } from '../lib/brand'
 import { canCamera, canScreen, isMobile, devicesStore, inIframe, MIME_CANDIDATES, SCREEN_MIME_CANDIDATES, needsPopout, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
 import { RELEASE } from '../components/Delight'
@@ -31,6 +32,7 @@ export function Diagnostics() {
   const dev = useStore(devicesStore)
   const pop = useStore(popoutStore)
   const brand = useStore(brandStore)
+  useStore(oneDriveStore)
   const rec = useStore(recorderStore)
   const s = useStore(settingsStore)
   useSyncExternalStore(subscribeLog, logVersion, logVersion)
@@ -54,6 +56,7 @@ export function Diagnostics() {
     ['Storage mode', lib.mode === 'cloud' ? 'Cloud (OneDrive for Business) - OneDrive is the source of truth' : lib.mode === 'offline' ? `Cloud unreachable: ${lib.cloudError}` : lib.mode === 'error' ? `Sync error: ${lib.cloudError}` : 'Local mode (no connectors bound)'],
     ['Data scope', cloudAvailable ? `Your OneDrive: ${cleanFolder(s.folder)} (your own connection; only your recordings are shown)` : `This browser only: ${scopeName()}`],
     ['Last sync', lib.lastSync ? `${lib.lastSync} - ${lib.syncDetail}` : lib.syncDetail || 'not yet'],
+    ['OneDrive web address', oneDriveInfo()],
     ['Upload mechanism', uploadMechanism()],
     ['Last upload check', lastCheckText()],
     ['Settings / audit in OneDrive', cloudAvailable ? `${cloudStateInfo.settings} / ${cloudStateInfo.audit}` : 'n/a (Local mode)'],

@@ -43,16 +43,15 @@ export const tourDue = () => settingsStore.get().tourVersion !== RELEASE
 export const whatsNewDue = () => settingsStore.get().seenVersion !== RELEASE
 
 const NEWS: { icon: IconName; title: string; text: string }[] = [
-  { icon: 'screen', title: 'Screen recording, fixed', text: 'Screen and Screen + Camera are now recorded through a fixed-size picture as WebM, so resizing a window can no longer break the file. A recording is never thrown away.' },
-  { icon: 'script', title: 'Teleprompter', text: 'A scrolling script over the picture - only you see it. Speed, text size and mirror mode.' },
-  { icon: 'wand', title: 'Branded title cards', text: 'Optional three-second intro and outro cards with your title, name and date.' },
-  { icon: 'camera', title: 'Camera styles and filters', text: 'Circle, rounded or side panel, a brand-colour border, warm / black-and-white / vivid filters, noise suppression.' },
-  { icon: 'laser', title: 'Laser pointer', text: 'Point at things while recording: a glowing trail that fades by itself.' },
-  { icon: 'qr', title: 'QR code sharing', text: 'Show a QR code of the organization link - generated on your device.' },
-  { icon: 'gif', title: 'GIF export', text: 'Save 5 to 15 seconds of a recording as an animated GIF for chat or email.' },
-  { icon: 'note', title: 'Notes and reactions', text: 'Pin notes and reactions to moments of a video; they show as markers under the player.' },
-  { icon: 'flame', title: 'Streak and weekly goal', text: 'The dashboard shows your recording streak and progress towards your weekly goal.' },
-  { icon: 'sun', title: 'New look', text: 'A lighter, bolder brand theme is now the default. The dark theme is one click away (top right).' },
+  { icon: 'onedrive', title: 'Open in OneDrive', text: 'Next to Download on every card, in the player and for a selection: open the file in the OneDrive web viewer, or the folder it is in.' },
+  { icon: 'share', title: 'A real share sheet', text: 'Share in OneDrive with its own dialog, or copy a view / edit link, post to Teams, e-mail, show a QR code or copy an embed code. Problems are shown, never hidden.' },
+  { icon: 'users', title: 'See what is shared', text: 'Cards show a "Shared" badge with the scope, and "Recently shared" filters the library.' },
+  { icon: 'sparkle', title: 'Smart titles and tags', text: 'After a recording with captions, one click fills in a title, tags and chapters - worked out on your device.' },
+  { icon: 'wand', title: 'Thumbnail designer', text: 'Pick a frame and add the title in brand style. Three templates.' },
+  { icon: 'queue', title: 'Playlists', text: 'Put recordings in order, play them back-to-back and share the list with links.' },
+  { icon: 'calendar', title: 'Record for a meeting', text: "Pick one of today's meetings: the title, tag and attendees are filled in for you (needs the Outlook connector)." },
+  { icon: 'reply', title: 'Video replies', text: 'Answer a recording with a recording. The player shows the thread.' },
+  { icon: 'trash', title: 'Cleanup assistant', text: 'Settings > Storage shows the largest, oldest and duplicate recordings with one-click actions.' },
 ]
 /** Shown once per user after an update (and any time from the version badge). */
 export function WhatsNew({ onClose }: { onClose: (tour: boolean) => void }) {
@@ -84,7 +83,7 @@ const STEPS: { icon: IconName; title: string; text: string; page: Page }[] = [
   { icon: 'script', title: 'Look prepared', text: 'Turn on the teleprompter for a scrolling script only you can see, add a branded intro and outro card, and pick a camera style and filter.', page: 'record' },
   { icon: 'scissors', title: 'Point, draw, polish', text: 'Use the pen, highlighter and laser pointer while recording, let live captions build a searchable transcript, and trim before you save.', page: 'record' },
   { icon: 'library', title: 'Everything in your library', text: 'Recordings live in your own OneDrive, so they are there on every device. Add notes and reactions to moments, export a GIF, star favourites.', page: 'library' },
-  { icon: 'shield', title: 'Private by default', text: 'Only you see your recordings. Share one with an organization link, a QR code, to Teams or by email when you decide to.', page: 'settings' },
+  { icon: 'shield', title: 'Private by default', text: 'Only you see your recordings. Share one from the share sheet - in OneDrive, with a link, to Teams, by e-mail or with a QR code - and open any file or its folder in OneDrive.', page: 'settings' },
 ]
 export function Tour() {
   const due = useStore(settingsStore).tourVersion !== RELEASE

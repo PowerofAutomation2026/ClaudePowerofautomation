@@ -103,7 +103,7 @@ export async function toJson<T>(data: any): Promise<T> {
 }
 
 // ------------------------------------------------------------------ OneDrive
-export interface CloudEntry { id: string; name: string; path: string; size: number; modified: string; isFolder: boolean }
+export interface CloudEntry { id: string; name: string; path: string; size: number; modified: string; isFolder: boolean; etag?: string; webUrl?: string }
 
 const entry = (m: any): CloudEntry => ({
   id: String(m?.Id ?? m?.id ?? ''),
@@ -112,6 +112,8 @@ const entry = (m: any): CloudEntry => ({
   size: Number(m?.Size ?? m?.size ?? 0),
   modified: String(m?.LastModified ?? m?.lastModified ?? m?.lastModifiedDateTime ?? ''),
   isFolder: !!(m?.IsFolder ?? m?.isFolder ?? m?.folder),
+  etag: m?.ETag ?? m?.eTag ?? m?.etag ?? undefined,
+  webUrl: m?.WebUrl ?? m?.webUrl ?? undefined,
 })
 const asList = (d: any): any[] => (Array.isArray(d) ? d : Array.isArray(d?.value) ? d.value : [])
 const is404 = (e: unknown) => (e as ConnectorError)?.status === 404 || /\b404\b|not\s*found|itemNotFound/i.test(String((e as Error)?.message))
@@ -328,17 +330,71 @@ export async function deleteFile(id: string): Promise<void> {
   catch (e) { if (!is404(e)) throw e }
 }
 
-export async function shareLink(id: string, scope: 'Organization' | 'Anonymous'): Promise<string> {
+/**
+ * CreateShareLink / CreateShareLinkV2.
+ *  - V1 takes `type` and `scope` as QUERY parameters with capitalised values (View, Organization) and answers {WebUrl}.
+ *  - V2 is a Microsoft Graph createLink call: a JSON BODY {type, scope} with LOWER-CASE values (view, organization)
+ *    and answers a permission object {link: {webUrl}}. Up to 1.2.1 the body carried the capitalised V1 values.
+ * The SDK sends a non-binary body as JSON.stringify(value) with Content-Type application/json (same executor code
+ * as in binaryfix.ts), so a plain object is right here. Both spellings are tried before giving up, and the error
+ * that is thrown carries the operation, the parameters and the connector's answer.
+ */
+export async function shareLink(id: string, scope: 'Organization' | 'Anonymous', type: 'View' | 'Edit' = 'View'): Promise<string> {
   const op = need('shareLink')
   const hasBody = op.params.some((p) => p.in === 'body')
-  const d = await call(op, { path: [id], query: { type: 'View', scope }, body: hasBody ? { type: 'View', scope } : undefined })
-  const url = d?.WebUrl ?? d?.webUrl ?? d?.link?.webUrl ?? d?.Link?.WebUrl ?? d?.url ?? (typeof d === 'string' ? d : '')
-  if (!url || !/^https?:\/\//i.test(String(url))) throw new Error('The connector did not return a share link')
-  return String(url)
+  const hasQuery = op.params.some((p) => p.in === 'query' && /^(type|scope)$/i.test(p.name))
+  const read = (d: any): string => {
+    const url = d?.WebUrl ?? d?.webUrl ?? d?.link?.webUrl ?? d?.Link?.WebUrl ?? d?.link?.WebUrl ?? d?.body?.link?.webUrl ?? d?.url ?? (typeof d === 'string' ? d : '')
+    return url && /^https:\/\//i.test(String(url)) ? String(url) : ''
+  }
+  const attempts = hasBody ? [(x: string) => x.toLowerCase(), (x: string) => x] : [(x: string) => x, (x: string) => x.toLowerCase()]
+  const tried: string[] = []
+  let lastAnswer: unknown
+  for (const f of attempts) {
+    const v = { type: f(type), scope: f(scope) }
+    try {
+      const d = await call(op, { path: [id], query: hasQuery || !hasBody ? v : {}, body: hasBody ? v : undefined })
+      const url = read(d)
+      if (url) return url
+      lastAnswer = d
+      tried.push(`${JSON.stringify(v)} -> no link in the answer`)
+    } catch (e) { tried.push(`${JSON.stringify(v)} -> ${String((e as Error)?.message ?? e).slice(0, 220)}`) }
+  }
+  let answer = ''
+  try { answer = lastAnswer === undefined ? '' : ` Last answer: ${JSON.stringify(lastAnswer).slice(0, 200)}` } catch { /* ignore */ }
+  throw new Error(`OneDrive did not create a ${type.toLowerCase()} link for ${scope === 'Organization' ? 'your organization' : 'anyone'} (${op.op}, ${hasBody ? 'JSON body' : 'query parameters'}). ${tried.join(' | ')}.${answer} Your organization's sharing policy may not allow this kind of link - "Share in OneDrive" always works.`)
 }
 
 // ------------------------------------------------------------------ Office 365
 export const mailAvailable = hasConnectors && !!bound('sendMail')
 export async function sendMail(to: string, subject: string, html: string): Promise<void> {
   await call(need('sendMail'), { body: { To: to.replace(/[,\s]+/g, ';'), Subject: subject, Body: html, Importance: 'Normal' } })
+}
+
+// ------------------------------------------------------------------ calendar ("Record for a meeting")
+export const calendarAvailable = hasConnectors && !!bound('calendarView')
+/** Today's events from the user's default calendar, soonest first. */
+export async function todaysMeetings(): Promise<{ subject: string; start: string; end: string; attendees: string[]; organizer: string }[]> {
+  const op = need('calendarView')
+  let calendarId = 'Calendar'
+  const tables = bound('calendars')
+  if (tables) {
+    try {
+      const list = asList(await call(tables, {}))
+      const def = list.find((c: any) => /^calendar$/i.test(String(c?.DisplayName ?? c?.displayName ?? c?.name ?? c?.Name ?? ''))) ?? list[0]
+      calendarId = String(def?.Name ?? def?.name ?? def?.id ?? def?.Id ?? calendarId)
+    } catch (e) { log(`calendar: could not list calendars (${String((e as Error)?.message ?? e).slice(0, 120)}) - using "Calendar"`) }
+  }
+  const from = new Date(); from.setHours(0, 0, 0, 0)
+  const to = new Date(from.getTime() + 86400_000)
+  const a = from.toISOString(), b = to.toISOString()
+  const d = await call(op, { path: [calendarId], query: { calendarId, table: calendarId, startDateTimeOffset: a, endDateTimeOffset: b, startDateTimeUtc: a, endDateTimeUtc: b, startDateTime: a, endDateTime: b, $top: 50, $orderby: 'start/dateTime' } })
+  const when = (x: any): string => { const v = typeof x === 'object' && x ? x.dateTime ?? x.DateTime : x; if (!v) return ''; const s = String(v); const t = new Date(/[zZ]|[+-]\d\d:?\d\d$/.test(s) ? s : s + 'Z'); return isNaN(t.getTime()) ? '' : t.toISOString() }
+  const people = (x: any): string[] => (Array.isArray(x) ? x.map((p) => String(p?.emailAddress?.address ?? p?.address ?? p ?? '')) : String(x ?? '').split(/[;,]/)).map((s) => s.trim()).filter((s) => /^[^\s@]+@[^\s@]+$/.test(s))
+  return asList(d).map((e: any) => ({
+    subject: String(e?.subject ?? e?.Subject ?? '(no subject)'),
+    start: when(e?.start ?? e?.Start), end: when(e?.end ?? e?.End),
+    attendees: [...new Set([...people(e?.requiredAttendees ?? e?.RequiredAttendees), ...people(e?.optionalAttendees ?? e?.OptionalAttendees), ...people(e?.attendees)])].slice(0, 60),
+    organizer: String(e?.organizer?.emailAddress?.address ?? e?.organizer ?? e?.Organizer ?? ''),
+  })).filter((e) => e.start).sort((x, y) => x.start.localeCompare(y.start))
 }

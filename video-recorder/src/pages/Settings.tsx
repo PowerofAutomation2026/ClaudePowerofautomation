@@ -4,6 +4,7 @@ import { audit, auditStore, clearAudit, exportAuditCsv } from '../lib/audit'
 import { fmtDate } from '../lib/format'
 import { cleanFolder, DEFAULT_SETTINGS, settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
+import { CleanupAssistant } from '../components/CleanupAssistant'
 import { toast } from '../lib/toast'
 import { confirmAsk } from '../lib/ui'
 import { cloudAvailable } from '../services/cloud'
@@ -148,6 +149,7 @@ export function SettingsPage() {
             </div>
           </div>
           <div className="row"><button className="btn" onClick={cleanup}><Icon name="trash" />Run cleanup now</button></div>
+          <CleanupAssistant />
         </section>
 
         <section className="card">

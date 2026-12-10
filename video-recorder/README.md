@@ -9,6 +9,52 @@ the screen, or both, and keeping the recordings in the user's own OneDrive for B
 - **Private per user.** Each person uses their own connections and sees only their own recordings.
 - **Brandable.** Your organisation's logo and colours live in `src/brand` and are compiled into the app (see [Branding](#branding)).
 
+## What is new in 1.3.0
+
+**Open in OneDrive, a Share that always answers, and a set of new tools.** No new connector and no app registration:
+everything still runs on the signed-in user's own connections.
+
+- **Open in OneDrive** - next to Download on every card and list row, in the player and in the multi-select bar:
+  *Open file in OneDrive* (web viewer) and *Open folder location*. The address is built without any extra API:
+  `https://<tenant>-my.sharepoint.com/personal/<user>/_layouts/15/onedrive.aspx?id=<file>&parent=<folder>` (folder:
+  `?id=<folder>&view=0`). The personal-site base is taken from the first source that is available, in this order:
+  `mySite` from Office 365 Users, a web URL in a connector answer, the host of a sharing link, and last the sign-in
+  name (`*.onmicrosoft.com` only). It is cached per user and Diagnostics shows which source was used ("OneDrive web
+  address"). If nothing can be derived, `https://www.office.com/launch/onedrive` opens with a notice.
+- **Why Share did nothing before, and the fix.** Three causes were found in the code: (1) `CreateShareLinkV2` takes a
+  Graph `createLink` body with lower-case values (`{"type":"view","scope":"organization"}`) but the app sent
+  `View` / `Organization`; (2) "Share to Teams" opened its window after waiting for the link, so the browser blocked
+  it silently; (3) the share panel was rendered below the fold of the player. Now V1 (query parameters, capitalised)
+  and V2 (JSON body, lower-case) are each called in their own shape, the other one is tried on failure, and every
+  failure is shown in the share sheet with the operation name, both attempts and the connector's answer (**Copy
+  details**).
+- **Share sheet.** The main button is **Share in OneDrive...**; below it: copy link (can view / can edit, with the
+  scope shown), Share to Teams, e-mail (Outlook connector, else `mailto:`), QR code and **Copy embed code**. Cards
+  show a **Shared** badge with the scope, and the library has a **Recently shared** filter (30 days).
+  - *What is verified and what is not:* OneDrive's own sharing dialog cannot be embedded or opened by URL without an
+    app registration - `sharedialog.aspx` needs list and item ids the connector does not return, and there is no
+    documented URL parameter that opens the Share pane. So the button opens the file in the OneDrive web viewer and
+    shows the hint "Click Share in OneDrive to invite people". The URL building is unit-tested; how these addresses
+    behave in your tenant has **not** been verified. The embed code (`embed.aspx?UniqueId=<guid>`, GUID read from
+    the file's ETag) is a best effort too. The connector offers organization and anonymous links only; for specific
+    people use the OneDrive dialog.
+- **Smart titles, tags and chapters** - suggested on the device from captions and bookmarks (TF-IDF, no service);
+  one click applies a chip.
+- **Thumbnail designer** - pick a frame, add a title, choose Banner, Bold, Side or Frame only, save as thumbnail or
+  download a PNG.
+- **Playlists** - ordered lists that play back to back, stored in `<folder>/playlists.json`; share as a list of
+  links (copy or e-mail).
+- **Record for a meeting** - when the Outlook connector offers a calendar-view operation, today's meetings are listed
+  on the Record page; picking one fills in title, tag and attendees (offered again in the share sheet). Hidden when
+  the operation is not bound.
+- **Video replies** - *Record a reply* in the player; replies are shown as a thread on both recordings.
+- **Cleanup assistant** (Settings > Storage) - largest, oldest and duplicates (same size and duration), with Delete
+  or *Keep only in cloud*.
+- **Polish** - button press, card lift, shimmer loaders and an animated empty state; all of it is switched off by
+  `prefers-reduced-motion`.
+- **Tests** - `npm run test:unit` (URL builders with dotted, hyphenated, apostrophe and custom-domain sign-in names;
+  smart suggestions) and `npm run test:upload`; `npm test` runs both.
+
 ## What is new in 1.2.1
 
 **OneDrive uploads are now stored as real video files.** In 1.2.0 OneDrive received the base64 *text* of a recording
@@ -166,8 +212,8 @@ the published app. After deploying, share the app in make.powerapps.com; every u
 | Connector | API name | Needed | Used for |
 | --- | --- | --- | --- |
 | OneDrive for Business | `shared_onedriveforbusiness` | Required for cloud storage | Upload video + metadata, list, download, delete, share links |
-| Office 365 Users | `shared_office365users` | Optional | Your name and email (owner, watermark) |
-| Office 365 Outlook | `shared_office365` | Optional | "Send email" from the Share panel |
+| Office 365 Users | `shared_office365users` | Optional | Your name and email (owner, watermark); `mySite` for "Open in OneDrive" |
+| Office 365 Outlook | `shared_office365` | Optional | E-mail from the share sheet; today's meetings on the Record page |
 
 Without OneDrive the app still works, in Local mode.
 
@@ -344,12 +390,13 @@ this version. Mobile support, zero-touch deployment and "no app registration" we
 npm install
 npm run dev      # http://127.0.0.1:3000 - Local mode, no connectors
 npm run build    # tsc --noEmit && vite build
+npm test         # unit tests + upload proof (no browser, no tenant)
 ```
 
 Development-only switches (compiled out of production builds):
 
 - `?fakecloud=1` - an in-memory fake OneDrive served by the Vite dev server replaces the connectors, so sync, reload
-  and sharing can be exercised without a tenant (`?fakecloud=nolist` also breaks folder listing).
+  and sharing can be exercised without a tenant (`?fakecloud=nolist` also breaks folder listing, `nosite` hides `mySite`, `noanon` refuses anonymous links).
 - `?user=alice` - pretend to be another signed-in user; a user switcher appears in the top bar.
 
 | Path | Purpose |
@@ -357,6 +404,8 @@ Development-only switches (compiled out of production builds):
 | `src/services/connector.ts` | Discovers connector operations from `.power/schemas/appschemas/dataSourcesInfo.ts`, calls them through the SDK |
 | `src/services/cloud.ts` | OneDrive / Office 365 operations, binary encode / decode |
 | `src/services/library.ts` | Library state, IndexedDB + OneDrive sync, upload, share, retention |
+| `src/lib/onedriveUrl.ts`, `src/services/onedrive.ts` | OneDrive web addresses (pure builders + per-user base cache) |
+| `src/lib/smart.ts`, `src/services/playlists.ts` | Smart suggestions (TF-IDF); playlists |
 | `src/services/recorder.ts` | Capture, canvas compositing, audio mixing, MediaRecorder, bookmarks, captions, drawing, import |
 | `src/services/popout.ts`, `src/CaptureApp.tsx` | Screen capture through a pop-out window (strategies A and B) |
 | `src/services/identity.ts`, `src/lib/scope.ts` | Signed-in user, per-user storage scope |

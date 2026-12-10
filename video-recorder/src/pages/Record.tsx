@@ -5,7 +5,7 @@ import { optionsStore, settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { watermarkText } from '../lib/brand'
-import { confirmAsk, go } from '../lib/ui'
+import { clearContext, confirmAsk, contextStore, go } from '../lib/ui'
 import { cloudAvailable } from '../services/cloud'
 import { displayUser, libraryStore, saveCloudOnly, saveNewRecording, userStore } from '../services/library'
 import { cancelPopout, dismissPopout, focusPopout, popoutCommand, popoutStore, startPopout } from '../services/popout'
@@ -20,6 +20,8 @@ import { BlobPlayer, StreamView, Switch } from '../components/common'
 import { celebrate } from '../components/Delight'
 import { Teleprompter } from '../components/Teleprompter'
 import { MetaForm, type MetaValues } from '../components/MetaForm'
+import { SmartSuggest } from '../components/SmartSuggest'
+import { RecordFor } from '../components/MeetingPicker'
 
 const MODES: { key: Mode; label: string; hint: string; icon: IconName }[] = [
   { key: 'both', label: 'Screen + Camera', hint: 'Your screen with a camera bubble', icon: 'pip' },
@@ -153,6 +155,7 @@ function Setup() {
   return (
     <div className="studio">
       <div className="studio-main">
+        <RecordFor />
         <div className={`stage card${o.mode === 'camera' ? ' cam' : ''}`}>
           {o.mode === 'camera' ? (
             pv.stream ? <div className="stage-fill" style={{ filter: CAM_FILTERS[o.camFilter] }}><StreamView stream={pv.stream} mirror={!isMobile || o.facing === 'user'} className="stage-video" /></div> : (
@@ -584,7 +587,17 @@ function TrimBar({ blob, durationMs, start, end, pos, onChange, onSeek }: { blob
 function Review({ result }: { result: RecResult }) {
   const lib = useStore(libraryStore)
   const user = useStore(userStore)
-  const [meta, setMeta] = useState<MetaValues>(() => ({ title: `Recording ${stamp(new Date(result.createdAt))}`, description: '', tags: [], category: 'Meeting', sharing: settingsStore.get().defaultSharing, collection: '' }))
+  const ctx = useStore(contextStore)
+  const replyParent = ctx.replyTo ? lib.items.find((x) => x.id === ctx.replyTo) : undefined
+  const [meta, setMeta] = useState<MetaValues>(() => {
+    const c = contextStore.get(); const p = c.replyTo ? libraryStore.get().items.find((x) => x.id === c.replyTo) : undefined
+    return {
+      title: p ? `Re: ${p.title}` : c.meeting ? c.meeting.subject : `Recording ${stamp(new Date(result.createdAt))}`, description: c.meeting ? `Recorded for the meeting "${c.meeting.subject}" on ${new Date(c.meeting.start).toLocaleString()}.` : '',
+      tags: p ? [...new Set([...p.tags, 'reply'])].slice(0, 12) : c.meeting ? ['meeting'] : [], category: p ? p.category : 'Meeting', sharing: settingsStore.get().defaultSharing, collection: p?.collection ?? '',
+    }
+  })
+  const [marks, setMarks] = useState(result.bookmarks)
+  useEffect(() => { setMarks(result.bookmarks) }, [result.bookmarks])
   const [saving, setSaving] = useState(false)
   const [range, setRange] = useState<[number, number]>([0, result.durationMs])
   const [pos, setPos] = useState(0)
@@ -634,7 +647,8 @@ function Review({ result }: { result: RecResult }) {
     const rec: Recording = {
       id: newId(), title: meta.title.trim() || `Recording ${stamp(new Date(result.createdAt))}`, description: meta.description.trim(), tags: meta.tags, category: meta.category, sharing: meta.sharing,
       createdAt: result.createdAt, durationMs: result.durationMs, size: result.blob.size, mime: result.mime, ext: result.ext, width: result.width, height: result.height, thumb: result.thumb,
-      owner: displayUser(), ownerId: user.id, ownerUpn: user.upn, bookmarks: result.bookmarks, transcript: result.transcript, collection: meta.collection.trim() || undefined, hasLocal: true, status: 'local',
+      owner: displayUser(), ownerId: user.id, ownerUpn: user.upn, bookmarks: marks, transcript: result.transcript, collection: meta.collection.trim() || undefined, hasLocal: true, status: 'local',
+      replyTo: replyParent?.id, meeting: ctx.meeting?.subject, attendees: ctx.meeting?.attendees.length ? ctx.meeting.attendees : undefined,
     }
     try {
       try { await saveNewRecording(rec, result.blob); toast(cloudAvailable && !tooBig ? 'Saved - uploading to OneDrive…' : 'Saved on this device', 'ok') }
@@ -645,6 +659,7 @@ function Review({ result }: { result: RecResult }) {
         toast('Saved to OneDrive (this browser could not keep a local copy).', 'ok')
       }
       celebrate()
+      clearContext()
       clearResult()
       go('library')
     } catch (e) {
@@ -708,7 +723,14 @@ function Review({ result }: { result: RecResult }) {
       </div>
       <aside className="studio-side card">
         <h2>Review &amp; save</h2>
+        {(replyParent || ctx.meeting) && (
+          <p className="note" data-testid="rec-context"><Icon name={replyParent ? 'reply' : 'calendar'} size={15} /><span className="grow">{replyParent ? <>Reply to <b>{replyParent.title}</b></> : <>For the meeting <b>{ctx.meeting!.subject}</b>{ctx.meeting!.attendees.length ? ` - ${ctx.meeting!.attendees.length} attendee${ctx.meeting!.attendees.length === 1 ? '' : 's'} prefilled for sharing` : ''}</>}</span>
+            <button className="link" onClick={clearContext}>Remove</button></p>
+        )}
         <MetaForm idPrefix="rv" value={meta} onChange={setMeta} />
+        <SmartSuggest transcript={result.transcript} durationMs={result.durationMs} title={meta.title} tags={meta.tags} bookmarks={marks}
+          onTitle={(t) => setMeta((m) => ({ ...m, title: t }))} onTag={(t) => setMeta((m) => (m.tags.includes(t) ? m : { ...m, tags: [...m.tags, t] }))}
+          onChapters={(c) => setMarks((b) => [...b, ...c].sort((x, y) => x.t - y.t))} />
         <div className="save-row">
           <button className="btn danger-ghost" onClick={discard} disabled={saving || !!trim}><Icon name="trash" />Discard</button>
           <button className="btn primary xl" onClick={save} disabled={saving || !!trim} data-autofocus><Icon name={cloudAvailable && !tooBig ? 'cloudUp' : 'check'} />{saving ? 'Saving…' : cloudAvailable && !tooBig ? 'Save to OneDrive' : 'Save'}</button>
