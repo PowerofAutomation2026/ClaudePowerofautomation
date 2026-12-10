@@ -9,6 +9,35 @@ the screen, or both, and keeping the recordings in the user's own OneDrive for B
 - **Private per user.** Each person uses their own connections and sees only their own recordings.
 - **Brandable.** Your organisation's logo and colours live in `src/brand` and are compiled into the app (see [Branding](#branding)).
 
+## What is new in 1.2.1
+
+**OneDrive uploads are now stored as real video files.** In 1.2.0 OneDrive received the base64 *text* of a recording
+(for example 2,410,008 bytes for a 1,807,471-byte file), so the upload check failed.
+
+- **Cause, read from the SDK source** (`@microsoft/power-apps` 1.6.1,
+  `dist/internal/data/core/data/executors/connectorDataOperationExecutor.js`): the body of a connector operation is
+  only sent as raw bytes when its body parameter in `dataSourcesInfo` says `format: 'binary'` **and** the value is a
+  base64 string - `if (bodyParam.format === 'binary' && typeof value === 'string') { return base64ToUint8Array(value); }`
+  followed by `return JSON.stringify(value);` for everything else (a Blob, Uint8Array or `{"$content"}` object
+  included). The executor then sets `'Content-Type': 'application/octet-stream'` and `runtimeDataClient.js` wraps the
+  bytes in `new Blob([config.body], { type: 'application/octet-stream' })`. The schema generated for OneDrive
+  `CreateFile` / `UpdateFile` did not carry that marker.
+- **Fix:** at start-up the app marks the body parameter of `CreateFile` and `UpdateFile` as `format: 'binary'` in the
+  in-memory schema it hands to the SDK (`src/services/binaryfix.ts`) and always sends a base64 string. Nothing changes
+  in OneDrive, the connector or the deployment. The SDK dependency is now `^1.6.1`, the first version checked to have
+  this path.
+- **Proof:** `npm run test:upload` runs the real SDK executor from `node_modules` against a mocked Power Apps host and
+  asserts that the request body is an `application/octet-stream` Blob with exactly the bytes of the recording (same
+  length, WebM header `1A 45 DF A3`). The same test reproduces the 2,410,008-byte result without the fix.
+- **Every upload is still verified** by the size OneDrive reports. If it ever differs, the corrupt cloud file is
+  deleted again, the recording stays on the device and **Retry** is offered.
+- **Repair cloud copies** (Diagnostics): finds recordings an older version stored as text (about 4/3 of the real size)
+  and replaces them - from the local copy when there is one, otherwise by downloading, decoding and uploading again.
+  Such files also keep playing inside the app before they are repaired. A repaired file gets a new share link.
+- **Diagnostics** shows the upload mechanism in use and the result of the last upload check.
+- **Large files:** the OneDrive for Business connector offers no chunked upload operation, so a recording is still
+  sent in one request and the maximum upload size setting (default 100 MB) stays in place.
+
 ## What is new in 1.2.0
 
 **Fixed**
@@ -292,11 +321,13 @@ this version. Mobile support, zero-touch deployment and "no app registration" we
 - **"Screen sharing was not started".** The share dialog was cancelled. Press Record again and choose a screen, window
   or tab. Tick "Share audio" there to capture system/tab audio.
 - **Upload fails or the file is too large.** Recordings over the limit in Settings (default 100 MB) stay on the
-  device. Connector uploads send the whole file in one request (base64), so very large files can fail or time out;
+  device. Connector uploads send the whole file in one request (the connector has no chunked upload), so very large files can fail or time out;
   lower the quality preset or the maximum length. Failed uploads keep the local copy and show **Retry**.
-- **Uploaded file does not play from OneDrive.** The upload body shape did not match what the connector runtime
-  expects. The app checks the stored size after every upload and switches shape automatically; you can also switch it
-  by hand in Diagnostics ("Switch shape"). The single function to change is `encodeBinary` in `src/services/cloud.ts`.
+- **Uploaded file does not play from OneDrive.** It was uploaded by a version before 1.2.1, which stored the base64
+  text instead of the video. Open **Diagnostics > Repair cloud copies** once. New uploads are sent as raw bytes and
+  checked; "Upload mechanism" and "Last upload check" in Diagnostics show what happened. If a check ever fails, the
+  corrupt cloud file is removed and the recording stays on the device - send **Copy diagnostics** to your
+  administrator. The mechanism is explained in `src/services/binaryfix.ts` and proven by `npm run test:upload`.
 - **Something is "Missing" in Diagnostics.** The connector was not added, or its operation is named differently in
   your tenant. Re-run `Deploy.cmd`; if it stays missing, press **Copy diagnostics** and send the text. Operation
   matching rules live in `OPS` in `src/services/connector.ts`.

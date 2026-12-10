@@ -35,14 +35,14 @@ function fakeCloud(): Plugin {
       case 'CreateFile': {
         const path = norm(`${p.folderPath}/${p.name}`)
         if (st.has(path.toLowerCase())) return fail(400, 'A file with this name already exists (nameAlreadyExists)')
-        if (typeof p.body !== 'string') return fail(400, 'Body must be a base64 string (format: binary)')
+        if (typeof p.body !== 'string') return fail(400, 'Request body is missing')
         const f: F = { id: `fid-${seq++}`, path, b64: p.body, modified: new Date().toISOString() }
         st.set(path.toLowerCase(), f)
         return { success: true, data: meta(f) }
       }
       case 'UpdateFile': {
         const f = byId(p.id); if (!f) return fail(404, 'itemNotFound')
-        if (typeof p.body !== 'string') return fail(400, 'Body must be a base64 string (format: binary)')
+        if (typeof p.body !== 'string') return fail(400, 'Request body is missing')
         f.b64 = p.body; f.modified = new Date().toISOString()
         return { success: true, data: meta(f) }
       }
@@ -80,7 +80,12 @@ function fakeCloud(): Plugin {
         let body = ''
         req.on('data', (c) => { body += c })
         req.on('end', () => {
-          try { const j = JSON.parse(body); send(run(String(j.user || 'dev'), String(j.variant || '1'), String(j.op), j.parameters ?? {})) }
+          try {
+            const j = JSON.parse(body)
+            // `wire` = what the SDK would put on the wire: raw bytes, or the JSON text of the value (stored verbatim, as OneDrive does).
+            if (j.wire) (j.parameters ??= {}).body = j.wire.bytesB64 !== undefined ? String(j.wire.bytesB64) : Buffer.from(String(j.wire.text ?? ''), 'utf8').toString('base64')
+            send(run(String(j.user || 'dev'), String(j.variant || '1'), String(j.op), j.parameters ?? {}))
+          }
           catch (e) { send({ success: false, error: { status: 500, message: String(e) } }) }
         })
       })

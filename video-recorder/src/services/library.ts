@@ -401,6 +401,53 @@ export async function getRecordingBlob(id: string): Promise<Blob> {
   return blob
 }
 
+export interface RepairReport { checked: number; ok: number; repaired: number; failed: number; details: string[] }
+/**
+ * One-time repair for uploads made before 1.2.1, which OneDrive stored as base64 TEXT (about 4/3 of the real size).
+ * For every cloud recording the stored size is compared with the size in its sidecar. A text-encoded file is
+ * replaced from the local copy when there is one, otherwise it is downloaded, decoded and uploaded again.
+ */
+export async function repairCloudCopies(onProgress?: (text: string) => void): Promise<RepairReport> {
+  const rep: RepairReport = { checked: 0, ok: 0, repaired: 0, failed: 0, details: [] }
+  if (!cloud.cloudAvailable) throw new Error('Cloud storage is not connected (Local mode).')
+  const sizes = new Map<string, cloud.CloudEntry>()
+  try { for (const e of (await cloud.listFolder(folderNow())).entries) sizes.set(e.name.toLowerCase(), e) } catch (e) { log(`repair: no folder listing (${errText(e)}) - checking file by file`) }
+  for (const r0 of items().filter((x) => x.cloud && x.status !== 'uploading')) {
+    const name = `${r0.id}.${r0.ext}`
+    try {
+      onProgress?.(`Checking "${r0.title}"…`)
+      const ent = sizes.get(name.toLowerCase()) ?? (await cloud.metadataByPath(r0.cloud!.path))
+      if (!ent) { rep.details.push(`${name}: not found in OneDrive`); continue }
+      rep.checked++
+      if (!r0.size || ent.size === r0.size) { rep.ok++; continue }
+      if (!cloud.looksTextEncoded(ent.size, r0.size)) { rep.details.push(`${name}: ${ent.size} bytes in OneDrive, ${r0.size} expected - not a text-encoded upload, left alone`); continue }
+      onProgress?.(`Repairing "${r0.title}"…`)
+      let blob = await db.getBlob(r0.id).catch(() => undefined)
+      let from = 'the local copy'
+      if (!blob || blob.size !== r0.size) {
+        const fixed = cloud.undoTextEncoding(await cloud.toBytes(await cloud.getContent(ent.id, r0.cloud!.path)))
+        if (!fixed || fixed.length !== r0.size) throw new Error(`could not decode the stored text (${fixed ? `${fixed.length} bytes after decoding, ${r0.size} expected` : 'not base64'})`)
+        blob = new Blob([fixed], { type: r0.mime }); from = 'the decoded cloud file'
+      }
+      const folder = r0.cloud!.path.replace(/\/[^/]+$/, '')
+      await cloud.deleteFile(ent.id)
+      const video = await cloud.createFile(folder, name, blob)
+      blobCache.delete(r0.id)
+      let cur = (await patch(r0.id, { cloud: { ...r0.cloud!, fileId: video.id, path: `${folder}/${name}`, shareUrl: undefined }, status: 'cloud', note: undefined }))!
+      if (r0.cloud!.shareUrl && bound('shareLink')) {
+        try { cur = (await patch(r0.id, { cloud: { ...cur.cloud!, shareUrl: await cloud.shareLink(video.id, settingsStore.get().shareScope) } }))! } catch (e) { log(`repair: new share link for ${name} failed: ${errText(e)}`) }
+      }
+      await writeSidecar(cur)
+      rep.repaired++; rep.details.push(`${name}: repaired from ${from} (${ent.size} -> ${video.size} bytes)${r0.cloud!.shareUrl ? ' - the share link changed' : ''}`)
+    } catch (e) { rep.failed++; rep.details.push(`${name}: FAILED - ${errText(e)}`) }
+  }
+  for (const d of rep.details) log(`repair: ${d}`)
+  const summary = `${rep.checked} checked, ${rep.ok} fine, ${rep.repaired} repaired, ${rep.failed} failed`
+  log(`repair: ${summary}`)
+  if (rep.repaired) { audit('repaired', `${rep.repaired} recording${rep.repaired === 1 ? '' : 's'}`, 'cloud copies stored as text by an older version were re-uploaded as video files'); scheduleIndexWrite() }
+  return rep
+}
+
 /** Organization link via the OneDrive connector; cached on the recording. */
 export async function getShareLink(id: string): Promise<string> {
   const r = find(id)

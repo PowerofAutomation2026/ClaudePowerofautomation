@@ -15,6 +15,7 @@
 import { getClient } from '@microsoft/power-apps/data'
 import { fakeCloud } from '../lib/dev'
 import { log } from '../lib/oplog'
+import { describeFix, ensureBinaryBody, type BinaryFix } from './binaryfix'
 import { FAKE_INFO, fakeExecute } from './fakecloud'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -149,6 +150,29 @@ export const OP_INFO: Record<OpKey, { label: string; connector: string; required
 }
 
 export const bound = (k: OpKey): Op | null => OPS[k]()
+
+/**
+ * File uploads: make sure the SDK sends raw bytes (see binaryfix.ts for the SDK lines this relies on).
+ * Runs once at module load, i.e. before the first getClient() / executeAsync().
+ * DEV ONLY: `?fakecloud=1&nobinfix=1` skips it, which reproduces the "base64 text stored in OneDrive" bug.
+ */
+const skipBinaryFix = import.meta.env.DEV && /[?&]nobinfix=1/.test(location.search)
+export const binaryFixes: BinaryFix[] = []
+if (!skipBinaryFix) {
+  for (const k of ['createFile', 'updateFile'] as const) {
+    const o = OPS[k]()
+    const f = o ? ensureBinaryBody(dataSourcesInfo, o.ds, o.op) : null
+    if (f) { binaryFixes.push(f); log(`upload: ${describeFix(f)}`) }
+  }
+  opsCache = null     // parameter lists may have been created
+}
+/** One line for Diagnostics: how file bodies reach the connector. */
+export function uploadMechanism(): string {
+  if (!hasConnectors) return 'n/a (Local mode)'
+  if (skipBinaryFix) return 'DEV: binary fix disabled (?nobinfix=1) - bodies go out as JSON text'
+  if (!binaryFixes.length) return 'CreateFile is not bound'
+  return `raw bytes (application/octet-stream): base64 string + body parameter format "binary", decoded by the SDK. ${binaryFixes.map(describeFix).join('; ')}`
+}
 export const need = (k: OpKey): Op => {
   const o = OPS[k]()
   if (!o) throw new Error(`Connector operation "${k}" is not available - add ${OP_INFO[k].connector} by re-running Deploy.cmd (see Diagnostics).`)
@@ -201,7 +225,7 @@ export async function call(o: Op, args: CallArgs = {}): Promise<any> {
   let res: any
   try {
     const exec = import.meta.env.DEV && fakeCloud
-      ? fakeExecute(fakeCloud, o.op, params)
+      ? fakeExecute(fakeCloud, o.op, params, o.params.find((p) => p.in === 'body'))
       : (sdk().executeAsync({ connectorOperation: { tableName: o.ds, operationName: o.op, parameters: params } } as any) as Promise<any>)
     res = await withTimeout(exec, timeoutMs, o.op)
   } catch (e) {

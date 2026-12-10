@@ -107,5 +107,5 @@ export interface Settings {
   view: 'grid' | 'list'
 }
 
-export type AuditAction = 'recorded' | 'uploaded' | 'shared' | 'deleted' | 'settings changed' | 'downloaded' | 'edited' | 'cleanup'
+export type AuditAction = 'recorded' | 'uploaded' | 'shared' | 'deleted' | 'settings changed' | 'downloaded' | 'edited' | 'cleanup' | 'repaired'
 export interface AuditEntry { at: string; action: AuditAction; user: string; userId: string; target: string; detail: string }

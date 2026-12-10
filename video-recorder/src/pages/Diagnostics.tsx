@@ -5,10 +5,10 @@ import { cleanFolder, settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { useSyncExternalStore } from 'react'
-import { cloudAvailable, getBodyShape, setBodyShape, type BodyShape } from '../services/cloud'
-import { dataSourceNames, hasConnectors, opBindings } from '../services/connector'
+import { cloudAvailable, lastUploadCheck } from '../services/cloud'
+import { dataSourceNames, hasConnectors, opBindings, uploadMechanism } from '../services/connector'
 import { cloudStateInfo } from '../services/cloudstate'
-import { libraryStore, refreshLibrary, userStore } from '../services/library'
+import { libraryStore, refreshLibrary, repairCloudCopies, userStore } from '../services/library'
 import { popoutStore, rememberedStrategy } from '../services/popout'
 import { scopeName } from '../lib/scope'
 import { brandStore, fullName, brandSource, logoIsPlaceholder } from '../lib/brand'
@@ -35,7 +35,8 @@ export function Diagnostics() {
   const s = useStore(settingsStore)
   useSyncExternalStore(subscribeLog, logVersion, logVersion)
   const [perms, setPerms] = useState<{ camera: Perm; microphone: Perm }>({ camera: 'unknown', microphone: 'unknown' })
-  const [shape, setShape] = useState<BodyShape>(getBodyShape())
+  const [repair, setRepair] = useState('')
+  const [repairing, setRepairing] = useState(false)
   const logRef = useRef<HTMLPreElement>(null)
   const lines = getLog()
 
@@ -43,6 +44,9 @@ export function Diagnostics() {
   useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight }, [lines.length])
 
   const ops = opBindings()
+  const chk = lastUploadCheck()
+  const lastCheckText = () => !chk ? 'no upload verified yet on this device'
+    : `${chk.ok === null ? 'NOT VERIFIED' : chk.ok ? 'OK' : 'FAILED'} - ${chk.name}: sent ${chk.sent} bytes, OneDrive stored ${chk.stored ?? 'an unknown number of'} bytes (${chk.note}) at ${chk.at}`
   const md = navigator.mediaDevices
   const env: [string, string][] = [
     ['Build', `${__BUILD__} (version ${__VERSION__}; script ${(document.querySelector('script[type="module"][src]') as HTMLScriptElement | null)?.src.split('/').pop() ?? 'inline'})`],
@@ -50,6 +54,8 @@ export function Diagnostics() {
     ['Storage mode', lib.mode === 'cloud' ? 'Cloud (OneDrive for Business) - OneDrive is the source of truth' : lib.mode === 'offline' ? `Cloud unreachable: ${lib.cloudError}` : lib.mode === 'error' ? `Sync error: ${lib.cloudError}` : 'Local mode (no connectors bound)'],
     ['Data scope', cloudAvailable ? `Your OneDrive: ${cleanFolder(s.folder)} (your own connection; only your recordings are shown)` : `This browser only: ${scopeName()}`],
     ['Last sync', lib.lastSync ? `${lib.lastSync} - ${lib.syncDetail}` : lib.syncDetail || 'not yet'],
+    ['Upload mechanism', uploadMechanism()],
+    ['Last upload check', lastCheckText()],
     ['Settings / audit in OneDrive', cloudAvailable ? `${cloudStateInfo.settings} / ${cloudStateInfo.audit}` : 'n/a (Local mode)'],
     ['Data sources', dataSourceNames.join(', ') || 'none'],
     ['Current user', user.resolved ? `${user.name || '(no name)'}${user.upn ? ` <${user.upn}>` : ''} (from ${user.source})` : 'resolving…'],
@@ -84,7 +90,7 @@ export function Diagnostics() {
   const copy = async () => {
     const text = [
       '=== Video Recorder diagnostics ===', new Date().toISOString(), '',
-      ...env.map(([k, v]) => `${k}: ${v}`), `Binary body shape: ${getBodyShape()}`, '',
+      ...env.map(([k, v]) => `${k}: ${v}`), '',
       '--- Connector operations ---', ...ops.map((o) => `${o.bound ? 'BOUND  ' : 'MISSING'} ${o.key} (${o.connector}${o.required ? ', required' : ''}) ${o.bound ?? ''}`), '',
       '--- Capture ---', ...caps.map((c) => `${c.label}: ${c.text ?? (c.ok === null ? 'unknown' : c.ok ? 'yes' : 'no')}`), '',
       '--- MIME types ---', ...MIME_CANDIDATES.map((m) => `${supported(m) ? 'yes' : 'no '} ${m}${m === chosen ? '  <- camera' : ''}${m === screenMime ? '  <- screen (always through the fixed-size canvas)' : ''}`), '',
@@ -92,7 +98,16 @@ export function Diagnostics() {
     ].join('\n')
     toast((await copyText(text)) ? 'Diagnostics copied to the clipboard' : 'Copy was blocked by the browser', 'ok')
   }
-  const flipShape = () => { const next: BodyShape = shape === 'base64' ? 'content' : 'base64'; setBodyShape(next); setShape(next); toast(`Upload body shape set to "${next}"`, 'info') }
+  const runRepair = async () => {
+    setRepairing(true); setRepair('Checking the cloud copies…')
+    try {
+      const r = await repairCloudCopies(setRepair)
+      const text = `${r.checked} checked: ${r.ok} fine, ${r.repaired} repaired, ${r.failed} failed${r.details.length ? ` - ${r.details.join(' | ')}` : ''}`
+      setRepair(text)
+      toast(r.failed ? `Repair finished with ${r.failed} problem${r.failed === 1 ? '' : 's'} - see Diagnostics` : r.repaired ? `${r.repaired} cloud cop${r.repaired === 1 ? 'y' : 'ies'} repaired` : 'All cloud copies are fine - nothing to repair', r.failed ? 'err' : 'ok')
+    } catch (e) { setRepair(`Repair failed: ${String((e as Error)?.message ?? e)}`); toast('Repair failed - see Diagnostics', 'err') }
+    setRepairing(false)
+  }
 
   return (
     <div className="page">
@@ -132,9 +147,13 @@ export function Diagnostics() {
             ))}</tbody>
           </table>
         </div>
-        <div className="row between pad-top">
-          <span className="hint">Upload body shape: <code>{shape === 'base64' ? 'base64 string' : '{"$content-type","$content"}'}</code>. The app switches automatically if an upload is rejected or stored with the wrong size.</span>
-          <button className="btn sm" onClick={flipShape}>Switch shape</button>
+        <div className="row between pad-top" data-testid="upload-diag">
+          <span className="hint">
+            <strong>Uploads:</strong> {uploadMechanism()}<br />
+            <strong>Last upload check:</strong> <span data-testid="upload-check">{lastCheckText()}</span>
+            {repair && <><br /><strong>Repair:</strong> <span data-testid="repair-result">{repair}</span></>}
+          </span>
+          {cloudAvailable && <button className="btn sm" onClick={() => void runRepair()} disabled={repairing} title="Finds cloud copies that an older version stored as text instead of video and uploads them again correctly"><Icon name="refresh" className={repairing ? 'spin' : ''} />Repair cloud copies</button>}
         </div>
       </section>
 

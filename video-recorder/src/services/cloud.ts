@@ -8,22 +8,21 @@ export const cloudAvailable = hasConnectors && !!bound('createFile')
 
 // ------------------------------------------------------------------ binary bodies
 /**
- * How a binary request body is handed to the SDK.
- *  - 'base64'  : a plain base64 string. The code-apps SDK decodes it to raw bytes when the generated schema marks
- *                the body parameter as `format: binary` (OneDrive CreateFile / UpdateFile do).
- *  - 'content' : the Logic Apps style envelope {"$content-type": mime, "$content": base64}.
- * THIS is the single place to change if uploads arrive corrupted in your tenant.
+ * File bodies are handed to the SDK as a plain base64 string. The SDK turns that into raw bytes
+ * (application/octet-stream) because connector.ts makes sure the body parameter of CreateFile / UpdateFile says
+ * `format: 'binary'` - see binaryfix.ts for the SDK source lines. Every upload is verified by size afterwards.
  */
-export type BodyShape = 'base64' | 'content'
-const SHAPE_KEY = 'vr.bodyShape'
-let shape: BodyShape = (() => { try { return localStorage.getItem(SHAPE_KEY) === 'content' ? 'content' : 'base64' } catch { return 'base64' } })()
-export const getBodyShape = () => shape
-export function setBodyShape(s: BodyShape) { shape = s; try { localStorage.setItem(SHAPE_KEY, s) } catch { /* ignore */ } }
-const otherShape = (s: BodyShape): BodyShape => (s === 'base64' ? 'content' : 'base64')
-
-export function encodeBinary(b64: string, mime: string, as: BodyShape = shape): unknown {
-  return as === 'base64' ? b64 : { '$content-type': mime, '$content': b64 }
+export interface UploadCheck { name: string; sent: number; stored: number | null; ok: boolean | null; at: string; note: string }
+const CHECK_KEY = 'vr.lastUpload'
+let lastCheck: UploadCheck | null = (() => { try { return JSON.parse(localStorage.getItem(CHECK_KEY) ?? 'null') as UploadCheck | null } catch { return null } })()
+export const lastUploadCheck = () => lastCheck
+function noteCheck(name: string, sent: number, stored: number | null, note: string) {
+  if (/\.json$/i.test(name) && lastCheck && !/\.json$/i.test(lastCheck.name) && stored === sent) return   // keep the last VIDEO result visible
+  lastCheck = { name, sent, stored, ok: stored === null ? null : stored === sent, at: new Date().toISOString(), note }
+  try { localStorage.setItem(CHECK_KEY, JSON.stringify(lastCheck)) } catch { /* ignore */ }
 }
+/** True when `stored` looks like the base64 TEXT of `sent` bytes (plus quotes / a small JSON wrapper). */
+export const looksTextEncoded = (stored: number, sent: number) => sent > 0 && stored >= Math.ceil(sent / 3) * 4 && stored <= Math.ceil(sent / 3) * 4 + 160
 
 export function blobToBase64(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -71,14 +70,29 @@ export async function toBytes(data: any): Promise<Uint8Array<ArrayBuffer>> {
   return latin1ToBytes(s)
 }
 
+/**
+ * Undoes an upload that was stored as TEXT instead of bytes (versions before 1.2.1): `"<base64>"`, `<base64>` or
+ * `{"$content-type": ..., "$content": "<base64>"}`. Returns null when the bytes are not such a text.
+ * Real video files never match: WebM starts with 0x1A, MP4 with a 0x00 length byte.
+ */
+export function undoTextEncoding(bytes: Uint8Array): Uint8Array<ArrayBuffer> | null {
+  if (bytes.length < 16) return null
+  const head = String.fromCharCode(...bytes.subarray(0, 48))
+  try {
+    if (/^\s*\{\s*"\$content/.test(head)) {
+      const j = JSON.parse(new TextDecoder().decode(bytes)) as { $content?: unknown }
+      return typeof j.$content === 'string' ? b64ToBytes(j.$content) : null
+    }
+    if (/^"?[A-Za-z0-9+/]{32,}/.test(head)) return b64ToBytes(new TextDecoder().decode(bytes).trim().replace(/^"|"$/g, ''))
+  } catch { /* not text after all */ }
+  return null
+}
+
 export async function toBlob(data: any, mime: string): Promise<Blob> {
-  let bytes = await toBytes(data)
-  // An upload that was stored as base64 TEXT (wrong body shape) still plays: undo the extra encoding.
-  if (bytes.length > 16 && /^video\//.test(mime)) {
-    const head = String.fromCharCode(...bytes.subarray(0, 64))
-    if (/^"?[A-Za-z0-9+/]{32,}/.test(head)) { try { bytes = b64ToBytes(new TextDecoder().decode(bytes).replace(/^"|"$/g, '')) } catch { /* keep as is */ } }
-  }
-  return new Blob([bytes], { type: mime })
+  const bytes = await toBytes(data)
+  // A file stored as base64 TEXT by an older version still plays: undo the extra encoding.
+  const fixed = /^(video|audio|image)\//.test(mime) && !/svg/.test(mime) ? undoTextEncoding(bytes) : null
+  return new Blob([fixed ?? bytes], { type: mime })
 }
 
 export async function toJson<T>(data: any): Promise<T> {
@@ -105,60 +119,58 @@ const isConflict = (e: unknown) => (e as ConnectorError)?.status === 409 || /alr
 
 const UPLOAD_TIMEOUT = 15 * 60_000
 
-async function sendBinary(send: (body: unknown) => Promise<any>, b64: string, mime: string): Promise<any> {
-  try { return await send(encodeBinary(b64, mime, shape)) }
-  catch (e) {
-    if ((e as ConnectorError)?.status !== 400 || isConflict(e)) throw e
-    const alt = otherShape(shape)
-    log(`upload rejected with HTTP 400 using body shape "${shape}" - retrying once with "${alt}"`)
-    const res = await send(encodeBinary(b64, mime, alt))
-    setBodyShape(alt)
-    return res
-  }
+/** Size OneDrive reports for what it stored: from the operation's response, else from the metadata by path. */
+async function storedSize(made: CloudEntry, path: string): Promise<number | null> {
+  if (made.size > 0) return made.size
+  const m = await metadataByPath(path).catch(() => null)
+  return m && m.size > 0 ? m.size : null
 }
 
-/** CreateFile(folderPath, name, body). OneDrive creates missing folders on the way. Verifies the stored size. */
+/**
+ * CreateFile(folderPath, name, body). OneDrive creates missing folders on the way.
+ * The stored size is verified; a file that was not stored byte for byte is DELETED again and the call throws.
+ */
 export async function createFile(folder: string, name: string, blob: Blob): Promise<CloudEntry> {
   const op = need('createFile')
-  const mime = blob.type || 'application/octet-stream'
+  const path = `${folder}/${name}`
   const b64 = await blobToBase64(blob)
-  const send = (body: unknown) => call(op, { query: { folderPath: folder, name }, body, timeoutMs: UPLOAD_TIMEOUT })
-  const attempt = async (): Promise<CloudEntry> => {
-    try { return entry(await sendBinary(send, b64, mime)) }
-    catch (e) {
-      if (!isConflict(e)) throw e
-      // A previous, interrupted upload left a file with this name: replace it.
-      log(`${name} already exists in ${folder} - replacing it`)
-      const old = await metadataByPath(`${folder}/${name}`)
-      if (!old) throw e
-      await deleteFile(old.id)
-      return entry(await sendBinary(send, b64, mime))
-    }
+  const send = () => call(op, { query: { folderPath: folder, name }, body: b64, timeoutMs: UPLOAD_TIMEOUT })
+  let made: CloudEntry
+  try { made = entry(await send()) }
+  catch (e) {
+    if (!isConflict(e)) throw e
+    // A previous, interrupted upload left a file with this name: replace it.
+    log(`${name} already exists in ${folder} - replacing it`)
+    const old = await metadataByPath(path)
+    if (!old) throw e
+    await deleteFile(old.id)
+    made = entry(await send())
   }
-  let made = await attempt()
-  if (made.size > 0 && made.size !== blob.size) {
-    // The bytes were not stored 1:1 (typically the base64 TEXT was saved). Try the other body shape once.
-    const alt = otherShape(shape)
-    log(`size check failed for ${name}: sent ${blob.size} bytes, OneDrive stored ${made.size}. Retrying with body shape "${alt}"`)
-    if (made.id) await deleteFile(made.id).catch(() => undefined)
-    const before = shape
-    setBodyShape(alt)
-    try { made = await attempt() } catch (e) { setBodyShape(before); throw e }
-    if (made.size > 0 && made.size !== blob.size) {
-      setBodyShape(before)
-      if (made.id) await deleteFile(made.id).catch(() => undefined)
-      throw new Error(`OneDrive stored ${made.size} bytes for a ${blob.size}-byte file with both body shapes - the connector runtime is not sending raw bytes. Your recording is safe locally; use Download. (See Diagnostics > Copy diagnostics.)`)
-    }
+  if (!made.id) made = { ...made, id: (await metadataByPath(path).catch(() => null))?.id ?? '' }
+  const stored = await storedSize(made, path)
+  if (stored !== null && stored !== blob.size) {
+    const text = looksTextEncoded(stored, blob.size)
+    noteCheck(name, blob.size, stored, text ? 'stored as base64 text - corrupt file deleted again' : 'size mismatch - file deleted again')
+    log(`upload check FAILED for ${name}: sent ${blob.size} bytes, OneDrive stored ${stored}. Deleting the corrupt file.`)
+    if (made.id) await deleteFile(made.id).catch((e) => log(`could not delete the corrupt ${name}: ${String((e as Error)?.message ?? e)}`))
+    forgetFileId(path)
+    throw new Error(`OneDrive stored ${stored} bytes for a ${blob.size}-byte file${text ? ' (the base64 text instead of the bytes)' : ''}. The corrupt cloud file was removed; your recording is safe on this device - use Download. Please send Diagnostics > Copy diagnostics to your administrator.`)
   }
+  noteCheck(name, blob.size, stored, stored === null ? 'OneDrive did not report a size - not verified' : 'stored byte for byte')
+  if (stored !== null) log(`upload check OK for ${name}: ${stored} bytes`)
   if (!made.id) throw new Error('CreateFile succeeded but returned no file id')
-  rememberFileId(`${folder}/${name}`, made.id)
-  return made
+  rememberFileId(path, made.id)
+  return { ...made, size: stored ?? blob.size }
 }
 
-export async function updateFile(id: string, blob: Blob): Promise<void> {
+export async function updateFile(id: string, blob: Blob, name = 'file'): Promise<void> {
   const op = need('updateFile')
-  const b64 = await blobToBase64(blob)
-  await sendBinary((body) => call(op, { path: [id], body, timeoutMs: UPLOAD_TIMEOUT }), b64, blob.type || 'application/octet-stream')
+  const made = entry(await call(op, { path: [id], body: await blobToBase64(blob), timeoutMs: UPLOAD_TIMEOUT }))
+  if (made.size > 0 && made.size !== blob.size) {
+    noteCheck(name, blob.size, made.size, 'size mismatch after UpdateFile')
+    throw new Error(`OneDrive stored ${made.size} bytes for a ${blob.size}-byte update of ${name}.`)
+  }
+  if (made.size > 0) noteCheck(name, blob.size, made.size, 'stored byte for byte')
 }
 
 /** Path variants tried for by-path operations: OneDrive accepts both, tenants differ on which one resolves. */
@@ -291,7 +303,7 @@ export async function writeByPath(folder: string, name: string, blob: Blob): Pro
   let id = knownFileId(path)
   if (!id && bound('updateFile')) id = (await metadataByPath(path).catch(() => null))?.id
   if (id && bound('updateFile')) {
-    try { await updateFile(id, blob); rememberFileId(path, id); return id }
+    try { await updateFile(id, blob, name); rememberFileId(path, id); return id }
     catch (e) { if (!is404(e)) throw e; forgetFileId(path) }
   }
   const made = await createFile(folder, name, blob)       // replaces an existing file on a name conflict

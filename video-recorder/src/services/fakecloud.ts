@@ -8,7 +8,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const q = (name: string, required = false) => ({ name, in: 'query', required, type: 'string' })
 const id = { name: 'id', in: 'path', required: true, type: 'string' }
-const bin = { name: 'body', in: 'body', required: true, type: 'string', format: 'binary' }
+// Like the schema seen in the field, the body parameter carries NO `format: 'binary'`; connector.ts adds it.
+const bin: { name: string; in: string; required: boolean; type: string; format?: string } = { name: 'body', in: 'body', required: true, type: 'string' }
 const P = '/{connectionId}/datasets/default'
 
 export const FAKE_INFO: Record<string, any> = {
@@ -34,9 +35,19 @@ export const FAKE_INFO: Record<string, any> = {
 let fakeUser = 'dev'
 export const setFakeUser = (u: string) => { fakeUser = u }
 
-/** Same result envelope as the SDK's executeAsync: { success, data } | { success:false, error }. */
-export async function fakeExecute(variant: string, op: string, parameters: Record<string, unknown>): Promise<any> {
-  const res = await fetch('/__fakecloud', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: fakeUser, variant, op, parameters }) })
+/**
+ * Same result envelope as the SDK's executeAsync: { success, data } | { success:false, error }.
+ * The body is put "on the wire" exactly like the SDK's connector executor does it: raw bytes only when the body
+ * parameter says `format: 'binary'` and the value is a base64 string, otherwise JSON.stringify(value) as text.
+ */
+export async function fakeExecute(variant: string, op: string, parameters: Record<string, unknown>, bodyParam?: { name: string; format?: string }): Promise<any> {
+  let wire: { bytesB64?: string; text?: string } | undefined
+  if (bodyParam && parameters[bodyParam.name] != null && /^(CreateFile|UpdateFile)$/.test(op)) {
+    const v = parameters[bodyParam.name]
+    wire = bodyParam.format === 'binary' && typeof v === 'string' ? { bytesB64: v } : { text: JSON.stringify(v) }
+    parameters = { ...parameters }; delete parameters[bodyParam.name]
+  }
+  const res = await fetch('/__fakecloud', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: fakeUser, variant, op, parameters, wire }) })
   const j = await res.json()
   if (j.success && j.binary) {     // the SDK hands application/octet-stream back as a Uint8Array
     const s = atob(j.data); const u = new Uint8Array(s.length)
