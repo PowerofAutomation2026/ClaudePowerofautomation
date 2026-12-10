@@ -5,6 +5,8 @@ export type Status = 'cloud' | 'local' | 'uploading' | 'failed'
 export type Page = 'dashboard' | 'record' | 'library' | 'settings' | 'diagnostics'
 
 export interface Owner { name: string; email: string }
+export interface Bookmark { t: number; label: string }        // t = milliseconds from the start
+export interface TranscriptLine { t: number; text: string }
 
 export interface CloudRef {
   fileId: string        // OneDrive id of the video file
@@ -30,6 +32,12 @@ export interface Recording {
   height: number
   thumb?: string        // JPEG data URL, ~320 px wide
   owner: Owner
+  ownerId: string       // Entra object id of the person who recorded it ('' only for legacy items, adopted on first sync)
+  ownerUpn: string
+  bookmarks?: Bookmark[]
+  transcript?: TranscriptLine[]
+  favorite?: boolean
+  collection?: string
   cloud?: CloudRef
   // ---- local-only ----
   hasLocal: boolean
@@ -55,6 +63,8 @@ export interface RecordOptions {
   quality: QualityKey
   corner: Corner
   facing: 'user' | 'environment'   // phones / tablets: front or back camera
+  captions: boolean                // live captions / transcript (Web Speech API)
+  softFocus: boolean               // blur the edges of the camera picture
 }
 
 export interface Settings {
@@ -68,10 +78,13 @@ export interface Settings {
   defaultSharing: Sharing
   maxMinutes: number
   displayName: string
+  storageBudgetGb: number
+  toured: boolean
+  celebrated: boolean
   countdown: boolean
   theme: 'dark' | 'light'
   view: 'grid' | 'list'
 }
 
 export type AuditAction = 'recorded' | 'uploaded' | 'shared' | 'deleted' | 'settings changed' | 'downloaded' | 'edited' | 'cleanup'
-export interface AuditEntry { at: string; action: AuditAction; user: string; target: string; detail: string }
+export interface AuditEntry { at: string; action: AuditAction; user: string; userId: string; target: string; detail: string }

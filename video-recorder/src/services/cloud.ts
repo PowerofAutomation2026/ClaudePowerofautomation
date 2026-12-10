@@ -1,5 +1,5 @@
 /** OneDrive for Business / Office 365 operations on top of the generic connector plumbing. */
-import { bound, call, ConnectorError, hasConnectors, need } from './connector'
+import { bound, call, ConnectorError, hasConnectors, need, type Op } from './connector'
 import { log } from '../lib/oplog'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -151,6 +151,7 @@ export async function createFile(folder: string, name: string, blob: Blob): Prom
     }
   }
   if (!made.id) throw new Error('CreateFile succeeded but returned no file id')
+  rememberFileId(`${folder}/${name}`, made.id)
   return made
 }
 
@@ -160,64 +161,154 @@ export async function updateFile(id: string, blob: Blob): Promise<void> {
   await sendBinary((body) => call(op, { path: [id], body, timeoutMs: UPLOAD_TIMEOUT }), b64, blob.type || 'application/octet-stream')
 }
 
+/** Path variants tried for by-path operations: OneDrive accepts both, tenants differ on which one resolves. */
+const pathVariants = (p: string) => [p, p.replace(/^\//, '')]
+
 export async function metadataByPath(path: string): Promise<CloudEntry | null> {
   const op = bound('metaByPath')
   if (!op) return null
-  try { const m = entry(await call(op, { query: { path } })); return m.id ? m : null }
-  catch (e) { if (is404(e)) return null; throw e }
+  let last: unknown = null
+  for (const v of pathVariants(path)) {
+    try { const m = entry(await call(op, { query: { path: v } })); if (m.id) return m }
+    catch (e) { if (!is404(e)) last = e }
+  }
+  if (last) throw last
+  return null
 }
 
-async function listById(id: string | null): Promise<CloudEntry[]> {
-  const op = id === null ? need('listRoot') : need('listFolder')
+async function pageAll(op: Op, args: { path?: string[]; query?: Record<string, unknown> }): Promise<CloudEntry[]> {
   const tokenParam = op.params.find((p) => p.in === 'query' && /skiptoken/i.test(p.name))?.name
   const out: CloudEntry[] = []
   let token: string | undefined
-  for (let page = 0; page < 40; page++) {
-    const d = await call(op, { path: id === null ? [] : [id], query: tokenParam && token ? { [tokenParam]: token } : {} })
-    out.push(...asList(d).map(entry))
-    const link: string | undefined = d?.nextLink ?? d?.['@odata.nextLink']
+  for (let page = 0; page < 60; page++) {
+    const d = await call(op, { path: args.path, query: { ...(args.query ?? {}), ...(tokenParam && token ? { [tokenParam]: token } : {}) } })
+    out.push(...asList(d).map(entry))                       // `value` array (V2) or a plain array (V1)
+    const link: string | undefined = d?.nextLink ?? d?.['@odata.nextLink'] ?? d?.NextLink
     const m = link ? /[?&]\$?skiptoken=([^&]+)/i.exec(link) : null
     token = m ? decodeURIComponent(m[1]) : undefined
     if (!token || !tokenParam) break
+    log(`${op.op}: page ${page + 2} (${out.length} entries so far)`)
   }
   return out
 }
+const listById = (id: string | null) => pageAll(id === null ? need('listRoot') : need('listFolder'), { path: id === null ? [] : [id] })
 
+export interface Listing { entries: CloudEntry[]; via: string; exists: boolean }
 const folderIds = new Map<string, string>()
-async function folderId(folder: string): Promise<string | null> {
-  const hit = folderIds.get(folder)
-  if (hit) return hit
-  let id: string | null = null
-  let walked = false
-  try { id = (await metadataByPath(folder))?.id ?? null; walked = !bound('metaByPath') }
-  catch (e) { log(`folder lookup by path failed (${String((e as Error).message).slice(0, 100)}) - walking from the root instead`); walked = true }
-  if (!id && (walked || !bound('metaByPath')) && bound('listRoot')) {
-    let cur: string | null = null
-    for (const seg of folder.split('/').filter(Boolean)) {
-      const kids: CloudEntry[] = await listById(cur)
-      const next: CloudEntry | undefined = kids.find((k) => k.isFolder && k.name.toLowerCase() === seg.toLowerCase())
-      if (!next) return null
-      cur = next.id
+export const resetCloudCaches = () => { folderIds.clear(); fileIds.clear() }
+
+/**
+ * Lists the recordings folder, trying every route the connector offers and logging which one worked:
+ *   1. folder id from GetFolderMetadataByPath / GetFileMetadataByPath, then ListFolder(V2)
+ *   2. ListFolderByPath
+ *   3. walking down from the root with ListRootFolder + ListFolder
+ *   4. ListFolder with the path itself as the id
+ * `exists:false` means the folder is certainly not there yet. Throws when no route works - the caller then relies on
+ * the library.json index (read by path) instead of treating the library as empty.
+ */
+export async function listFolder(folder: string): Promise<Listing> {
+  const tried: string[] = []
+  const note = (what: string, e: unknown) => { const m = `${what}: ${String((e as Error)?.message ?? e).slice(0, 140)}`; tried.push(m); log(`list: ${m}`) }
+  const done = (entries: CloudEntry[], via: string): Listing => { log(`list: ${entries.length} entries in ${folder} via ${via}`); return { entries, via, exists: true } }
+  const lister = bound('listFolder')
+
+  if (lister) {
+    const cached = folderIds.get(folder)
+    if (cached) { try { return done(await listById(cached), `${lister.op} (cached folder id)`) } catch (e) { folderIds.delete(folder); note(`${lister.op} with cached id`, e) } }
+    for (const key of ['folderByPath', 'metaByPath'] as const) {
+      const op = bound(key)
+      if (!op) continue
+      for (const v of pathVariants(folder)) {
+        try {
+          const m = entry(await call(op, { query: { path: v } }))
+          if (!m.id) { tried.push(`${op.op}("${v}") returned no id`); continue }
+          const entries = await listById(m.id)
+          folderIds.set(folder, m.id)
+          return done(entries, `${op.op}("${v}") -> ${lister.op}`)
+        } catch (e) { note(`${op.op}("${v}")`, e) }
+      }
     }
-    id = cur
+  } else tried.push('ListFolder / ListFolderV2 is not bound')
+
+  const byPath = bound('listByPath')
+  if (byPath) {
+    for (const v of pathVariants(folder)) {
+      try { return done(await pageAll(byPath, { query: { path: v, folderPath: v } }), `${byPath.op}("${v}")`) } catch (e) { note(`${byPath.op}("${v}")`, e) }
+    }
   }
-  if (id) folderIds.set(folder, id)
-  return id
+
+  if (lister && bound('listRoot')) {
+    try {
+      let cur: string | null = null
+      for (const seg of folder.split('/').filter(Boolean)) {
+        const kids: CloudEntry[] = await listById(cur)
+        const next: CloudEntry | undefined = kids.find((k) => k.name.toLowerCase() === seg.toLowerCase() && (k.isFolder || !/\.[a-z0-9]{2,5}$/i.test(k.name)))
+        if (!next) { log(`list: folder ${folder} does not exist yet ("${seg}" not found walking from the root)`); return { entries: [], via: `${need('listRoot').op} walk`, exists: false } }
+        cur = next.id
+      }
+      if (cur) { const entries = await listById(cur); folderIds.set(folder, cur); return done(entries, `${need('listRoot').op} walk -> ${lister.op}`) }
+    } catch (e) { note('walk from root', e) }
+  }
+
+  if (lister) {
+    for (const v of pathVariants(folder)) {
+      try { return done(await listById(v), `${lister.op}(path as id "${v}")`) } catch (e) { note(`${lister.op}(path as id "${v}")`, e) }
+    }
+  }
+  throw new Error(`Could not list ${folder}. Tried: ${tried.join(' | ') || 'no list operation is bound'}`)
 }
 
-/** Lists the recordings folder. A folder that does not exist yet is simply empty. */
-export async function listFolder(folder: string): Promise<CloudEntry[]> {
-  const id = await folderId(folder)
-  if (!id) return []
-  try { return await listById(id) }
-  catch (e) { if (is404(e)) { folderIds.delete(folder); return [] } throw e }
+// ---- small files addressed by PATH (index, settings, audit, sidecars): no folder listing needed -------------------
+const fileIds = new Map<string, string>()          // lower-case path -> OneDrive id
+export const rememberFileId = (path: string, id: string | undefined) => { if (id) fileIds.set(path.toLowerCase(), id) }
+export const knownFileId = (path: string) => fileIds.get(path.toLowerCase())
+export const forgetFileId = (path: string) => { fileIds.delete(path.toLowerCase()) }
+
+/** Raw content of a file by path; null when it does not exist. */
+export async function readByPath(path: string): Promise<unknown | null> {
+  const byPath = bound('getContentByPath')
+  let last: unknown = null
+  if (byPath) {
+    for (const v of pathVariants(path)) {
+      try { return await call(byPath, { query: { path: v, inferContentType: false }, timeoutMs: UPLOAD_TIMEOUT }) }
+      catch (e) { if (is404(e)) last = null; else last = e }
+    }
+    if (last === null) return null
+  }
+  const id = knownFileId(path) ?? (await metadataByPath(path).catch(() => null))?.id
+  if (id && bound('getContent')) {
+    try { return await call(need('getContent'), { path: [id], query: { inferContentType: false }, timeoutMs: UPLOAD_TIMEOUT }) }
+    catch (e) { if (is404(e)) { forgetFileId(path); return null } throw e }
+  }
+  if (last) throw last
+  if (!byPath) throw new Error('Neither GetFileContentByPath nor GetFileContent+GetFileMetadataByPath is available')
+  return null
+}
+
+/** Create-or-replace `<folder>/<name>`. Returns the file id. */
+export async function writeByPath(folder: string, name: string, blob: Blob): Promise<string> {
+  const path = `${folder}/${name}`
+  let id = knownFileId(path)
+  if (!id && bound('updateFile')) id = (await metadataByPath(path).catch(() => null))?.id
+  if (id && bound('updateFile')) {
+    try { await updateFile(id, blob); rememberFileId(path, id); return id }
+    catch (e) { if (!is404(e)) throw e; forgetFileId(path) }
+  }
+  const made = await createFile(folder, name, blob)       // replaces an existing file on a name conflict
+  rememberFileId(path, made.id)
+  return made.id
 }
 
 export async function getContent(id: string, path?: string): Promise<unknown> {
   const op = bound('getContent')
-  if (op) return call(op, { path: [id], query: { inferContentType: false }, timeoutMs: UPLOAD_TIMEOUT })
+  if (op && id) {
+    try { return await call(op, { path: [id], query: { inferContentType: false }, timeoutMs: UPLOAD_TIMEOUT }) }
+    catch (e) { if (!path || !is404(e)) throw e; log(`GetFileContent(${id}) not found - trying the path ${path}`) }
+  }
   if (!path) throw new Error('GetFileContent is not available')
-  return call(need('getContentByPath'), { query: { path, inferContentType: false }, timeoutMs: UPLOAD_TIMEOUT })
+  const d = await readByPath(path)
+  if (d == null) throw new Error(`${path} was not found in OneDrive`)
+  return d
 }
 
 export async function deleteFile(id: string): Promise<void> {
@@ -235,15 +326,6 @@ export async function shareLink(id: string, scope: 'Organization' | 'Anonymous')
 }
 
 // ------------------------------------------------------------------ Office 365
-export async function myProfile(): Promise<{ name: string; email: string } | null> {
-  const op = bound('myProfile')
-  if (!op) return null
-  const u = await call(op, { timeoutMs: 15_000 })
-  const name = u?.displayName ?? u?.DisplayName ?? ''
-  const email = u?.mail ?? u?.Mail ?? u?.userPrincipalName ?? u?.UserPrincipalName ?? ''
-  return name || email ? { name: String(name || email), email: String(email) } : null
-}
-
 export const mailAvailable = hasConnectors && !!bound('sendMail')
 export async function sendMail(to: string, subject: string, html: string): Promise<void> {
   await call(need('sendMail'), { body: { To: to.replace(/[,\s]+/g, ';'), Subject: subject, Body: html, Importance: 'Normal' } })

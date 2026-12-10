@@ -1,0 +1,47 @@
+/**
+ * DEV ONLY - a "fake OneDrive" for testing without a tenant (`npm run dev`, then open `/?fakecloud=1`).
+ * The schema below mimics what `pac code add-data-source` generates, so operation discovery, parameter building,
+ * binary bodies and response decoding run through the same code as in production. The files live in the memory of
+ * the Vite dev server (see vite.config.ts), one store per user, so they survive a page reload - exactly what the
+ * real OneDrive does. Never reachable in a production build.
+ */
+/* eslint-disable @typescript-eslint/no-explicit-any */
+const q = (name: string, required = false) => ({ name, in: 'query', required, type: 'string' })
+const id = { name: 'id', in: 'path', required: true, type: 'string' }
+const bin = { name: 'body', in: 'body', required: true, type: 'string', format: 'binary' }
+const P = '/{connectionId}/datasets/default'
+
+export const FAKE_INFO: Record<string, any> = {
+  onedriveforbusiness: { apis: {
+    CreateFile: { path: `${P}/files`, method: 'POST', parameters: [q('folderPath', true), q('name', true), bin] },
+    UpdateFile: { path: `${P}/files/{id}`, method: 'PUT', parameters: [id, bin] },
+    GetFileMetadataByPath: { path: `${P}/GetFileByPath`, method: 'GET', parameters: [q('path', true)] },
+    GetFileContentByPath: { path: `${P}/GetFileContentByPath`, method: 'GET', parameters: [q('path', true), q('inferContentType')] },
+    GetFileContent: { path: `${P}/files/{id}/content`, method: 'GET', parameters: [id, q('inferContentType')] },
+    DeleteFile: { path: `${P}/files/{id}`, method: 'DELETE', parameters: [id] },
+    ListFolderV2: { path: `${P}/foldersV2/{id}`, method: 'GET', parameters: [id, q('skipToken')] },
+    ListRootFolderV2: { path: `${P}/foldersV2`, method: 'GET', parameters: [q('skipToken')] },
+    CreateShareLinkV2: { path: `${P}/files/{id}/share`, method: 'POST', parameters: [id, q('type', true), q('scope')] },
+  } },
+  office365users: { apis: {
+    MyProfile_V2: { path: '/{connectionId}/codeless/v1.0/me', method: 'GET', parameters: [] },
+  } },
+  office365: { apis: {
+    SendEmailV2: { path: '/{connectionId}/v2/Mail', method: 'POST', parameters: [{ name: 'emailMessage', in: 'body', required: true }] },
+  } },
+}
+
+let fakeUser = 'dev'
+export const setFakeUser = (u: string) => { fakeUser = u }
+
+/** Same result envelope as the SDK's executeAsync: { success, data } | { success:false, error }. */
+export async function fakeExecute(variant: string, op: string, parameters: Record<string, unknown>): Promise<any> {
+  const res = await fetch('/__fakecloud', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: fakeUser, variant, op, parameters }) })
+  const j = await res.json()
+  if (j.success && j.binary) {     // the SDK hands application/octet-stream back as a Uint8Array
+    const s = atob(j.data); const u = new Uint8Array(s.length)
+    for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i)
+    return { success: true, data: u }
+  }
+  return j
+}

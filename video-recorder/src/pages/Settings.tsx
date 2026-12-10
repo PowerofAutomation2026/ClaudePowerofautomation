@@ -14,7 +14,7 @@ import { Empty, Switch } from '../components/common'
 
 const LABELS: Partial<Record<keyof Settings, string>> = {
   folder: 'OneDrive folder', keepLocal: 'Keep local copy', retentionDays: 'Local retention (days)', maxUploadMb: 'Max upload size (MB)', requireConsent: 'Require recording consent',
-  watermark: 'Burn-in watermark', shareScope: 'Share-link scope', defaultSharing: 'Default sharing', displayName: 'Display name', maxMinutes: 'Max length (min)', countdown: 'Countdown',
+  watermark: 'Burn-in watermark', shareScope: 'Share-link scope', defaultSharing: 'Default sharing', displayName: 'Display name', storageBudgetGb: 'Storage budget (GB)', maxMinutes: 'Max length (min)', countdown: 'Countdown',
 }
 
 function change<K extends keyof Settings>(key: K, value: Settings[K]) {
@@ -56,13 +56,19 @@ export function SettingsPage() {
     <div className="page">
       <div className="settings-grid">
         <section className="card">
-          <div className="card-head"><h2><Icon name="cloud" />Storage</h2><span className={`pill mode-${lib.mode}`}>{lib.mode === 'cloud' ? 'OneDrive connected' : lib.mode === 'offline' ? 'OneDrive unreachable' : 'Local mode'}</span></div>
+          <div className="card-head"><h2><Icon name="cloud" />Storage</h2><span className={`pill mode-${lib.mode}`}>{lib.mode === 'cloud' ? (lib.syncing ? 'Syncing…' : 'Synced with your OneDrive') : lib.mode === 'offline' ? 'OneDrive unreachable' : lib.mode === 'error' ? 'Sync error' : 'Local mode'}</span></div>
           {!cloudAvailable && <p className="note"><Icon name="info" size={15} />Local mode: no OneDrive connection is bound, so recordings are kept in this browser only. Deploy with Deploy.cmd to enable cloud storage.</p>}
-          {lib.mode === 'offline' && <p className="note err"><Icon name="alert" size={15} />{lib.cloudError}</p>}
+          {(lib.mode === 'offline' || lib.mode === 'error') && <p className="note err"><Icon name="alert" size={15} /><span>{lib.cloudError} <button className="link" onClick={() => void refreshLibrary(true)}>Try again</button></span></p>}
+          {cloudAvailable && <p className="note"><Icon name="shield" size={15} />Your OneDrive is the source of truth: recordings, these settings and the audit log are stored in your own OneDrive folder (through your own connection) and come back after a refresh or on another device. Nobody else sees them unless you share a link.{lib.lastSync ? ` Last synced ${fmtDate(lib.lastSync)}.` : ''}</p>}
           <div className="field">
             <label htmlFor="folder">OneDrive folder path</label>
             <CommitInput id="folder" value={s.folder} onCommit={setFolder} placeholder={DEFAULT_SETTINGS.folder} />
             <span className="hint">Each recording is stored as <code>&lt;id&gt;.webm/.mp4</code> plus a small <code>&lt;id&gt;.json</code> with its details. The folder is created automatically.</span>
+          </div>
+          <div className="field">
+            <label htmlFor="budget">Storage budget</label>
+            <span className="unit-input"><CommitInput id="budget" type="number" min={1} max={1024} value={s.storageBudgetGb} onCommit={(v) => change('storageBudgetGb', clampInt(v, 1, 1024, s.storageBudgetGb))} /><span>GB</span></span>
+            <span className="hint">Only used for the "storage used" bar on the dashboard. Nothing is deleted when you go over it.</span>
           </div>
           <Switch label="Keep a local copy after upload" hint="Faster playback and a safety net. Off = the local copy is removed once the upload succeeds." checked={s.keepLocal} onChange={(v) => change('keepLocal', v)} />
           <div className="field-pair">

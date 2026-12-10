@@ -132,23 +132,26 @@ export function Thumb({ r, big }: { r: Pick<Recording, 'thumb' | 'durationMs' | 
 }
 
 /** <video> for a Blob. MediaRecorder WebM files carry no duration; seeking far ahead once makes the browser compute it. */
-export function BlobPlayer({ blob, autoPlay }: { blob: Blob; autoPlay?: boolean }) {
+export function BlobPlayer({ blob, autoPlay, videoRef, onTime }: { blob: Blob; autoPlay?: boolean; videoRef?: { current: HTMLVideoElement | null }; onTime?: (sec: number) => void }) {
   const [url, setUrl] = useState('')
   useEffect(() => {
     const u = URL.createObjectURL(blob)
     setUrl(u)
     return () => URL.revokeObjectURL(u)
   }, [blob])
-  const ref = useRef<HTMLVideoElement>(null)
+  const ref = useRef<HTMLVideoElement | null>(null)
+  const fixing = useRef(false)
   const fixDuration = () => {
     const v = ref.current
     if (!v || Number.isFinite(v.duration)) return
-    const back = () => { v.removeEventListener('timeupdate', back); v.currentTime = 0; if (autoPlay) void v.play().catch(() => undefined) }
+    fixing.current = true
+    const back = () => { v.removeEventListener('timeupdate', back); v.currentTime = 0; fixing.current = false; if (autoPlay) void v.play().catch(() => undefined) }
     v.addEventListener('timeupdate', back)
     v.currentTime = 1e7
   }
   if (!url) return <div className="player skeleton" />
-  return <video ref={ref} className="player" src={url} controls playsInline autoPlay={autoPlay} onLoadedMetadata={fixDuration} aria-label="Recording playback" />
+  return <video ref={(v) => { ref.current = v; if (videoRef) videoRef.current = v }} className="player" src={url} controls playsInline autoPlay={autoPlay} onLoadedMetadata={fixDuration}
+    onTimeUpdate={(e) => { if (!fixing.current) onTime?.(e.currentTarget.currentTime) }} aria-label="Recording playback" />
 }
 
 /** Shows a live MediaStream. */

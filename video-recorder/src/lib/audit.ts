@@ -1,25 +1,36 @@
 import type { AuditAction, AuditEntry } from '../types'
-import { createStore } from './store'
 import { downloadBlob } from './format'
+import { lsDel, lsGet, lsSet, onScopeChange } from './scope'
+import { createStore } from './store'
 
-const KEY = 'vr.audit.v1'
 const MAX = 2000
+let who = { id: '', label: 'Me' }
+const mine = (a: AuditEntry[]) => a.filter((e) => !who.id || !e.userId || e.userId === who.id)
+const load = (): AuditEntry[] => mine(lsGet<AuditEntry[]>('audit', []))
 
-function load(): AuditEntry[] { try { return JSON.parse(localStorage.getItem(KEY) ?? '[]') as AuditEntry[] } catch { return [] } }
+/** Only ever holds entries of the current user. */
 export const auditStore = createStore<AuditEntry[]>(load())
-let currentUser = 'Me'
-export const setAuditUser = (u: string) => { currentUser = u }
+export function setAuditUser(id: string, label: string) { who = { id, label }; auditStore.set(load()) }
+onScopeChange(() => auditStore.set(load()))
+const persist = () => lsSet('audit', auditStore.get())
 
 export function audit(action: AuditAction, target: string, detail = '') {
-  const entry: AuditEntry = { at: new Date().toISOString(), action, user: currentUser, target, detail }
+  const entry: AuditEntry = { at: new Date().toISOString(), action, user: who.label, userId: who.id, target, detail }
   auditStore.set((a) => [entry, ...a].slice(0, MAX))
-  try { localStorage.setItem(KEY, JSON.stringify(auditStore.get())) } catch { /* storage full / blocked */ }
+  persist()
 }
 
-export function clearAudit() {
-  auditStore.set([])
-  try { localStorage.removeItem(KEY) } catch { /* ignore */ }
+/** Merges entries loaded from OneDrive (other devices / earlier sessions) with what this session logged. */
+export function mergeAudit(remote: AuditEntry[]) {
+  const seen = new Set<string>()
+  const all = [...auditStore.get(), ...mine(remote.filter((e) => e && typeof e.at === 'string'))]
+    .filter((e) => { const k = `${e.at}|${e.action}|${e.target}`; if (seen.has(k)) return false; seen.add(k); return true })
+    .sort((a, b) => b.at.localeCompare(a.at)).slice(0, MAX)
+  auditStore.set(all)
+  persist()
 }
+
+export function clearAudit() { auditStore.set([]); lsDel('audit') }
 
 const csvCell = (s: string) => {
   // Neutralise spreadsheet formulas and quote everything.

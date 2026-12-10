@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Page } from './types'
 import { exportAuditCsv } from './lib/audit'
-import { fmtDuration, initials } from './lib/format'
+import { devUser } from './lib/dev'
+import { fmtDate, fmtDuration, initials } from './lib/format'
 import { settingsStore } from './lib/settings'
 import { useStore } from './lib/store'
 import { confirmStore, go, uiStore } from './lib/ui'
 import { cloudAvailable } from './services/cloud'
+import { applyUser, resolveUser } from './services/identity'
 import { displayUser, initLibrary, libraryStore, refreshLibrary, userStore } from './services/library'
-import { recorderStore, startRecording, stopRecording, togglePause } from './services/recorder'
+import { popoutCommand, popoutStore, startPopout } from './services/popout'
+import { addBookmark, effectiveMode, needsPopout, recorderStore, startRecording, stopRecording, togglePause } from './services/recorder'
+import { optionsStore } from './lib/settings'
+import { toast } from './lib/toast'
+import { Confetti, Tour } from './components/Delight'
 import { Icon, type IconName } from './components/Icon'
 import { ConfirmHost, Modal, Toasts } from './components/common'
 import { PlayerModal } from './components/PlayerModal'
@@ -27,6 +33,8 @@ const NAV: { key: Page; label: string; icon: IconName; sub: string }[] = [
 const SHORTCUTS: [string, string][] = [
   ['R', 'Start a recording / stop the running one'],
   ['P', 'Pause or resume'],
+  ['B', 'Add a bookmark while recording'],
+  ['Space  J K L  ← →  F', 'In the player: play/pause, seek, fullscreen'],
   ['Ctrl + K', 'Quick actions'],
   ['1 – 5', 'Dashboard, Record, Library, Settings, Diagnostics'],
   ['?', 'Show this list'],
@@ -36,7 +44,8 @@ const SHORTCUTS: [string, string][] = [
 const toggleTheme = () => settingsStore.set((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
 function recordKey() {
   const ph = recorderStore.get().phase
-  if (ph === 'idle') { go('record'); void startRecording() }
+  if (ph === 'idle') { go('record'); if (effectiveMode(optionsStore.get().mode) !== 'camera' && needsPopout()) startPopout(); else void startRecording() }
+  else if (ph === 'popout') { go('record'); if (popoutStore.get().phase === 'recording' || popoutStore.get().phase === 'paused') popoutCommand('stop') }
   else if (ph === 'recording' || ph === 'paused') void stopRecording()
   else go('record')
 }
@@ -95,11 +104,13 @@ export default function App() {
   const lib = useStore(libraryStore)
   const rec = useStore(recorderStore)
   const settings = useStore(settingsStore)
-  useStore(userStore)
+  const user = useStore(userStore)
+  const pop = useStore(popoutStore)
   const mainRef = useRef<HTMLElement>(null)
   const who = displayUser()
 
-  useEffect(() => { void initLibrary() }, [])
+  // Who is signed in comes first: everything that is loaded afterwards is scoped to that person.
+  useEffect(() => { void resolveUser().then(() => initLibrary()) }, [])
   useEffect(() => { mainRef.current?.scrollTo({ top: 0 }) }, [ui.page])
 
   useEffect(() => {
@@ -108,11 +119,12 @@ export default function App() {
       const t = e.target as HTMLElement | null
       const typing = !!t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)
       const st = uiStore.get()
-      if (typing || e.ctrlKey || e.metaKey || e.altKey || st.palette || st.shortcuts || st.openId || confirmStore.get()) return
+      if (typing || e.ctrlKey || e.metaKey || e.altKey || st.palette || st.shortcuts || st.openId || confirmStore.get() || document.querySelector('.tour')) return
       const k = e.key
       if (k === '?') { e.preventDefault(); uiStore.set((s) => ({ ...s, shortcuts: true })) }
       else if (k === 'r' || k === 'R') { e.preventDefault(); recordKey() }
-      else if (k === 'p' || k === 'P') { const ph = recorderStore.get().phase; if (ph === 'recording' || ph === 'paused') { e.preventDefault(); togglePause() } }
+      else if (k === 'p' || k === 'P') { const ph = recorderStore.get().phase; if (ph === 'recording' || ph === 'paused') { e.preventDefault(); togglePause() } else if (ph === 'popout') popoutCommand('pause') }
+      else if (k === 'b' || k === 'B') { if (addBookmark() >= 0) { e.preventDefault(); toast('Bookmark added', 'ok', undefined, 1500) } }
       else if (/^[1-5]$/.test(k)) { e.preventDefault(); go(NAV[Number(k) - 1].key) }
     }
     window.addEventListener('keydown', onKey)
@@ -120,9 +132,22 @@ export default function App() {
   }, [])
 
   const nav = NAV.find((n) => n.key === ui.page)!
-  const live = rec.phase === 'recording' || rec.phase === 'paused' || rec.phase === 'countdown' || rec.phase === 'starting'
-  const modeLabel = lib.mode === 'cloud' ? 'OneDrive' : lib.mode === 'offline' ? 'Offline' : 'Local mode'
-  const modeTitle = lib.mode === 'cloud' ? 'Recordings are saved to your OneDrive for Business' : lib.mode === 'offline' ? `OneDrive is not reachable - recordings stay on this device. ${lib.cloudError}` : 'No cloud connection in this build - recordings are stored in this browser'
+  const popLive = rec.phase === 'popout' && pop.stage === 'recording'
+  const live = rec.phase === 'recording' || rec.phase === 'paused' || rec.phase === 'countdown' || rec.phase === 'starting' || popLive
+  const uploading = lib.items.some((r) => r.status === 'uploading')
+  const modeLabel = lib.mode === 'cloud' ? (lib.syncing || uploading ? 'Syncing…' : 'Synced') : lib.mode === 'offline' ? 'Offline' : lib.mode === 'error' ? 'Sync error' : 'Local mode'
+  const modeTitle = lib.mode === 'cloud' ? `Your recordings, settings and audit log live in your own OneDrive.${lib.lastSync ? ` Last synced ${fmtDate(lib.lastSync)}.` : ''}`
+    : lib.mode === 'offline' ? `OneDrive is not reachable - showing the copy on this device. ${lib.cloudError}`
+    : lib.mode === 'error' ? `OneDrive answered with an error - showing the copy on this device. ${lib.cloudError}`
+    : 'No cloud connection in this build - recordings are stored in this browser'
+  const switchUser = (name: string) => {
+    const id = name.toLowerCase().replace(/[^a-z0-9-]/g, '')
+    if (!id || id === user.id) return
+    try { const u = new URL(window.location.href); u.searchParams.set('user', id); window.history.replaceState(null, '', u) } catch { /* ignore */ }
+    uiStore.set((s) => ({ ...s, openId: null }))
+    applyUser({ id, upn: `${id}@contoso.example`, name: id.charAt(0).toUpperCase() + id.slice(1), source: 'dev user switcher' })
+    void initLibrary()
+  }
 
   return (
     <div className="shell">
@@ -151,15 +176,20 @@ export default function App() {
           <div className="top-right">
             {live && (
               <button className={`rec-indicator${rec.phase === 'paused' ? ' paused' : ''}`} onClick={() => go('record')} aria-label="Recording in progress - open the recorder">
-                <span className="rec-dot" />{rec.phase === 'paused' ? 'Paused' : rec.phase === 'recording' ? 'Recording' : 'Starting'}<b>{fmtDuration(rec.elapsedMs)}</b>
+                <span className="rec-dot" />{rec.phase === 'paused' || (popLive && pop.phase === 'paused') ? 'Paused' : rec.phase === 'recording' || popLive ? 'Recording' : 'Starting'}<b>{fmtDuration(popLive ? pop.elapsedMs : rec.elapsedMs)}</b>
               </button>
             )}
-            <button className={`pill mode-${lib.mode} as-btn`} title={modeTitle} aria-label={`Storage: ${modeLabel}. Open settings`} onClick={() => go('settings')}>
-              <Icon name={lib.mode === 'cloud' ? 'cloud' : lib.mode === 'offline' ? 'alert' : 'device'} size={15} className={lib.syncing ? 'pulse' : ''} />{modeLabel}
+            <button className={`pill mode-${lib.mode} as-btn`} title={modeTitle} aria-label={`Storage: ${modeLabel}. ${modeTitle} Open settings`} onClick={() => go('settings')} data-sync={modeLabel}>
+              <Icon name={lib.mode === 'cloud' ? (lib.syncing || uploading ? 'refresh' : 'cloud') : lib.mode === 'local' ? 'device' : 'alert'} size={15} className={lib.syncing || uploading ? 'spin' : ''} />{modeLabel}
             </button>
+            {import.meta.env.DEV && devUser && (
+              <select className="input select sm dev-user" value={user.id} aria-label="Switch user (development only)" title="Development only: switch the signed-in user" onChange={(e) => switchUser(e.target.value)}>
+                {[...new Set([user.id, 'alice', 'bob', 'carol'])].filter(Boolean).map((u) => <option key={u} value={u}>{u}</option>)}
+              </select>
+            )}
             <button className="search-btn" onClick={() => uiStore.set((s) => ({ ...s, palette: true }))} aria-label="Quick actions (Ctrl+K)"><Icon name="search" size={15} /><span>Quick actions</span><kbd>Ctrl K</kbd></button>
             <button className="icon-btn" onClick={toggleTheme} aria-label={settings.theme === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'} title="Toggle theme"><Icon name={settings.theme === 'dark' ? 'sun' : 'moon'} /></button>
-            <div className="avatar" title={who.email ? `${who.name} · ${who.email}` : who.name} aria-label={`Signed in as ${who.name}`} role="img">{initials(who.name)}</div>
+            <div className={`avatar${user.photo ? ' photo' : ''}`} title={`Signed in as ${who.name}${who.email ? ` (${who.email})` : ''}`} aria-label={`Signed in as ${who.name}`} role="img" data-user={user.id}>{user.photo ? <img src={user.photo} alt="" /> : initials(who.name)}</div>
           </div>
         </header>
         <main id="main" ref={mainRef} tabIndex={-1}>
@@ -178,6 +208,8 @@ export default function App() {
           <dl className="shortcuts">{SHORTCUTS.map(([k, d]) => <div key={k}><dt><kbd>{k}</kbd></dt><dd>{d}</dd></div>)}</dl>
         </Modal>
       )}
+      {user.resolved && !lib.loading && ui.page === 'dashboard' && <Tour />}
+      <Confetti />
       <ConfirmHost />
       <Toasts />
     </div>

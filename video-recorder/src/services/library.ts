@@ -1,11 +1,16 @@
 /**
- * The recording library: IndexedDB is the local source of truth (metadata + blobs); when OneDrive is bound,
- * every recording is mirrored as <folder>/<id>.<ext> plus a <folder>/<id>.json sidecar and the folder is
- * listed to discover recordings made elsewhere.
+ * The recording library of ONE user.
+ *
+ * Source of truth:
+ *   - OneDrive bound  : the user's own OneDrive folder. `<folder>/library.json` (an index of all metadata, read by
+ *                       path - no folder listing needed) is loaded first, then reconciled with the folder listing
+ *                       and the per-recording `<id>.json` sidecars. IndexedDB / localStorage are only a cache, so a
+ *                       reload with wiped browser storage brings everything back.
+ *   - Local mode      : IndexedDB (`vr-<userId>`).
+ * Only recordings whose owner is the signed-in user are ever shown.
  */
-import { getContext } from '@microsoft/power-apps/app'
-import type { Owner, Recording } from '../types'
-import { audit, setAuditUser } from '../lib/audit'
+import type { Recording } from '../types'
+import { audit } from '../lib/audit'
 import { db } from '../lib/db'
 import { fmtSize } from '../lib/format'
 import { log } from '../lib/oplog'
@@ -13,88 +18,104 @@ import { cleanFolder, settingsStore } from '../lib/settings'
 import { createStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import * as cloud from './cloud'
-import { bound, hasConnectors } from './connector'
+import { hydrateCloudState } from './cloudstate'
+import { bound } from './connector'
+import { currentUserId, userStore } from './identity'
 
-export type StorageMode = 'local' | 'cloud' | 'offline'
+export { displayUser, userStore } from './identity'
+
+export type StorageMode = 'local' | 'cloud' | 'offline' | 'error'
 export interface LibraryState {
   items: Recording[]
-  loading: boolean      // first load from IndexedDB
+  loading: boolean      // nothing to show yet (first load)
   syncing: boolean      // talking to OneDrive
   mode: StorageMode
   cloudError: string
+  syncDetail: string    // how the last sync got its data (shown in Diagnostics)
+  lastSync: string
   storageError: string  // IndexedDB unavailable
 }
-
-export const libraryStore = createStore<LibraryState>({ items: [], loading: true, syncing: false, mode: cloud.cloudAvailable ? 'cloud' : 'local', cloudError: '', storageError: '' })
-export const userStore = createStore<Owner & { source: string }>({ name: '', email: '', source: 'default' })
+const fresh = (): LibraryState => ({ items: [], loading: true, syncing: false, mode: cloud.cloudAvailable ? 'cloud' : 'local', cloudError: '', syncDetail: '', lastSync: '', storageError: '' })
+export const libraryStore = createStore<LibraryState>(fresh())
 
 type Row = Recording & { cloudStamp?: string }
+const RESERVED = new Set(['library.json', 'settings.json', 'audit.json'])
 const errText = (e: unknown) => String((e as Error)?.message ?? e)
 const items = () => libraryStore.get().items as Row[]
 const find = (id: string) => items().find((r) => r.id === id)
 const setItems = (next: Row[]) => libraryStore.set((s) => ({ ...s, items: [...next].sort((a, b) => b.createdAt.localeCompare(a.createdAt)) }))
+const folderNow = () => cleanFolder(settingsStore.get().folder)
+const cache = (r: Row) => db.putMeta(r).catch(() => undefined)
+
+/** Mine = recorded by the signed-in user. Items without an owner are adopted (they can only come from this user's own OneDrive folder or own database). */
+const mine = (r: { ownerId?: string }) => !r.ownerId || r.ownerId === currentUserId()
+const adopt = <T extends Partial<Recording>>(r: T): T => (r.ownerId ? r : { ...r, ownerId: currentUserId(), ownerUpn: userStore.get().upn })
 
 async function patch(id: string, p: Partial<Row>): Promise<Row | undefined> {
   const cur = find(id)
   if (!cur) return undefined
   const next = { ...cur, ...p }
   setItems(items().map((r) => (r.id === id ? next : r)))
-  try { await db.putMeta(next) } catch (e) { log(`could not persist ${id}: ${errText(e)}`) }
+  await cache(next)
   return next
 }
 
-export const displayUser = (): Owner => {
-  const u = userStore.get()
-  const custom = settingsStore.get().displayName.trim()
-  return { name: u.name || custom || 'Me', email: u.email }
-}
-
-const sidecarBlob = (r: Row): Blob => {
-  const { hasLocal: _h, status: _s, note: _n, cloudStamp: _c, ...rest } = r
+const strip = (r: Row, keepThumb: boolean) => {
+  const { hasLocal: _h, status: _s, note: _n, cloudStamp: _c, thumb, ...rest } = r
   void _h; void _s; void _n; void _c
-  return new Blob([JSON.stringify({ schema: 'video-recorder/1', ...rest }, null, 1)], { type: 'application/json' })
+  return keepThumb ? { ...rest, thumb } : rest
+}
+const sidecarBlob = (r: Row): Blob => new Blob([JSON.stringify({ schema: 'video-recorder/2', ...strip(r, true) }, null, 1)], { type: 'application/json' })
+
+function fromCloud(meta: Partial<Recording>, id: string, folder: string, cur: Row | undefined): Row {
+  const ext = String(meta.ext ?? cur?.ext ?? 'webm')
+  return adopt({
+    id, title: String(meta.title ?? id), description: String(meta.description ?? ''), tags: Array.isArray(meta.tags) ? meta.tags.map(String) : [],
+    category: meta.category ?? 'Other', sharing: meta.sharing === 'org' ? 'org' : 'private', createdAt: String(meta.createdAt ?? new Date().toISOString()),
+    durationMs: Number(meta.durationMs ?? 0), size: Number(meta.size ?? 0), mime: String(meta.mime ?? 'video/webm'), ext,
+    width: Number(meta.width ?? 0), height: Number(meta.height ?? 0),
+    thumb: typeof meta.thumb === 'string' && meta.thumb.startsWith('data:image/') ? meta.thumb : cur?.thumb,
+    owner: { name: String(meta.owner?.name ?? ''), email: String(meta.owner?.email ?? '') }, ownerId: String(meta.ownerId ?? ''), ownerUpn: String(meta.ownerUpn ?? ''),
+    bookmarks: Array.isArray(meta.bookmarks) ? meta.bookmarks.filter((b) => b && Number.isFinite(b.t)).map((b) => ({ t: Number(b.t), label: String(b.label ?? '') })) : undefined,
+    transcript: Array.isArray(meta.transcript) ? meta.transcript.filter((b) => b && Number.isFinite(b.t)).map((b) => ({ t: Number(b.t), text: String(b.text ?? '') })) : undefined,
+    favorite: !!meta.favorite, collection: meta.collection ? String(meta.collection) : undefined,
+    cloud: { fileId: meta.cloud?.fileId ?? cur?.cloud?.fileId ?? '', path: meta.cloud?.path ?? `${folder}/${id}.${ext}`, sidecarId: meta.cloud?.sidecarId ?? cur?.cloud?.sidecarId, shareUrl: meta.cloud?.shareUrl },
+    hasLocal: cur?.hasLocal ?? false, status: 'cloud', cloudStamp: cur?.cloudStamp,
+  })
 }
 
-// ------------------------------------------------------------------ startup
-let started = false
+// ------------------------------------------------------------------ startup / user switch
+let generation = 0
+/** (Re)loads the library for the current user. Call after the user is known, and again if the user changes. */
 export async function initLibrary() {
-  if (started) return
-  started = true
-  void loadUser()
+  const gen = ++generation
+  blobCache.clear(); cloud.resetCloudCaches(); clearTimeout(indexTimer); indexDirty = false
+  libraryStore.set(fresh())
   try {
-    const rows = (await db.allMeta()) as Row[]
-    // An upload that was running when the tab closed did not finish.
-    for (const r of rows) if (r.status === 'uploading') { r.status = 'failed'; r.note = 'Upload was interrupted - press Retry.'; await db.putMeta(r) }
+    const rows = ((await db.allMeta()) as Row[]).filter(mine).map(adopt)
+    const local = new Set((await db.blobKeys().catch(() => [])).map(String))
+    for (const r of rows) {
+      r.hasLocal = local.has(r.id)
+      // An upload that was running when the tab closed did not finish.
+      if (r.status === 'uploading') { r.status = 'failed'; r.note = 'Upload was interrupted - press Retry.'; await cache(r) }
+    }
+    if (gen !== generation) return
     setItems(rows)
   } catch (e) {
     libraryStore.set((s) => ({ ...s, storageError: `Local storage (IndexedDB) is not available: ${errText(e)}` }))
     log(`IndexedDB failed: ${errText(e)}`)
   }
-  libraryStore.set((s) => ({ ...s, loading: false }))
+  if (!cloud.cloudAvailable) { libraryStore.set((s) => ({ ...s, loading: false })); await retentionCleanup(); return }
+  libraryStore.set((s) => ({ ...s, loading: s.items.length === 0, syncing: true }))
+  await hydrateCloudState()                      // settings first: they may point to another folder
+  if (gen !== generation) return
+  await refreshLibrary()
   await retentionCleanup()
-  if (cloud.cloudAvailable) await refreshLibrary()
-}
-
-async function loadUser() {
-  const set = (name: string, email: string, source: string) => {
-    if (!name && !email) return
-    userStore.set({ name: name || email, email, source })
-    setAuditUser(email || name)
-  }
-  if (hasConnectors || window !== window.top) {
-    try {
-      const ctx = await Promise.race([getContext(), new Promise<null>((r) => setTimeout(() => r(null), 5000))])
-      if (ctx?.user) set(ctx.user.fullName ?? '', ctx.user.userPrincipalName ?? '', 'Power Apps context')
-    } catch (e) { log(`getContext failed: ${errText(e)}`) }
-  }
-  if (hasConnectors && bound('myProfile')) {
-    try { const p = await cloud.myProfile(); if (p) set(p.name, p.email, 'Office 365 Users') }
-    catch (e) { log(`MyProfile failed: ${errText(e)}`) }
-  }
-  if (!userStore.get().name) setAuditUser(settingsStore.get().displayName.trim() || 'Me')
 }
 
 // ------------------------------------------------------------------ cloud sync
+interface IndexFile { schema: string; updatedAt: string; ownerId: string; ownerUpn: string; files?: Record<string, string>; items: Partial<Recording>[] }
+
 let refreshing: Promise<void> | null = null
 export function refreshLibrary(announce = false): Promise<void> {
   if (!cloud.cloudAvailable) return Promise.resolve()
@@ -102,75 +123,182 @@ export function refreshLibrary(announce = false): Promise<void> {
 }
 
 async function doRefresh(announce: boolean) {
+  const gen = generation
   libraryStore.set((s) => ({ ...s, syncing: true }))
+  const folder = folderNow()
+  const steps: string[] = []
+  let changed = false, added = 0
   try {
-    const folder = cleanFolder(settingsStore.get().folder)
-    const entries = await cloud.listFolder(folder)
-    const sidecars = entries.filter((e) => !e.isFolder && /\.json$/i.test(e.name))
-    const videos = new Map(entries.filter((e) => !e.isFolder && !/\.json$/i.test(e.name)).map((e) => [e.name.replace(/\.[^.]+$/, ''), e]))
-    const seen = new Set<string>()
-    const queue = [...sidecars]
-    let added = 0
-    const worker = async () => {
-      for (let sc = queue.shift(); sc; sc = queue.shift()) {
-        const id = sc.name.replace(/\.json$/i, '')
-        seen.add(id)
-        const cur = find(id)
+    // 1. the index, by path
+    let index: IndexFile | null = null
+    let indexErr = ''
+    try {
+      const raw = await cloud.readByPath(`${folder}/library.json`)
+      if (raw != null) index = await cloud.toJson<IndexFile>(raw)
+      if (index && !Array.isArray(index.items)) index = null
+      steps.push(index ? `index: ${index.items.length} entries from library.json` : 'index: no library.json yet')
+    } catch (e) { indexErr = errText(e); steps.push(`index: could not be read (${indexErr.slice(0, 120)})`) }
+    if (gen !== generation) return
+    if (index) {
+      for (const [name, id] of Object.entries(index.files ?? {})) cloud.rememberFileId(`${folder}/${name}`, id)
+      const ids = new Set<string>()
+      let rows = items()
+      for (const m of index.items) {
+        if (!m?.id || !mine(m)) continue
+        ids.add(m.id)
+        const cur = rows.find((r) => r.id === m.id)
         if (cur?.status === 'uploading') continue
-        if (cur?.status === 'cloud' && cur.cloudStamp && cur.cloudStamp === sc.modified && cur.cloud?.sidecarId === sc.id) continue   // cached
-        try {
-          const meta = await cloud.toJson<Partial<Recording>>(await cloud.getContent(sc.id, `${folder}/${sc.name}`))
-          if (!meta || typeof meta !== 'object' || !meta.id) throw new Error('not a Video Recorder sidecar')
-          const video = videos.get(id)
-          const row: Row = {
-            id, title: String(meta.title ?? id), description: String(meta.description ?? ''), tags: Array.isArray(meta.tags) ? meta.tags.map(String) : [],
-            category: meta.category ?? 'Other', sharing: meta.sharing === 'org' ? 'org' : 'private', createdAt: String(meta.createdAt ?? sc.modified ?? new Date().toISOString()),
-            durationMs: Number(meta.durationMs ?? 0), size: Number(meta.size ?? video?.size ?? 0), mime: String(meta.mime ?? 'video/webm'), ext: String(meta.ext ?? 'webm'),
-            width: Number(meta.width ?? 0), height: Number(meta.height ?? 0), thumb: typeof meta.thumb === 'string' && meta.thumb.startsWith('data:image/') ? meta.thumb : undefined,
-            owner: { name: String(meta.owner?.name ?? ''), email: String(meta.owner?.email ?? '') },
-            cloud: { fileId: video?.id ?? meta.cloud?.fileId ?? '', path: meta.cloud?.path ?? `${folder}/${id}.${meta.ext ?? 'webm'}`, sidecarId: sc.id, shareUrl: meta.cloud?.shareUrl },
-            hasLocal: cur?.hasLocal ?? false, status: 'cloud', cloudStamp: sc.modified,
-          }
-          if (!cur) added++
-          setItems(cur ? items().map((r) => (r.id === id ? row : r)) : [...items(), row])
-          await db.putMeta(row).catch(() => undefined)
-        } catch (e) { log(`skipped ${sc.name}: ${errText(e)}`) }
+        const row = fromCloud(m, m.id, folder, cur)
+        rows = cur ? rows.map((r) => (r.id === m.id ? row : r)) : [...rows, row]
+        void cache(row)
       }
+      setItems(rows)
+      libraryStore.set((s) => ({ ...s, loading: false }))
     }
-    await Promise.all([worker(), worker(), worker()])
-    // Recordings that were in the cloud but whose sidecar is gone (deleted elsewhere / folder changed).
-    for (const r of items()) {
-      if (r.status !== 'cloud' || seen.has(r.id)) continue
-      if (r.hasLocal) await patch(r.id, { status: 'local', cloud: undefined, cloudStamp: undefined, note: 'No longer in the OneDrive folder - only the local copy remains.' })
-      else { setItems(items().filter((x) => x.id !== r.id)); await db.delMeta(r.id).catch(() => undefined) }
+
+    // 2. the folder itself
+    let listing: cloud.Listing | null = null
+    let listErr = ''
+    try { listing = await cloud.listFolder(folder); steps.push(`listing: ${listing.exists ? `${listing.entries.length} entries via ${listing.via}` : 'folder does not exist yet'}`) }
+    catch (e) { listErr = errText(e); steps.push('listing: not available - relying on library.json') ; log(`sync: ${listErr}`) }
+    if (gen !== generation) return
+
+    if (listing) {
+      const sidecars = listing.entries.filter((e) => !e.isFolder && /\.json$/i.test(e.name) && !RESERVED.has(e.name.toLowerCase()))
+      const videos = new Map(listing.entries.filter((e) => !e.isFolder && !/\.json$/i.test(e.name)).map((e) => [e.name.replace(/\.[^.]+$/, ''), e]))
+      for (const e of listing.entries) if (!e.isFolder && e.id) cloud.rememberFileId(`${folder}/${e.name}`, e.id)
+      const seen = new Set<string>()
+      const queue = [...sidecars]
+      const worker = async () => {
+        for (let sc = queue.shift(); sc; sc = queue.shift()) {
+          const id = sc.name.replace(/\.json$/i, '')
+          seen.add(id)
+          const cur = find(id)
+          const video = videos.get(id)
+          if (cur?.status === 'uploading') continue
+          if (cur && cur.status === 'cloud' && cur.thumb !== undefined && (!sc.modified || cur.cloudStamp === sc.modified)) {
+            // known and unchanged: only make sure the ids are current
+            if (cur.cloud && (cur.cloud.sidecarId !== sc.id || (video && cur.cloud.fileId !== video.id))) await patch(id, { cloud: { ...cur.cloud, sidecarId: sc.id, fileId: video?.id ?? cur.cloud.fileId } })
+            continue
+          }
+          try {
+            const meta = await cloud.toJson<Partial<Recording>>(await cloud.getContent(sc.id, `${folder}/${sc.name}`))
+            if (!meta || typeof meta !== 'object' || !meta.id) throw new Error('not a Video Recorder sidecar')
+            if (!mine(meta)) { log(`sync: ${sc.name} belongs to another user (${meta.ownerUpn || meta.ownerId}) - ignored`); continue }
+            if (gen !== generation) return
+            const row = fromCloud({ ...meta, size: meta.size ?? video?.size }, id, folder, find(id))
+            row.cloud = { ...row.cloud!, sidecarId: sc.id, fileId: video?.id ?? row.cloud!.fileId }
+            row.cloudStamp = sc.modified || undefined
+            if (row.thumb === undefined) row.thumb = ''          // sidecar read: do not fetch it again just for the thumbnail
+            if (!cur) { added++; changed = true }
+            setItems(find(id) ? items().map((r) => (r.id === id ? row : r)) : [...items(), row])
+            await cache(row)
+          } catch (e) { log(`sync: skipped ${sc.name}: ${errText(e)}`) }
+        }
+      }
+      await Promise.all([worker(), worker(), worker()])
+      if (gen !== generation) return
+      // In the index / cache but no longer in the folder (deleted elsewhere, or the folder setting changed).
+      for (const r of items()) {
+        if (r.status !== 'cloud' || seen.has(r.id)) continue
+        changed = true
+        if (r.hasLocal) await patch(r.id, { status: 'local', cloud: undefined, cloudStamp: undefined, note: 'No longer in the OneDrive folder - only the local copy remains.' })
+        else { setItems(items().filter((x) => x.id !== r.id)); await db.delMeta(r.id).catch(() => undefined) }
+      }
+      if (!index && seen.size) changed = true
+    } else if (index) {
+      // No listing: the index is authoritative for what is in the cloud.
+      const ids = new Set(index.items.map((m) => m?.id))
+      for (const r of items()) {
+        if (r.status !== 'cloud' || ids.has(r.id)) continue
+        if (r.hasLocal) await patch(r.id, { status: 'local', cloud: undefined, note: 'Not in the OneDrive index - only the local copy remains.' })
+        else { setItems(items().filter((x) => x.id !== r.id)); await db.delMeta(r.id).catch(() => undefined) }
+      }
+      void lazyThumbs(gen)
+    } else {
+      throw new Error(`OneDrive could not be read. Index: ${indexErr || 'missing'}. ${listErr}`)
     }
-    libraryStore.set((s) => ({ ...s, mode: 'cloud', cloudError: '' }))
+
+    libraryStore.set((s) => ({ ...s, mode: 'cloud', cloudError: '', syncDetail: steps.join(' · '), lastSync: new Date().toISOString() }))
+    log(`sync: ${steps.join(' · ')} -> ${items().filter((r) => r.status === 'cloud').length} cloud recordings`)
+    if (changed) scheduleIndexWrite()
     if (announce) toast(added ? `Library refreshed - ${added} new recording${added === 1 ? '' : 's'}` : 'Library is up to date', 'ok')
   } catch (e) {
     const msg = errText(e)
-    const first = libraryStore.get().mode !== 'offline'
-    libraryStore.set((s) => ({ ...s, mode: 'offline', cloudError: msg }))
-    if (first || announce) toast(`OneDrive is not reachable - working locally. ${msg}`, 'err')
+    const offline = /timed out|failed to fetch|network|offline/i.test(msg)
+    const first = libraryStore.get().mode === 'cloud'
+    libraryStore.set((s) => ({ ...s, mode: offline ? 'offline' : 'error', cloudError: msg, syncDetail: steps.join(' · ') }))
+    log(`sync FAILED: ${msg}`)
+    if (first || announce) toast(`${offline ? 'OneDrive is not reachable' : 'OneDrive sync failed'} - showing what is cached on this device. ${msg.slice(0, 220)}`, 'err')
   } finally {
-    libraryStore.set((s) => ({ ...s, syncing: false }))
+    if (gen === generation) libraryStore.set((s) => ({ ...s, syncing: false, loading: false }))
   }
 }
 
-async function writeSidecar(r: Row): Promise<Row> {
-  const folder = r.cloud?.path ? r.cloud.path.replace(/\/[^/]+$/, '') : cleanFolder(settingsStore.get().folder)
-  const blob = sidecarBlob(r)
-  if (r.cloud?.sidecarId && bound('updateFile')) {
-    await cloud.updateFile(r.cloud.sidecarId, blob)
-    return (await patch(r.id, { cloudStamp: undefined })) ?? r
+/** Thumbnails are not in the index: fetch the sidecars (by path) in the background. */
+async function lazyThumbs(gen: number) {
+  const queue = items().filter((r) => r.status === 'cloud' && r.thumb === undefined).map((r) => r.id)
+  const worker = async () => {
+    for (let id = queue.shift(); id; id = queue.shift()) {
+      const r = find(id)
+      if (!r?.cloud || gen !== generation) return
+      try {
+        const side = `${r.cloud.path.replace(/\/[^/]+$/, '')}/${id}.json`
+        const meta = await cloud.toJson<Partial<Recording>>(await cloud.getContent(r.cloud.sidecarId ?? '', side))
+        await patch(id, { thumb: typeof meta.thumb === 'string' && meta.thumb.startsWith('data:image/') ? meta.thumb : '' })
+      } catch (e) { log(`thumbnail for ${id}: ${errText(e).slice(0, 120)}`); await patch(id, { thumb: '' }) }
+    }
   }
-  if (r.cloud?.sidecarId) await cloud.deleteFile(r.cloud.sidecarId)
-  const made = await cloud.createFile(folder, `${r.id}.json`, blob)
-  return (await patch(r.id, { cloud: { ...r.cloud!, sidecarId: made.id }, cloudStamp: made.modified || undefined })) ?? r
+  await Promise.all([worker(), worker(), worker()])
+}
+
+// ---- library.json: rewritten (debounced, serialised) after every save / edit / delete ----
+let indexTimer: ReturnType<typeof setTimeout> | undefined
+let indexDirty = false
+let indexWriting: Promise<void> = Promise.resolve()
+export function scheduleIndexWrite() {
+  if (!cloud.cloudAvailable) return
+  indexDirty = true
+  clearTimeout(indexTimer)
+  indexTimer = setTimeout(() => { void flushIndex() }, 700)
+}
+/** Resolves when the index in OneDrive reflects the current library. */
+export function flushIndex(): Promise<void> {
+  clearTimeout(indexTimer)
+  indexWriting = indexWriting.then(async () => {
+    if (!indexDirty) return
+    indexDirty = false
+    const gen = generation
+    const folder = folderNow()
+    const build = (): Blob => {
+      const files: Record<string, string> = {}
+      for (const n of RESERVED) { const id = cloud.knownFileId(`${folder}/${n}`); if (id) files[n] = id }
+      const u = userStore.get()
+      const body: IndexFile = { schema: 'video-recorder-index/1', updatedAt: new Date().toISOString(), ownerId: u.id, ownerUpn: u.upn, files, items: items().filter((r) => r.status === 'cloud' && r.cloud).map((r) => strip(r, false)) }
+      return new Blob([JSON.stringify(body)], { type: 'application/json' })
+    }
+    try {
+      const knewId = !!cloud.knownFileId(`${folder}/library.json`)
+      await cloud.writeByPath(folder, 'library.json', build())
+      if (!knewId && gen === generation) await cloud.writeByPath(folder, 'library.json', build())   // now it can carry its own file id
+      log(`index: library.json written (${items().filter((r) => r.status === 'cloud').length} entries)`)
+    } catch (e) { indexDirty = true; log(`index: write failed - ${errText(e)}`) }
+  })
+  return indexWriting
+}
+
+async function writeSidecar(r: Row): Promise<Row> {
+  const folder = r.cloud?.path ? r.cloud.path.replace(/\/[^/]+$/, '') : folderNow()
+  if (r.cloud?.sidecarId) cloud.rememberFileId(`${folder}/${r.id}.json`, r.cloud.sidecarId)
+  const id = await cloud.writeByPath(folder, `${r.id}.json`, sidecarBlob(r))
+  scheduleIndexWrite()
+  return (await patch(r.id, { cloud: { ...r.cloud!, sidecarId: id }, cloudStamp: undefined })) ?? r
 }
 
 // ------------------------------------------------------------------ actions
 export async function saveNewRecording(rec: Recording, blob: Blob): Promise<void> {
-  const row: Row = { ...rec, hasLocal: true, status: 'local' }
+  if (!blob.size) throw new Error('The recording is empty - nothing was saved.')
+  const row: Row = adopt({ ...rec, hasLocal: true, status: 'local' })
   await db.putBlob(row.id, blob)
   await db.putMeta(row)
   setItems([...items(), row])
@@ -178,13 +306,23 @@ export async function saveNewRecording(rec: Recording, blob: Blob): Promise<void
   if (cloud.cloudAvailable) void uploadRecording(row.id)
 }
 
+/** Saves when IndexedDB is not usable at all: straight to OneDrive, the blob only lives in memory. */
+export async function saveCloudOnly(rec: Recording, blob: Blob): Promise<void> {
+  if (!blob.size) throw new Error('The recording is empty - nothing was saved.')
+  const row: Row = adopt({ ...rec, hasLocal: false, status: 'local' })
+  blobCache.set(row.id, blob)
+  setItems([...items(), row])
+  audit('recorded', row.title, `${fmtSize(row.size)} · ${Math.round(row.durationMs / 1000)} s · ${row.category}`)
+  await uploadRecording(row.id)
+}
+
 export async function uploadRecording(id: string): Promise<void> {
   const r = find(id)
   if (!r || r.status === 'uploading') return
   if (!cloud.cloudAvailable) { toast('Cloud storage is not connected (Local mode).', 'info'); return }
   const s = settingsStore.get()
-  const blob = await db.getBlob(id).catch(() => undefined)
-  if (!blob) { await patch(id, { status: 'failed', note: 'The local copy is missing, nothing to upload.' }); return }
+  const blob = (await db.getBlob(id).catch(() => undefined)) ?? blobCache.get(id)
+  if (!blob || !blob.size) { await patch(id, { status: 'failed', note: 'The local copy is missing or empty, nothing to upload.' }); return }
   if (blob.size > s.maxUploadMb * 1024 * 1024) {
     const note = `Too large to upload (${fmtSize(blob.size)} > ${s.maxUploadMb} MB limit). Kept on this device - use Download, or raise the limit in Settings.`
     await patch(id, { status: 'local', note })
@@ -193,7 +331,7 @@ export async function uploadRecording(id: string): Promise<void> {
   }
   await patch(id, { status: 'uploading', note: undefined })
   try {
-    const folder = cleanFolder(s.folder)
+    const folder = folderNow()
     const video = await cloud.createFile(folder, `${id}.${r.ext}`, blob)
     let cur = (await patch(id, { cloud: { fileId: video.id, path: `${folder}/${id}.${r.ext}` } }))!
     if (cur.sharing === 'org' && bound('shareLink')) {
@@ -203,9 +341,10 @@ export async function uploadRecording(id: string): Promise<void> {
     cur = await writeSidecar(cur)
     await patch(id, { status: 'cloud', note: undefined })
     libraryStore.set((st) => ({ ...st, mode: 'cloud', cloudError: '' }))
+    scheduleIndexWrite()
     audit('uploaded', cur.title, `${cur.cloud?.path ?? ''} · ${fmtSize(blob.size)}`)
     toast(`"${cur.title}" saved to OneDrive`, 'ok')
-    if (!s.keepLocal) { await db.delBlob(id).catch(() => undefined); await patch(id, { hasLocal: false }) }
+    if (!s.keepLocal && cur.hasLocal) { await db.delBlob(id).catch(() => undefined); await patch(id, { hasLocal: false }) }
   } catch (e) {
     const msg = errText(e)
     await patch(id, { status: 'failed', note: msg })
@@ -213,10 +352,11 @@ export async function uploadRecording(id: string): Promise<void> {
   }
 }
 
-export async function updateRecording(id: string, p: Pick<Partial<Recording>, 'title' | 'description' | 'tags' | 'category' | 'sharing'>): Promise<void> {
+export type Editable = Pick<Partial<Recording>, 'title' | 'description' | 'tags' | 'category' | 'sharing' | 'favorite' | 'collection' | 'thumb' | 'bookmarks'>
+export async function updateRecording(id: string, p: Editable, quiet = false): Promise<void> {
   const next = await patch(id, p)
   if (!next) return
-  audit('edited', next.title, Object.keys(p).join(', '))
+  if (!quiet) audit('edited', next.title, Object.keys(p).join(', '))
   if (next.cloud && next.status === 'cloud' && cloud.cloudAvailable) {
     try { await writeSidecar(next) }
     catch (e) { toast(`Saved locally, but OneDrive could not be updated: ${errText(e)}`, 'err') }
@@ -227,30 +367,36 @@ export async function removeRecording(id: string): Promise<void> {
   const r = find(id)
   if (!r) return
   if (r.cloud && cloud.cloudAvailable) {
-    if (r.cloud.fileId) await cloud.deleteFile(r.cloud.fileId)
-    if (r.cloud.sidecarId) await cloud.deleteFile(r.cloud.sidecarId)
+    const folder = r.cloud.path.replace(/\/[^/]+$/, '')
+    const fileId = r.cloud.fileId || (await cloud.metadataByPath(r.cloud.path).catch(() => null))?.id
+    const sideId = r.cloud.sidecarId || cloud.knownFileId(`${folder}/${id}.json`) || (await cloud.metadataByPath(`${folder}/${id}.json`).catch(() => null))?.id
+    if (fileId) await cloud.deleteFile(fileId)
+    if (sideId) await cloud.deleteFile(sideId)
+    cloud.forgetFileId(r.cloud.path); cloud.forgetFileId(`${folder}/${id}.json`)
   }
   await db.delBlob(id).catch(() => undefined)
   await db.delMeta(id).catch(() => undefined)
   blobCache.delete(id)
   setItems(items().filter((x) => x.id !== id))
+  scheduleIndexWrite()
   audit('deleted', r.title, r.cloud ? 'cloud + local copies' : 'local copy')
 }
 
 const blobCache = new Map<string, Blob>()
+/** The video bytes: local copy, else memory cache, else fetched from OneDrive on demand. */
 export async function getRecordingBlob(id: string): Promise<Blob> {
   const r = find(id)
   if (!r) throw new Error('Recording not found')
-  if (r.hasLocal) {
-    const b = await db.getBlob(id).catch(() => undefined)
-    if (b) return b
-  }
+  const local = await db.getBlob(id).catch(() => undefined)
+  if (local?.size) return local
   const hit = blobCache.get(id)
   if (hit) return hit
-  if (!r.cloud?.fileId || !cloud.cloudAvailable) throw new Error('This recording has no local copy and the cloud copy is not reachable.')
+  if (!r.cloud || !cloud.cloudAvailable) throw new Error('This recording has no local copy and the cloud copy is not reachable.')
   const blob = await cloud.toBlob(await cloud.getContent(r.cloud.fileId, r.cloud.path), r.mime)
+  if (!blob.size) throw new Error('OneDrive returned an empty file for this recording.')
   blobCache.set(id, blob)
-  if (blobCache.size > 3) blobCache.delete(blobCache.keys().next().value as string)
+  if (blobCache.size > 4) blobCache.delete(blobCache.keys().next().value as string)
+  if (settingsStore.get().keepLocal) void db.putBlob(id, blob).then(() => patch(id, { hasLocal: true })).catch(() => undefined)
   return blob
 }
 

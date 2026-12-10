@@ -1,12 +1,15 @@
 /** IndexedDB: recording metadata (store "meta") and video blobs (store "blobs"), both keyed by recording id. */
 import type { Recording } from '../types'
 
-const NAME = 'video-recorder'
+import { onScopeChange, scopeName } from './scope'
+
 let dbp: Promise<IDBDatabase> | null = null
+// One database per signed-in user (`vr-<objectId>`); switching user closes the previous one.
+onScopeChange(() => { const old = dbp; dbp = null; void old?.then((d) => d.close()).catch(() => undefined) })
 
 function open(): Promise<IDBDatabase> {
   return (dbp ??= new Promise((resolve, reject) => {
-    const req = indexedDB.open(NAME, 1)
+    const req = indexedDB.open(scopeName(), 1)
     req.onupgradeneeded = () => {
       const db = req.result
       if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta', { keyPath: 'id' })
@@ -38,4 +41,5 @@ export const db = {
   getBlob: (id: string) => tx<Blob | undefined>('blobs', 'readonly', (s) => s.get(id) as IDBRequest<Blob | undefined>),
   putBlob: (id: string, b: Blob) => tx('blobs', 'readwrite', (s) => s.put(b, id)),
   delBlob: (id: string) => tx('blobs', 'readwrite', (s) => s.delete(id)),
+  blobKeys: () => tx<IDBValidKey[]>('blobs', 'readonly', (s) => s.getAllKeys()),
 }

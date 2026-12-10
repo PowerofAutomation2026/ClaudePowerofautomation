@@ -1,6 +1,8 @@
 import { Component, type ReactNode } from 'react'
 import { createRoot } from 'react-dom/client'
 import App from './App'
+import CaptureApp from './CaptureApp'
+import { capturePayload } from './lib/dev'
 import './styles.css'
 
 class Boundary extends Component<{ children: ReactNode }, { err: Error | null }> {
@@ -19,4 +21,6 @@ class Boundary extends Component<{ children: ReactNode }, { err: Error | null }>
   }
 }
 
-createRoot(document.getElementById('root')!).render(<Boundary><App /></Boundary>)
+// The capture pop-out renders only the recorder: no sign-in, no connectors, no library.
+// (Static imports on purpose: the app ships as one script, which is what `pac code push` handles most reliably.)
+createRoot(document.getElementById('root')!).render(<Boundary>{capturePayload ? <CaptureApp p={capturePayload} /> : <App />}</Boundary>)

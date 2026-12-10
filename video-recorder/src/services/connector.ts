@@ -13,7 +13,9 @@
  * Without that file (plain `npm run dev`) nothing is bound and the app runs in Local mode.
  */
 import { getClient } from '@microsoft/power-apps/data'
+import { fakeCloud } from '../lib/dev'
 import { log } from '../lib/oplog'
+import { FAKE_INFO, fakeExecute } from './fakecloud'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const infoModules = import.meta.glob('../../.power/schemas/appschemas/dataSourcesInfo.ts', { eager: true }) as Record<string, any>
@@ -26,7 +28,7 @@ function loadInfo(): Record<string, any> {
   const firstObj = Object.values(mod).find((v) => v && typeof v === 'object')
   return (firstObj as any) ?? {}
 }
-const dataSourcesInfo = loadInfo()
+const dataSourcesInfo = import.meta.env.DEV && fakeCloud ? FAKE_INFO : loadInfo()
 
 /** True once `pac code add-data-source` has generated connector services (i.e. a deployed build). */
 export const hasConnectors = Object.keys(dataSourcesInfo).length > 0
@@ -96,7 +98,17 @@ export const OPS = {
     o.find((x) => x.method === 'GET' && /\/GetFileContentByPath$/i.test(bare(x.path)))) },
   metaByPath: () => { const o = allOps().filter(od); return pick(
     o.find((x) => x.norm === 'getfilemetadatabypath'),
-    o.find((x) => x.method === 'GET' && /\/GetFileByPath$/i.test(bare(x.path)))) },
+    o.find((x) => x.method === 'GET' && /\/GetFileByPath$/i.test(bare(x.path))),
+    o.find((x) => /^get(file|item)(metadata)?bypath$/.test(x.norm))) },
+  /** Some versions expose a separate folder lookup. */
+  folderByPath: () => { const o = allOps().filter(od); return pick(
+    o.find((x) => /^getfolder(metadata)?bypath$/.test(x.norm)),
+    o.find((x) => x.method === 'GET' && /\/GetFolderByPath$/i.test(bare(x.path)))) },
+  /** List a folder directly by its path (not in every version). */
+  listByPath: () => { const o = allOps().filter(od); return pick(
+    o.find((x) => /^listfolder(v2)?bypath$/.test(x.norm)),
+    o.find((x) => x.method === 'GET' && /\/ListFolderByPath$/i.test(bare(x.path))),
+    o.find((x) => /^(findfilesbypath|listfilesbypath)$/.test(x.norm))) },
   deleteFile: () => { const o = allOps().filter(od); return pick(
     o.find((x) => x.norm === 'deletefile'),
     o.find((x) => x.method === 'DELETE' && /\/files\/\{[^}/]+\}$/i.test(bare(x.path)))) },
@@ -109,6 +121,10 @@ export const OPS = {
     o.find((x) => x.norm === 'myprofilev2'),
     o.find((x) => x.norm === 'myprofile'),
     o.find((x) => x.method === 'GET' && /\/(users\/me|v1\.0\/me)$/i.test(bare(x.path)))) },
+  userPhoto: () => { const o = allOps().filter(o365users); return pick(
+    o.find((x) => x.norm === 'userphotov2'),
+    o.find((x) => x.norm === 'userphoto'),
+    o.find((x) => x.method === 'GET' && /photo\/(\$value|value)$/i.test(bare(x.path)))) },
   sendMail: () => { const o = allOps().filter(outlook); return pick(
     o.find((x) => x.norm === 'sendemailv2'),
     o.find((x) => x.method === 'POST' && /\/v2\/Mail$/i.test(bare(x.path)))) },
@@ -117,15 +133,18 @@ export type OpKey = keyof typeof OPS
 
 export const OP_INFO: Record<OpKey, { label: string; connector: string; required: boolean }> = {
   createFile: { label: 'Upload video + sidecar (CreateFile)', connector: 'OneDrive for Business', required: true },
-  listFolder: { label: 'List the recordings folder (ListFolder)', connector: 'OneDrive for Business', required: true },
+  listFolder: { label: 'List the recordings folder (ListFolder / ListFolderV2)', connector: 'OneDrive for Business', required: false },
   getContent: { label: 'Download a recording (GetFileContent)', connector: 'OneDrive for Business', required: true },
   deleteFile: { label: 'Delete a recording (DeleteFile)', connector: 'OneDrive for Business', required: true },
-  metaByPath: { label: 'Find the folder by path (GetFileMetadataByPath)', connector: 'OneDrive for Business', required: false },
+  getContentByPath: { label: 'Read index / settings / audit by path (GetFileContentByPath)', connector: 'OneDrive for Business', required: true },
+  metaByPath: { label: 'Find a file or folder by path (GetFileMetadataByPath)', connector: 'OneDrive for Business', required: false },
+  folderByPath: { label: 'Find the folder by path (GetFolderMetadataByPath) - optional variant', connector: 'OneDrive for Business', required: false },
+  listByPath: { label: 'List the folder by path (ListFolderByPath) - optional variant', connector: 'OneDrive for Business', required: false },
   listRoot: { label: 'List the root folder (ListRootFolder) - folder lookup fallback', connector: 'OneDrive for Business', required: false },
-  getContentByPath: { label: 'Download by path (GetFileContentByPath) - fallback', connector: 'OneDrive for Business', required: false },
   updateFile: { label: 'Update the sidecar after edits (UpdateFile)', connector: 'OneDrive for Business', required: false },
   shareLink: { label: 'Create organization link (CreateShareLink)', connector: 'OneDrive for Business', required: false },
   myProfile: { label: 'Your name and email (MyProfile)', connector: 'Office 365 Users', required: false },
+  userPhoto: { label: 'Your photo (UserPhoto)', connector: 'Office 365 Users', required: false },
   sendMail: { label: 'Email a link (SendEmailV2)', connector: 'Office 365 Outlook', required: false },
 }
 
@@ -181,7 +200,10 @@ export async function call(o: Op, args: CallArgs = {}): Promise<any> {
   log(`→ ${o.ds}.${o.op} ${JSON.stringify(Object.fromEntries(Object.entries(params).map(([k, v]) => [k, preview(v)])))}`)
   let res: any
   try {
-    res = await withTimeout(sdk().executeAsync({ connectorOperation: { tableName: o.ds, operationName: o.op, parameters: params } } as any) as Promise<any>, timeoutMs, o.op)
+    const exec = import.meta.env.DEV && fakeCloud
+      ? fakeExecute(fakeCloud, o.op, params)
+      : (sdk().executeAsync({ connectorOperation: { tableName: o.ds, operationName: o.op, parameters: params } } as any) as Promise<any>)
+    res = await withTimeout(exec, timeoutMs, o.op)
   } catch (e) {
     log(`← ${o.op} THREW in ${Date.now() - t0} ms – ${String((e as Error)?.message ?? e).slice(0, 220)}`)
     throw e instanceof ConnectorError ? e : new ConnectorError(String((e as Error)?.message ?? e))
