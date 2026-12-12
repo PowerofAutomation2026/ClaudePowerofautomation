@@ -495,6 +495,7 @@ it leaves behind. Without the installer: `./Deploy-AzureTerraformMcp.ps1 -Subscr
 <div align="center">
 
 <a href="https://www.linkedin.com/in/kirolos-erian-39014349/"><img src="https://img.shields.io/badge/Connect%20on%20LinkedIn-Kirolos%20Erian-0A66C2?style=for-the-badge&logo=linkedin&logoColor=white" alt="Connect with Kirolos Erian on LinkedIn"></a>
+<a href="https://powerofautomation2025.blogspot.com/"><img src="https://img.shields.io/badge/Read%20the%20blog-Power%20of%20Automation-FF5722?style=for-the-badge&logo=blogger&logoColor=white" alt="Read the Power of Automation blog"></a>
 <a href="https://github.com/PowerofAutomation2026"><img src="https://img.shields.io/badge/Follow%20on%20GitHub-PowerofAutomation2026-181717?style=for-the-badge&logo=github&logoColor=white" alt="Follow PowerofAutomation2026 on GitHub"></a>
 
 **Power of Automation** builds Copilot Studio agents that do real work, safely.<br>
