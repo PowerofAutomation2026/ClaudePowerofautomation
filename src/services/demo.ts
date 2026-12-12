@@ -1,4 +1,4 @@
-import type { Asset, Backend, Env, Person } from '../types'
+import type { Asset, Backend, Env, EnvRoleState, Person, RoleCatalogEntry, RoleRef } from '../types'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -56,6 +56,33 @@ ENVS.forEach((env) => {
   }
 })
 
+// ---- Security roles (demo) ----
+const ROLE_CATALOG = ['Basic User', 'Environment Maker', 'System Customizer', 'System Administrator', 'Delegate', 'Bot Author', 'Service Reader', 'Sales Manager (custom)', 'Contoso Admin Ops']
+const roleId = (env: string, name: string) => `${env}-role-${name.toLowerCase().replace(/[^a-z]+/g, '-')}`
+const demoRoles = new Map<string, EnvRoleState>() // key userId|envId
+function seedRoles(user: Person): void {
+  if (ENVS.some((e) => demoRoles.has(`${user.id}|${e.id}`))) return
+  const known = people.findIndex((p) => p.id === user.id)
+  ENVS.forEach((env, i) => {
+    const key = `${user.id}|${env.id}`
+    const mk = (name: string, via: RoleRef['via'] = 'direct', team?: string): RoleRef => ({ id: roleId(env.id, name), name, via, team })
+    if (known < 0 && i > 1) { demoRoles.set(key, { envId: env.id, envName: env.name, status: 'not-member', detail: 'no Dataverse user record', roles: [] }); return }
+    const roles: RoleRef[] = [mk('Basic User')]
+    if (known === 0) {
+      roles.push(mk('Environment Maker'))
+      if (i === 0 || i === 3) roles.push(mk('System Administrator'))
+      if (i === 1) roles.push(mk('System Customizer'), mk('Sales Manager (custom)', 'team', 'Sales Ops'))
+      if (i === 2) roles.push(mk('Delegate'), mk('Environment Maker', 'team', 'Makers'))
+      if (i === 4) roles.push(mk('Contoso Admin Ops', 'team', 'Finance Admins'))
+    } else if (known === 1) {
+      if (i < 3) roles.push(mk('Environment Maker'))
+      if (i === 1) roles.push(mk('Bot Author'))
+    } else if (known === 2 && i === 3) roles.push(mk('Service Reader'))
+    if (i === 4 && known !== 0) { demoRoles.set(key, { envId: env.id, envName: env.name, status: 'no-route', detail: 'Microsoft Dataverse connector is not in this build (simulated)', roles: [] }); return }
+    demoRoles.set(key, { envId: env.id, envName: env.name, status: 'ok', systemUserId: `${user.id}-${env.id}`, disabled: known === 0 && i === 4, accessMode: 0, businessUnitId: `${env.id}-bu`, businessUnit: env.name.split(' ')[0].toLowerCase() + '-root', roles })
+  })
+}
+
 export const demoBackend: Backend = {
   label: 'Demo',
   async listEnvironments() {
@@ -103,6 +130,33 @@ export const demoBackend: Backend = {
     real.ownerName = to.name
     real.ownerEmail = to.email
     void opts
+  },
+  async listUserRoles(user, envs, onProgress) {
+    seedRoles(user)
+    const out: EnvRoleState[] = []
+    for (const [i, e] of envs.entries()) {
+      onProgress?.(i, envs.length, e.name)
+      await sleep(180)
+      const st = demoRoles.get(`${user.id}|${e.id}`)
+      out.push(st ? { ...st, roles: [...st.roles] } : { envId: e.id, envName: e.name, status: 'not-member', detail: 'no Dataverse user record', roles: [] })
+    }
+    onProgress?.(envs.length, envs.length, '')
+    return out
+  },
+  async listRoleCatalog(envId) {
+    await sleep(200)
+    return ROLE_CATALOG.map<RoleCatalogEntry>((name) => ({ id: roleId(envId, name), name, businessUnitId: `${envId}-bu` }))
+  },
+  canAssignRoles() { return true },
+  async assignRole(envId, user, role) {
+    await sleep(500)
+    seedRoles(user)
+    const key = `${user.id}|${envId}`
+    const st = demoRoles.get(key)
+    if (!st || st.status !== 'ok') throw new Error(`${user.email} is not a user in this environment – add them first (simulated)`)
+    if (st.roles.some((r) => r.via === 'direct' && r.id === role.id)) return 'already assigned'
+    st.roles.push({ id: role.id, name: role.name, via: 'direct' })
+    return 'assigned and confirmed (demo)'
   },
   async diagnostics() {
     return [{ name: 'Demo mode', ok: true, detail: 'Using built-in sample tenant. Nothing is changed in Power Platform.' }]

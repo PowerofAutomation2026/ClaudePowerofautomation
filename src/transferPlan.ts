@@ -55,17 +55,22 @@ export async function runTransfer(args: TransferArgs): Promise<TransferOutcome> 
   const record = (a: Asset, status: ItemStatus, error?: string, note?: string) => {
     log(`RESULT ${a.kind} "${a.name}" [${a.envName}] → ${status.toUpperCase()}${dry ? ' (dry run, nothing changed)' : ''}${error ? ' – ' + error.slice(0, 300) : ''}${note ? ' – ' + note.slice(0, 160) : ''}`)
     hooks.status(a.key, status, error, note)
-    entries.push({ at: new Date().toISOString(), assetKey: a.key, name: a.name, kind: a.kind, envName: a.envName, from: ownerOf(a), to, mode: opts.mode, status, error, dryRun: dry, batch, note })
+    entries.push({ at: new Date().toISOString(), assetKey: a.key, name: a.name, kind: a.kind, envName: a.envName, from: ownerOf(a), to, mode: opts.mode, status, error, dryRun: dry, batch, note, backend: backend.label })
   }
 
   /** Read the owner back from the source; never trust the call's success alone. */
-  const verify = async (a: Asset): Promise<{ status: ItemStatus; note?: string }> => {
+  const verify = async (a: Asset, transferNote = ''): Promise<{ status: ItemStatus; note?: string }> => {
     acceptedKeys.push(a.key)
     const read = () => (backend.verifyOwner ? backend.verifyOwner(a, to).catch(() => null) : Promise.resolve(null))
     let v = await read()
     // Agents: the inventory / admin views can lag - look once more before calling it unconfirmed.
     if (v === false && a.kind === 'agent' && !args.noVerifyDelay) { await sleep(12000); v = await read() }
-    if (v === true) { movedKeys.push(a.key); return { status: 'done', note: 'Verified at the source: the new owner is now the owner.' } }
+    if (v === true) {
+      // Flows are co-owned: the previous owner only stops owning it when it was really removed. Otherwise it must stay in their list.
+      if (a.kind === 'flow' && (!(opts.mode === 'replace' && opts.removeOldOwner) || /could not be removed/i.test(transferNote)))
+        return { status: 'done', note: 'Verified at the source: the new owner is now a CO-owner. The previous owner is still an owner, so the flow stays in their list.' }
+      movedKeys.push(a.key); return { status: 'done', note: 'Verified at the source: the new owner is now the owner.' }
+    }
     unverifiedKeys.push(a.key)
     if (v === false) return { status: 'done', note: a.kind === 'agent'
       ? '⚠ NOT confirmed: the service accepted the request but the read-back does not show the new owner yet. In Copilot Studio it is usually immediate; the admin center / inventory can lag 5–15 min. Check as the new owner in the SAME environment (' + a.envName + '), or use Re-check.'
@@ -185,7 +190,7 @@ export async function runTransfer(args: TransferArgs): Promise<TransferOutcome> 
         if (dry) await sleep(60)
         else {
           const tn = await backend.transfer(a, to, opts)
-          const r = await verify(a)
+          const r = await verify(a, typeof tn === 'string' ? tn : '')
           record(a, r.status, undefined, [typeof tn === 'string' ? tn : '', r.note ?? ''].filter(Boolean).join('\n'))
           continue
         }

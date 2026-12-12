@@ -16,7 +16,7 @@
 import { log } from '../oplog'
 import { getClient } from '@microsoft/power-apps/data'
 import { getContext } from '@microsoft/power-apps/app'
-import type { AgentCategory, Asset, Backend, Env, ScanNote, SolutionGroup } from '../types'
+import type { AgentCategory, Asset, Backend, Env, EnvRoleState, Person, RoleCatalogEntry, RoleRef, ScanNote, SolutionGroup } from '../types'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const infoModules = import.meta.glob('../../.power/schemas/appschemas/dataSourcesInfo.ts', { eager: true }) as Record<string, any>
@@ -439,6 +439,63 @@ async function dvAssignWorkflow(envId: string, workflowId: string, newOwnerAad: 
   throw lastErr
 }
 
+// ---- Security roles (Dataverse): roles of a user per environment, direct and inherited from teams ----
+const GUID = /^[0-9a-f]{8}-([0-9a-f]{4}-){3}[0-9a-f]{12}$/i
+const guidOnly = (v: unknown): string => { const s = String(v ?? ''); if (!GUID.test(s)) throw new Error(`not a GUID: ${s.slice(0, 60)}`); return s }
+const inList = (field: string, ids: string[]) => ids.map((id) => `${field} eq ${guidOnly(id)}`).join(' or ')
+
+/** Role rows by id, in chunks (OData filters have a length limit). */
+async function rolesById(dv: DvQuery, ids: string[]): Promise<any[]> {
+  const out: any[] = []
+  for (let i = 0; i < ids.length; i += 15) out.push(...await dv('roles', inList('roleid', ids.slice(i, i + 15)), ['roleid', 'name', '_businessunitid_value', 'ismanaged'], 500))
+  return out
+}
+
+/** Direct roles of a systemuser: lambda over the N:N relationship first, then the intersect table. */
+async function directRoles(dv: DvQuery, sid: string): Promise<any[]> {
+  try { return await dv('roles', `systemuserroles_association/any(u:u/systemuserid eq ${guidOnly(sid)})`, ['roleid', 'name', '_businessunitid_value', 'ismanaged'], 500) } catch (e) { log(`roles lambda filter refused (${(e as Error).message.slice(0, 120)}); using systemuserroles intersect table`) }
+  const links = await dv('systemuserrolescollection', `systemuserid eq ${guidOnly(sid)}`, ['roleid'], 500)
+  return rolesById(dv, links.map((l) => String(l.roleid)))
+}
+
+async function teamRoles(dv: DvQuery, sid: string): Promise<RoleRef[]> {
+  let teams: any[] = []
+  try { teams = await dv('teams', `teammembership_association/any(m:m/systemuserid eq ${guidOnly(sid)})`, ['teamid', 'name', 'isdefault'], 200) } catch {
+    const links = await dv('teammemberships', `systemuserid eq ${guidOnly(sid)}`, ['teamid'], 200)
+    for (let i = 0; i < links.length; i += 15) teams.push(...await dv('teams', inList('teamid', links.slice(i, i + 15).map((l) => String(l.teamid))), ['teamid', 'name', 'isdefault'], 200))
+  }
+  const out: RoleRef[] = []
+  for (const t of teams.slice(0, 40)) {
+    let rs: any[] = []
+    try { rs = await dv('roles', `teamroles_association/any(t:t/teamid eq ${guidOnly(t.teamid)})`, ['roleid', 'name', '_businessunitid_value'], 200) } catch {
+      const links = await dv('teamrolescollection', `teamid eq ${guidOnly(t.teamid)}`, ['roleid'], 200).catch(() => [])
+      rs = links.length ? await rolesById(dv, links.map((l: any) => String(l.roleid))) : []
+    }
+    for (const r of rs) out.push({ id: String(r.roleid), name: String(r.name), businessUnit: r._businessunitid_value, via: 'team', team: String(t.name ?? t.teamid) })
+  }
+  return out
+}
+
+const buNames = new Map<string, string>()
+async function buName(dv: DvQuery, envId: string, buId?: string): Promise<string | undefined> {
+  if (!buId) return undefined
+  const k = `${envId}:${buId}`.toLowerCase()
+  if (!buNames.has(k)) {
+    try { buNames.set(k, String((await dv('businessunits', `businessunitid eq ${guidOnly(buId)}`, ['name'], 1))[0]?.name ?? buId)) } catch { return undefined }
+  }
+  return buNames.get(k)
+}
+
+/** "Relate rows" (AssociateEntities) on the Microsoft Dataverse connector: the only no-app-registration way to assign a role from here. */
+const associateOp = () => {
+  const ops = allOps().filter((o) => /commondataservice/i.test(o.ds))
+  return pick(
+    ops.find((o) => o.norm === 'associateentitieswithorganization'),
+    ops.find((o) => o.norm === 'associateentities'),
+    ops.find((o) => o.method === 'POST' && /\/\$ref$/i.test(bare(o.path))))
+}
+const associateNeedsOrg = (o: Op) => o.params.some((p) => /organi|dataset|instance/i.test(p.name))
+
 export const liveBackend: Backend = {
   label: 'Live',
 
@@ -603,6 +660,8 @@ export const liveBackend: Backend = {
               ownerId: user.id, ownerName: user.name, ownerEmail: user.email, state: stateOf(x.properties?.state),
               createdTime: x.properties?.createdTime, modifiedTime: x.properties?.lastModifiedTime,
               inSolution: !!x.properties?.workflowEntityId, connections: Object.keys(x.properties?.connectionReferences ?? {}).length,
+              // the Dataverse workflowid can differ from the flow name: keep it for Dataverse assign / read-back / dedupe
+              meta: x.properties?.workflowEntityId ? { workflowEntityId: String(x.properties.workflowEntityId).toLowerCase() } : undefined,
             })
           }
           note(env.name, 'flow', 'info', `${op.op}: ${total} flow(s) listed, ${mine} owned by user (via ${how})${movedAway ? `; ${movedAway} flow(s) created by the user are no longer owned by them (already transferred)` : ''}`)
@@ -624,7 +683,8 @@ export const liveBackend: Backend = {
             let added = 0
             for (const w of wf) {
               const key = `flow:${env.id}:${String(w.workflowid).toLowerCase()}`
-              if (out.some((o) => o.kind === 'flow' && o.key.toLowerCase() === key)) continue
+              const wid = String(w.workflowid).toLowerCase()
+              if (out.some((o) => o.kind === 'flow' && o.envId === env.id && (o.key.toLowerCase() === key || o.meta?.workflowEntityId === wid))) continue
               out.push({ key, id: String(w.workflowid).toLowerCase(), kind: 'flow', name: w.name ?? w.workflowid, envId: env.id, envName: env.name, ownerId: user.id, ownerName: user.name, ownerEmail: user.email, state: w.statecode === 1 ? 'Started' : 'Stopped', createdTime: w.createdon, modifiedTime: w.modifiedon, inSolution: true, connections: 0 })
               added++
             }
@@ -695,8 +755,8 @@ export const liveBackend: Backend = {
             const id = String(r.name ?? '')
             const wf = String(invProp(r, 'workflowEntityId') ?? '')
             if (!id || !inScope.has(eid.toLowerCase()) || String(invProp(r, 'ownerId') ?? '').toLowerCase() !== user.id.toLowerCase()) continue
-            const same = out.find((o) => o.kind === 'flow' && o.envId.toLowerCase() === eid.toLowerCase() && (o.id.toLowerCase() === id.toLowerCase() || (wf && o.id.toLowerCase() === wf.toLowerCase())))
-            if (same) { same.meta = { ...(same.meta ?? {}), flowType: label, workflowEntityId: wf || same.id }; tagged++; continue }
+            const same = out.find((o) => o.kind === 'flow' && o.envId.toLowerCase() === eid.toLowerCase() && (o.id.toLowerCase() === id.toLowerCase() || (wf && (o.id.toLowerCase() === wf.toLowerCase() || o.meta?.workflowEntityId === wf.toLowerCase()))))
+            if (same) { same.meta = { ...(same.meta ?? {}), flowType: label, workflowEntityId: wf.toLowerCase() || same.meta?.workflowEntityId || same.id }; tagged++; continue }
             out.push({ key: `flow:${eid}:${id}`, id, kind: 'flow', name: invProp(r, 'displayName') ?? id, envId: eid, envName: envName.get(eid.toLowerCase()) ?? eid, ownerId: user.id, ownerName: user.name, ownerEmail: user.email, state: 'Started', createdTime: invProp(r, 'createdAt'), modifiedTime: invProp(r, 'modifiedAt') ?? invProp(r, 'lastModifiedAt'), inSolution: true, connections: 0, meta: { flowType: label, workflowEntityId: wf || id } })
             added++
           }
@@ -740,10 +800,12 @@ export const liveBackend: Backend = {
           const su = await dv('systemusers', `azureactivedirectoryobjectid eq ${user.id}`, ['systemuserid'], 1)
           const sysId = su[0]?.systemuserid
           const bots = sysId ? await dv('bots', `_ownerid_value eq ${sysId}`, ['botid', 'name', 'statecode', 'modifiedon', 'createdon', 'ismanaged'], 500) : []
+          const capped = bots.length >= 500
           log(`live agents in ${env.name}: Dataverse says ${bots.length} owned by user (inventory had ${here.length})`)
           const live = new Map<string, any>(bots.map((b) => [String(b.botid).toLowerCase(), b]))
           for (const a of here) {
             const b = live.get(a.id.toLowerCase())
+            if (!b && capped) { a.meta = { ...(a.meta ?? {}), live: 'unverified' }; unchecked++; continue } // beyond the 500-row page: cannot tell, keep it
             if (!b) { out.splice(out.indexOf(a), 1); removed++; continue }                 // deleted, or no longer owned by this user
             a.name = b.name ?? a.name
             a.state = b.statecode === 0 ? 'Started' : 'Stopped'
@@ -928,7 +990,8 @@ export const liveBackend: Backend = {
       // Never send tool / MCP / Agent Builder / CLI inventory rows to the Copilot Studio reassign API.
       if (asset.category && asset.category !== 'agent' && asset.category !== 'agentbuilder') throw new Error(`Not attempted: "${asset.name}" is a ${asset.category}, not a Copilot Studio agent – nothing was changed.`)
       // Pre-flight: the inventory can list deleted agents - make sure it still exists where Dataverse is reachable.
-      const dv = await dvFor(asset.envId).catch(() => null)
+      // Agent Builder agents are not rows in the Dataverse bots table, so only real Copilot Studio agents get the existence check.
+      const dv = !asset.category || asset.category === 'agent' ? await dvFor(asset.envId).catch(() => null) : null
       if (dv) {
         const rows = await dv('bots', `botid eq ${asset.id}`, ['botid', 'name', '_ownerid_value', 'ismanaged'], 1).catch(() => null)
         log(`pre-flight Dataverse bot ${asset.id}: ${rows ? (rows[0] ? 'exists, owner row ' + rows[0]._ownerid_value + (rows[0].ismanaged ? ' - MANAGED (reassign may be blocked)' : '') : 'NOT FOUND') : 'query failed'}`)
@@ -986,6 +1049,72 @@ export const liveBackend: Backend = {
     return dvNote || undefined
   },
 
+  async listUserRoles(user: Person, envs: Env[], onProgress) {
+    const out: EnvRoleState[] = []
+    let i = 0
+    for (const env of envs) {
+      onProgress?.(i, envs.length, env.name)
+      const base: EnvRoleState = { envId: env.id, envName: env.name, status: 'no-route', roles: [] }
+      try {
+        const dv = await dvFor(env.id)
+        if (!dv) { out.push({ ...base, detail: orgHosts.has(env.id.toLowerCase()) ? 'Microsoft Dataverse connector is not in this build' : 'no Dataverse database (or address unknown)' }); continue }
+        const su = await dv('systemusers', `azureactivedirectoryobjectid eq ${guidOnly(user.id)}`, ['systemuserid', 'isdisabled', 'accessmode', '_businessunitid_value'], 1)
+        const u = su[0]
+        if (!u) { out.push({ ...base, status: 'not-member', detail: 'no Dataverse user record' }); continue }
+        const sid = String(u.systemuserid)
+        const roles: RoleRef[] = (await directRoles(dv, sid)).map((r) => ({ id: String(r.roleid), name: String(r.name), businessUnit: r._businessunitid_value, managed: !!r.ismanaged, via: 'direct' as const }))
+        try { roles.push(...await teamRoles(dv, sid)) } catch (e) { log(`team roles in ${env.name}: ${(e as Error).message.slice(0, 160)}`) }
+        out.push({ ...base, status: 'ok', systemUserId: sid, disabled: !!u.isdisabled, accessMode: typeof u.accessmode === 'number' ? u.accessmode : undefined, businessUnitId: u._businessunitid_value, businessUnit: await buName(dv, env.id, u._businessunitid_value), roles })
+        log(`roles of ${user.email} in ${env.name}: ${roles.length} (${roles.filter((r) => r.via === 'team').length} via teams)`)
+      } catch (e) {
+        out.push({ ...base, status: 'error', detail: (e as Error).message.slice(0, 240) })
+      } finally { i++; await tick() }
+    }
+    onProgress?.(envs.length, envs.length, '')
+    return out
+  },
+
+  async listRoleCatalog(envId, businessUnitId) {
+    const dv = await dvFor(envId)
+    if (!dv) throw new Error('No Dataverse route for this environment')
+    const rows = await dv('roles', businessUnitId ? `_businessunitid_value eq ${guidOnly(businessUnitId)}` : '_parentroleid_value eq null', ['roleid', 'name', '_businessunitid_value'], 500)
+    return rows.map<RoleCatalogEntry>((r) => ({ id: String(r.roleid), name: String(r.name), businessUnitId: r._businessunitid_value })).sort((a, b) => a.name.localeCompare(b.name))
+  },
+
+  canAssignRoles(envId) {
+    const o = associateOp()
+    if (!o) return false
+    return associateNeedsOrg(o) ? orgHosts.has(envId.toLowerCase()) : String(currentEnvId ?? '').toLowerCase() === envId.toLowerCase()
+  },
+
+  async assignRole(envId, user, role) {
+    const op = associateOp()
+    if (!op) throw new Error('The Microsoft Dataverse connector "Relate rows" operation is not in this build – use the generated pac script instead.')
+    const host = orgHosts.get(envId.toLowerCase())
+    const dv = await dvFor(envId)
+    if (!dv) throw new Error('No Dataverse route for this environment')
+    const su = await dv('systemusers', `azureactivedirectoryobjectid eq ${guidOnly(user.id)}`, ['systemuserid'], 1)
+    const sid = su[0]?.systemuserid
+    if (!sid) throw new Error(`${user.email} is not a user in this environment – add them first (Prepare owner / admin center).`)
+    const orgUrl = host ? `https://${host}` : ''
+    const extra: Record<string, unknown> = {}
+    for (const p of op.params) {
+      const n = p.name.toLowerCase()
+      if (n === 'accept') extra[p.name] = 'application/json'
+      else if (/organi|dataset|instance/.test(n)) extra[p.name] = orgUrl
+      else if (/relationship|navigation|association/.test(n)) extra[p.name] = 'systemuserroles_association'
+      else if (/entityname|entityset|table|entity/.test(n)) extra[p.name] = 'systemusers'
+      else if (/record|^id$|item/.test(n)) extra[p.name] = guidOnly(sid)
+    }
+    const body = { '@odata.id': `${orgUrl || ''}/api/data/v9.2/roles(${guidOnly(role.id)})` }
+    log(`ASSIGN ROLE "${role.name}" (${role.id}) to ${user.email} (${sid}) in ${envId}`)
+    await callRaw(op, [], body, {}, extra)
+    // Read back: the role must now be on the user.
+    const now = await directRoles(dv, String(sid)).catch(() => null)
+    if (now && !now.some((r) => String(r.roleid).toLowerCase() === role.id.toLowerCase())) return 'sent, but the role is not showing yet – refresh in a minute'
+    return now ? 'assigned and confirmed' : 'assigned (could not read back)'
+  },
+
   async diagnostics() {
     const rows: { name: string; ok: boolean; detail: string }[] = (Object.keys(OPS) as OpKey[]).map((k) => {
       const o = OPS[k]()
@@ -993,6 +1122,8 @@ export const liveBackend: Backend = {
       return { name: k + (optional ? ` (optional${NEEDS[k] ? ': ' + NEEDS[k] : ''})` : ''), ok: !!o, detail: o ? `${o.ds} → ${o.op}  [${o.method} ${o.path}]` : 'not found' }
     })
     rows.push({ name: 'native Dataverse tables (agents in this app\'s own environment)', ok: !!nativeTable(/^bots?$/i) && !!nativeTable(/^systemusers?$/i), detail: `bot table → data source "${nativeKey('bot') ?? 'missing'}", systemuser table → "${nativeKey('systemuser') ?? 'missing'}"; all data sources: ${Object.keys(dataSourcesInfo).join(', ')}` })
+    const ao = associateOp()
+    rows.push({ name: 'assign security role (optional: Microsoft Dataverse "Relate rows")', ok: !!ao, detail: ao ? `${ao.ds} → ${ao.op}  [${ao.method} ${ao.path}]` : 'not found – the Security Roles panel will generate pac scripts instead' })
     rows.push({ name: 'flow list candidates', ok: flowLists().length > 0, detail: flowLists().map((o) => `${o.ds} → ${o.op} [${o.method} ${o.path}]`).join('\n') || 'none' })
     // Real test of the live Dataverse source per environment (this is what makes brand-new agents visible immediately)
     const tested: string[] = []

@@ -36,7 +36,7 @@ npm run build
 ```
 
 ## Fallback without the UI (still no app registration)
-In the transfer panel click **⬇ Plan CSV** (put the new owner's *object id* in `NewOwnerId`), then run
+In the transfer panel click **⬇ Plan CSV** (`NewOwnerId` may be the new owner's email or object id; the script resolves emails), then run
 `./scripts/Invoke-OwnershipPlan.ps1 -PlanCsv plan.csv -WhatIf` and again without `-WhatIf`. It uses Microsoft's own admin
 module with interactive sign-in.
 
@@ -233,3 +233,33 @@ Based on the connector schemas and Microsoft's inventory docs:
 ## v1.11.0 – agent flows and Copilot Studio "Workflows"
 Copilot Studio's **Workflows** page lists "workflow agent flows" (`microsoft.powerautomate/m365agentflows`); "agent flows" are `microsoft.powerautomate/agentflows`. Both are cloud flows with a Dataverse `workflow` row (`workflowEntityId`). The scan now reads them from the tenant inventory in every environment, shows them in the **Flows** tab with an "Agent flow" / "Workflow" tag and tags matching flows already found by the flow list.
 Transfer: the new owner is added as a CanEdit co-owner through the flow API **and**, for Dataverse-backed flows (solution, agent, workflow), the Dataverse `workflow` owner is set to the new owner through the Microsoft Dataverse connector (update row). The read-back confirms through the flow owner list or the Dataverse owner, whichever shows the new owner. If one route is refused the row says which one worked.
+
+## v1.12.0 – Security roles + review fixes
+**🔐 Roles** (header button, or Ctrl+K → *Security roles*) opens a wide panel for the scanned user, across the same environments as the scan:
+* **Matrix** – environments × Dataverse security roles, direct (●) and inherited from teams (○), coloured by privilege tier
+  (Critical = System Administrator; High = System Customizer, Delegate, Service Writer, Support User, custom "admin" roles; Elevated = Environment Maker,
+  Bot Author, Service Reader, custom maker/manager roles; Standard = the rest). Tier filters, members-only toggle, environment links to the admin center Users page.
+* **Exposure score** (0–100 gauge) and tier counts.
+* **Findings** – System Administrator / Customizer footprint, disabled users still holding roles, team-only access, privileged custom roles,
+  members without roles, and items the user owns where they can no longer work.
+* **Compare & readiness** – enter the new owner: per environment where the user owns items it says *ready / needs member / needs role / blocked*,
+  plus a role-by-role difference table and a one-click *copy roles* script.
+* **Grant** – pick an environment and a role from the user's business unit. With the optional **Microsoft Dataverse** connector (*Relate rows*, `AssociateEntities`)
+  it assigns live and reads the role back; otherwise it generates a `pac admin assign-user` script. Critical/High roles ask for confirmation.
+* **Scripts** – offboarding (remove every direct role, `-WhatIf` style, Microsoft.Xrm.Data.PowerShell) and copy-roles (pac). CSV export of the matrix.
+
+Reading roles uses the same Dataverse routes as agents (this app's own environment natively for users; other tables and environments via the Microsoft Dataverse connector).
+Environments without a route show *no route* instead of guessing. 🩺 Diagnostics lists the role-assign operation.
+
+Fixes from a full code review:
+* Pressing **Enter** in the new-owner box no longer bypasses the *TRANSFER N* confirmation and the agent checklist.
+* **Undo** of a co-owner flow batch now really removes the new owner (and reads the result back) instead of reporting a no-op as success.
+* Co-owned flows (co-owner mode, or old owner not removable) are no longer removed from the previous owner's list as if moved.
+* Solution flows keep their Dataverse `workflowid`, so Dataverse assign/read-back use the right row and the same flow is not listed twice.
+* Overlapping scans (recent chips, auto-refresh, backend switch) can no longer show one user's items under another user; a failed auto-refresh keeps the transfer panel open.
+* Notification email escapes every name; CSV exports neutralise spreadsheet formulas (`=`, `+`, `-`, `@`); generated PowerShell can't be broken by names with line breaks or quotes.
+* Agent Builder agents are no longer rejected as "deleted" by the Dataverse existence check.
+* Agents beyond the first 500 Dataverse rows are kept as *unverified* instead of being dropped.
+* A new schedule waits for its first due time instead of sending immediately.
+* History *Restore* only appears for entries written by the active backend (demo entries can't trigger live calls).
+* `Invoke-OwnershipPlan.ps1`: skips agents, counts nothing as OK under `-WhatIf`, detects failures returned by the admin cmdlets, resolves email → object id.

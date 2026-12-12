@@ -1,4 +1,5 @@
 /** Per-user inventory report: CSV (Excel-ready) and a hand-built PDF (no libraries, works inside Power Apps). */
+import { csvSafe } from './util'
 import type { Asset, AssetKind, Person } from './types'
 
 export interface ReportRow { Type: string; Name: string; Id: string; Created: string; Environment: string; EnvironmentId: string; Owner: string; State: string }
@@ -11,7 +12,7 @@ export const reportRows = (assets: Asset[]): ReportRow[] =>
     Type: LABEL[a.kind], Name: a.name, Id: a.id, Created: fmt(a.createdTime), Environment: a.envName, EnvironmentId: a.envId, Owner: a.ownerEmail, State: a.state,
   }))
 
-const q = (v: unknown) => { const s = String(v ?? ''); return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s }
+const q = (v: unknown) => `"${csvSafe(v).replace(/"/g, '""')}"` // always quoted, formulas neutralised
 export function reportCsv(assets: Asset[]): string {
   const rows = reportRows(assets)
   const cols: (keyof ReportRow)[] = ['Type', 'Name', 'Id', 'Created', 'Environment', 'EnvironmentId', 'Owner', 'State']
@@ -138,7 +139,8 @@ export function toBase64(bytes: Uint8Array): string {
 }
 export const textToBase64 = (t: string) => toBase64(new TextEncoder().encode(t))
 
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+export const htmlEsc = (s: unknown) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;')
+const esc = htmlEsc
 
 /** Email body: summary tiles + per-user tables (inline styles only - mail clients ignore <style>). */
 export function reportHtml(groups: ReportGroup[], title: string, build: string): string {
@@ -164,6 +166,8 @@ export interface Schedule {
   id: string; name: string; users: string[]; kinds: AssetKind[]; to: string
   freq: 'daily' | 'weekly' | 'monthly'; hour: number; dow: number
   csv: boolean; pdf: boolean; enabled: boolean; lastRun?: string; lastResult?: string
+  /** When the schedule was saved: the first run waits for the first due time AFTER this (no instant send on save). */
+  createdAt?: string
 }
 /** The most recent moment this schedule should have run, at or before `now`. */
 export function lastDue(s: Schedule, now = new Date()): Date {
@@ -174,7 +178,11 @@ export function lastDue(s: Schedule, now = new Date()): Date {
   else { d.setDate(1); if (d > now) d.setMonth(d.getMonth() - 1) }
   return d
 }
-export const isDue = (s: Schedule, now = new Date()) => s.enabled && (!s.lastRun || new Date(s.lastRun) < lastDue(s, now))
+export const isDue = (s: Schedule, now = new Date()) => {
+  if (!s.enabled) return false
+  const since = s.lastRun ?? s.createdAt ?? (/^\d{12,}$/.test(s.id) ? new Date(Number(s.id)).toISOString() : undefined) // older schedules: id = save time
+  return !since || new Date(since) < lastDue(s, now)
+}
 export function nextRun(s: Schedule, now = new Date()): Date {
   const d = lastDue(s, now)
   if (s.freq === 'daily') d.setDate(d.getDate() + 1); else if (s.freq === 'weekly') d.setDate(d.getDate() + 7); else d.setMonth(d.getMonth() + 1)

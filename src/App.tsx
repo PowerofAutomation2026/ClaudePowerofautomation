@@ -5,6 +5,8 @@ import { clearLog, getLog, log as opLog, subscribeLog } from './oplog'
 import type { AgentCategory, Asset, SolutionGroup, AssetKind, AuditEntry, Backend, Env, ItemStatus, Person, ScanNote, TransferOptions } from './types'
 import { hasConnectors, pickBackend } from './services'
 import { runTransfer } from './transferPlan'
+import { RolesDrawer } from './roles/RolesDrawer'
+import { htmlEsc } from './report'
 import { ago, assetRows, portalUrl, auditRows, download, explainTransferError, isPartialUpdate, powershellFor, risksFor, toCsv } from './util'
 
 const ls = {
@@ -19,7 +21,7 @@ const crumb = {
 }
 
 type SortKey = 'name' | 'kind' | 'envName' | 'state' | 'modifiedTime'
-type Panel = null | 'transfer' | 'history' | 'diag' | 'solutions' | 'report' | 'schedules'
+type Panel = null | 'transfer' | 'history' | 'diag' | 'solutions' | 'report' | 'schedules' | 'roles'
 
 
 const KIND_UI: Record<AssetKind, { label: string; plural: string; icon: string }> = {
@@ -100,6 +102,7 @@ export default function App() {
   const [audit, setAudit] = useState<AuditEntry[]>(() => ls.get('occ.audit', []))
   const [toast, setToast] = useState<string | null>(null)
   const [palette, setPalette] = useState(false)
+  const scanSeq = useRef(0)
   const searchRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => { document.documentElement.dataset.theme = theme; ls.set('occ.theme', theme) }, [theme])
@@ -109,29 +112,41 @@ export default function App() {
   const flash = useCallback((m: string) => { setToast(m); setTimeout(() => setToast(null), 2600) }, [])
 
   useEffect(() => {
+    let cancelled = false
+    scanSeq.current++ // any scan still running against the previous backend is now stale
     setEnvs([]); setUser(null); setAssets([]); setSel(new Set()); setError(null)
-    backend.listEnvironments().then(setEnvs).catch((e) => setError('Could not load environments: ' + (e as Error).message))
+    backend.listEnvironments().then((e) => { if (!cancelled) setEnvs(e) }).catch((e) => { if (!cancelled) setError('Could not load environments: ' + (e as Error).message) })
+    return () => { cancelled = true }
   }, [backend])
 
   const search = useCallback(async (em = email) => {
     const target = em.trim()
     if (!target) return
+    const my = ++scanSeq.current // only the newest scan may write results (chips / auto-refresh can overlap)
+    const stale = () => my !== scanSeq.current
     setError(null); setLoading('Resolving user…'); setProg(0); setSel(new Set()); setAssets([]); setNotes([])
     try {
       const p = await backend.resolveUser(target)
+      if (stale()) return
       setUser(p)
       const scope = envScope.length ? envs.filter((e) => envScope.includes(e.id)) : envs
       crumb.set(`scanning ${p.email} (${scope.length} environment(s))`)
-      const { assets: found, notes: scanNotes } = await backend.listAssets(p, scope, (d, t, name) => { crumb.set(`scanning ${name} for ${p.email}`); setProg(d / t); setLoading(`Scanning ${name} (${d}/${t})`) })
+      const { assets: found, notes: scanNotes } = await backend.listAssets(p, scope, (d, t, name) => { if (stale()) return; crumb.set(`scanning ${name} for ${p.email}`); setProg(d / t); setLoading(`Scanning ${name} (${d}/${t})`) })
       crumb.clear()
+      if (stale()) return
       setAssets(found)
       setNotes(scanNotes)
       setShowNotes(scanNotes.some((n) => n.level !== 'info') || !found.some((a) => a.kind === 'flow'))
       const r = [p.email, ...recent.filter((x) => x !== p.email)].slice(0, 6)
       setRecent(r); ls.set('occ.recent', r)
       flash(`Found ${found.length} item(s) for ${p.name}`)
-    } catch (e) { setError((e as Error).message); setUser(null) }
-    finally { setLoading(null); crumb.clear() }
+    } catch (e) {
+      if (stale()) return
+      setError((e as Error).message)
+      // A failed re-scan of the SAME user must not unmount an open transfer drawer (its results / undo live there).
+      setUser((u) => (u && (u.email.toLowerCase() === target.toLowerCase() || u.id === target) ? u : null))
+    }
+    finally { if (!stale()) setLoading(null); crumb.clear() }
   }, [backend, email, envs, envScope, recent, flash])
 
   /** Scan one more user (used by the multi-user report). */
@@ -231,6 +246,7 @@ export default function App() {
     { label: 'Schedules: email reports automatically', run: () => setPanel('schedules') },
     { label: 'Report: export CSV / PDF for this user', run: () => assets.length && setPanel('report') },
     { label: 'Transfer a whole solution…', run: () => assets.length && setPanel('solutions') },
+    { label: 'Security roles: matrix, findings, compare, grant…', run: () => user && setPanel('roles') },
     { label: 'Open history', run: () => setPanel('history') },
     { label: 'Connector diagnostics', run: () => setPanel('diag') },
     { label: 'Show operation log (real calls)', run: () => setPanel('diag') },
@@ -249,6 +265,7 @@ export default function App() {
         <button className="btn sm" disabled={!assets.length} onClick={() => setPanel('report')}>📄 Report</button>
         <button className="btn sm" onClick={() => setPanel('schedules')}>⏰ Schedules{schedules.some((s) => s.enabled) ? ` (${schedules.filter((s) => s.enabled).length})` : ''}</button>
         <button className="btn sm" disabled={!assets.length} onClick={() => setPanel('solutions')}>📦 Solutions</button>
+        <button className="btn sm" disabled={!user || !backend.listUserRoles} title={user ? 'Security roles of the scanned user in every environment' : 'Scan a user first'} onClick={() => setPanel('roles')}>🔐 Roles</button>
         <button className="btn sm" onClick={() => setPanel('history')}>🕘 History ({audit.filter((a) => !a.dryRun).length})</button>
         <button className="btn sm" onClick={() => setPanel('diag')}>🩺</button>
         <button className="btn sm" onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀️' : '🌙'}</button>
@@ -270,7 +287,7 @@ export default function App() {
           </select>
           <button className="btn primary" disabled={!!loading || !email.trim() || !envs.length}>{loading ? <span className="spin" /> : '🔎'} Scan</button>
         </form>
-        {recent.length > 0 && <div className="chips">{recent.map((r) => <span key={r} className="chip" onClick={() => { setEmail(r); search(r) }}>{r}</span>)}</div>}
+        {recent.length > 0 && <div className="chips">{recent.map((r) => <button type="button" key={r} className="chip" disabled={!!loading} onClick={() => { setEmail(r); void search(r) }}>{r}</button>)}</div>}
         {loading && <div style={{ marginTop: 14 }}><div className="sub"><span className="spin" /> {loading}</div><div className="progress"><i style={{ width: `${Math.max(4, prog * 100)}%` }} /></div>
           <div className="skeleton-row"><div className="skeleton" /><div className="skeleton" /><div className="skeleton" /><div className="skeleton" /></div></div>}
         {error && <div className="risk" style={{ marginTop: 10, color: 'var(--bad)' }}>⚠ {error} <button type="button" className="btn sm" onClick={() => setPanel('diag')}>🩺 Open diagnostics</button></div>}
@@ -380,6 +397,7 @@ export default function App() {
       {panel === 'report' && user && <ReportDrawer backend={backend} user={user} assets={assets} selected={selected} scanOne={scanOne} onClose={() => setPanel(null)} flash={flash} />}
       {panel === 'solutions' && <SolutionsDrawer backend={backend} assets={assets} onClose={() => setPanel(null)} onPick={(keys) => { setSel(new Set(keys)); setPanel('transfer') }} />}
       {panel === 'history' && <HistoryDrawer audit={audit} backend={backend} onClose={() => setPanel(null)} onClear={() => setAudit([])} onAudit={(e) => setAudit((a) => [...a, ...e])} flash={flash} />}
+      {panel === 'roles' && user && <RolesDrawer backend={backend} user={user} envs={envScope.length ? envs.filter((e) => envScope.includes(e.id)) : envs} assets={allAssets} onClose={() => setPanel(null)} flash={flash} />}
       {panel === 'diag' && <DiagDrawer backend={backend} onClose={() => setPanel(null)} />}
       {palette && <Palette commands={commands} onClose={() => setPalette(false)} />}
       {toast && <div className="toast">{toast}</div>}
@@ -429,6 +447,7 @@ function TransferDrawer({ backend, from, items: itemsIn, busyRef, onClose, onAud
   const [script, setScript] = useState(false)
   const needsConfirm = !dry && items.length > 5
   const needsAgentOk = items.some((a) => a.kind === 'agent') && !dry
+  const blocked = running || !items.length || (needsAgentOk && !agentOk) || (needsConfirm && confirmText !== `TRANSFER ${items.length}`)
   const doneCount = Object.values(status).filter((x) => x.s === 'done' || x.s === 'dry').length
   const failed = items.filter((a) => status[a.key]?.s === 'failed')
   const partial = failed.filter((a) => a.kind === 'agent' && isPartialUpdate(status[a.key]?.err ?? '') && !/^Rolled back automatically/.test(status[a.key]?.note ?? ''))
@@ -442,7 +461,7 @@ function TransferDrawer({ backend, from, items: itemsIn, busyRef, onClose, onAud
       let st: ItemStatus = 'done'; let err: string | undefined
       try { await backend.transfer(a, orig, { mode: 'replace', removeOldOwner: false }); okN++ }
       catch (e) { st = 'failed'; err = (e as Error).message; errs.push(`${a.name}: ${err}`) }
-      entries.push({ at: new Date().toISOString(), assetKey: a.key, name: a.name, kind: a.kind, envName: a.envName, from: { id: '', name: toEmail, email: toEmail }, to: orig, mode: 'replace', status: st, error: err, dryRun: false, batch: 'restore', note: 'Restore original owner after a partial transfer' })
+      entries.push({ at: new Date().toISOString(), assetKey: a.key, name: a.name, kind: a.kind, envName: a.envName, from: { id: '', name: toEmail, email: toEmail }, to: orig, mode: 'replace', status: st, error: err, backend: backend.label, dryRun: false, batch: 'restore', note: 'Restore original owner after a partial transfer' })
       if (st === 'failed') break // one at a time; stop at the first failure
     }
     onAudit(entries)
@@ -473,8 +492,8 @@ function TransferDrawer({ backend, from, items: itemsIn, busyRef, onClose, onAud
     onAudit(out.entries)
     setLastTo(to)
     if (!dry && notify && backend.sendMail && out.entries.some((e) => e.status === 'done')) {
-      const rows = out.entries.filter((e) => e.status === 'done' || e.status === 'failed').map((e) => `<tr><td style="padding:4px 8px">${e.kind}</td><td style="padding:4px 8px"><b>${e.name.replace(/</g, '&lt;')}</b></td><td style="padding:4px 8px">${e.envName}</td><td style="padding:4px 8px">${e.status === 'done' ? (/^Verified/.test(e.note ?? '') ? 'transferred &#10003;' : 'accepted - please verify') : 'failed'}</td></tr>`).join('')
-      void (async () => { const mgr = notifyMgr && backend.getManager ? await backend.getManager(from.id).catch(() => null) : null; await backend.sendMail!({ to: [to.email, mgr?.email].filter(Boolean).join(';'), subject: `Ownership transferred to you: ${out.entries.filter((e) => e.status === 'done').length} item(s) from ${from.name}`, html: `<div style="font-family:Segoe UI,Arial,sans-serif"><p>Hello ${to.name},</p><p>An administrator transferred ownership of the following items from <b>${from.name}</b> (${from.email}) to you:</p><table cellspacing="0" style="border-collapse:collapse;font-size:13px"><tr style="background:#ecebfa"><th>Type</th><th>Name</th><th>Environment</th><th>Result</th></tr>${rows}</table><p>Please open each item once and check its connections and settings. Flows keep using the previous owner's connections until you re-bind them.</p></div>` }) })()
+      const rows = out.entries.filter((e) => e.status === 'done' || e.status === 'failed').map((e) => `<tr><td style="padding:4px 8px">${e.kind}</td><td style="padding:4px 8px"><b>${htmlEsc(e.name)}</b></td><td style="padding:4px 8px">${htmlEsc(e.envName)}</td><td style="padding:4px 8px">${e.status === 'done' ? (/^Verified/.test(e.note ?? '') ? 'transferred &#10003;' : 'accepted - please verify') : 'failed'}</td></tr>`).join('')
+      void (async () => { const mgr = notifyMgr && backend.getManager ? await backend.getManager(from.id).catch(() => null) : null; await backend.sendMail!({ to: [to.email, mgr?.email].filter(Boolean).join(';'), subject: `Ownership transferred to you: ${out.entries.filter((e) => e.status === 'done').length} item(s) from ${from.name}`, html: `<div style="font-family:Segoe UI,Arial,sans-serif"><p>Hello ${htmlEsc(to.name)},</p><p>An administrator transferred ownership of the following items from <b>${htmlEsc(from.name)}</b> (${htmlEsc(from.email)}) to you:</p><table cellspacing="0" style="border-collapse:collapse;font-size:13px"><tr style="background:#ecebfa"><th>Type</th><th>Name</th><th>Environment</th><th>Result</th></tr>${rows}</table><p>Please open each item once and check its connections and settings. Flows keep using the previous owner's connections until you re-bind them.</p></div>` }) })()
         .then(() => flash(`Summary emailed to ${to.email}`)).catch((e) => flash(`Could not email ${to.email}: ${(e as Error).message.slice(0, 120)}`))
     }
     if (!dry && out.movedKeys.length) onDone(out.movedKeys) // only CONFIRMED rows leave the table
@@ -503,7 +522,8 @@ function TransferDrawer({ backend, from, items: itemsIn, busyRef, onClose, onAud
       const st = status[a.key]
       if (!st || st.s !== 'done' || /^Verified/.test(st.note ?? '')) continue
       const v = await backend.verifyOwner(a, lastTo).catch(() => null)
-      if (v === true) { confirmed.push(a.key); setStatus((m) => ({ ...m, [a.key]: { s: 'done', note: 'Verified at the source: the new owner is now the owner.' } })) }
+      const coOwned = a.kind === 'flow' && (!(opts.mode === 'replace' && opts.removeOldOwner) || /could not be removed/i.test(st.note ?? ''))
+      if (v === true) { if (!coOwned) confirmed.push(a.key); setStatus((m) => ({ ...m, [a.key]: { s: 'done', note: coOwned ? 'Verified: the new owner is now a CO-owner (the previous owner still owns it).' : 'Verified at the source: the new owner is now the owner.' } })) }
       else setStatus((m) => ({ ...m, [a.key]: { s: 'done', note: v === false ? '⚠ Still NOT showing the new owner at the source. Check the portal (right environment) and licence/membership.' : 'Still cannot read the owner back from here – confirm in the portal.' } }))
     }
     if (confirmed.length) onDone(confirmed)
@@ -518,9 +538,18 @@ function TransferDrawer({ backend, from, items: itemsIn, busyRef, onClose, onAud
     const entries: AuditEntry[] = []
     for (const a of items.filter((x) => lastBatch.keys.includes(x.key))) {
       let st: ItemStatus = 'done'; let err: string | undefined
-      try { await backend.transfer({ ...a, ownerId: lastBatch.to.id, ownerName: lastBatch.to.name, ownerEmail: lastBatch.to.email }, from, lastBatch.opts); n++ }
+      // Flows: always REPLACE and remove the new owner's role, otherwise an undo of a co-owner batch would leave them as owner.
+      const undoOpts: TransferOptions = a.kind === 'flow' ? { mode: 'replace', removeOldOwner: true } : lastBatch.opts
+      let note = 'Undo of the previous batch'
+      try {
+        await backend.transfer({ ...a, ownerId: lastBatch.to.id, ownerName: lastBatch.to.name, ownerEmail: lastBatch.to.email }, from, undoOpts)
+        const v = backend.verifyOwner ? await backend.verifyOwner(a, from).catch(() => null) : null
+        if (v === false) note += ' – ⚠ original owner NOT showing yet at the source'
+        else if (v === true) note += ' – verified'
+        n++
+      }
       catch (e) { st = 'failed'; err = (e as Error).message }
-      entries.push({ at: new Date().toISOString(), assetKey: a.key, name: a.name, kind: a.kind, envName: a.envName, from: lastBatch.to, to: from, mode: lastBatch.opts.mode, status: st, error: err, dryRun: false, batch: 'undo ' + lastBatch.id, note: 'Undo of the previous batch' })
+      entries.push({ at: new Date().toISOString(), assetKey: a.key, name: a.name, kind: a.kind, envName: a.envName, from: lastBatch.to, to: from, mode: lastBatch.opts.mode, status: st, error: err, backend: backend.label, dryRun: false, batch: 'undo ' + lastBatch.id, note })
       if (st === 'failed' && a.kind === 'agent') break // protect the remaining agents
     }
     onAudit(entries)
@@ -534,7 +563,7 @@ function TransferDrawer({ backend, from, items: itemsIn, busyRef, onClose, onAud
       <h2>Transfer ownership</h2>
       <div className="sub">{items.length} item(s) from <b>{from.name}</b> ({from.email})</div>
       <div className="col" style={{ marginTop: 14 }}>
-        <div className="field"><label><b>① New owner</b> – email address (or Entra object id) of the person who should own these items</label><input ref={ownerRef} autoFocus value={toEmail} onChange={(e) => { setToEmail(e.target.value); setMsg(null) }} onKeyDown={(e) => { if (e.key === 'Enter' && !running) run(items) }} placeholder="new.owner@contoso.com" disabled={running} /></div>
+        <div className="field"><label><b>① New owner</b> – email address (or Entra object id) of the person who should own these items</label><input ref={ownerRef} autoFocus value={toEmail} onChange={(e) => { setToEmail(e.target.value); setMsg(null) }} onKeyDown={(e) => { if (e.key === 'Enter' && !blocked) run(items) }} placeholder="new.owner@contoso.com" disabled={running} /></div>
         <div className="seg">
           <button className={opts.mode === 'replace' ? 'on' : ''} onClick={() => setOpts({ ...opts, mode: 'replace' })}>Replace owner</button>
           <button className={opts.mode === 'coowner' ? 'on' : ''} onClick={() => setOpts({ ...opts, mode: 'coowner' })}>Add as co-owner (flows only)</button>
@@ -570,7 +599,7 @@ function TransferDrawer({ backend, from, items: itemsIn, busyRef, onClose, onAud
           </div>)}
         {running && <div className="progress"><i style={{ width: `${(doneCount / Math.max(1, items.length)) * 100}%` }} /></div>}
         <div className="row">
-          <button className={`btn ${dry ? 'primary' : 'danger'}`} disabled={running || !items.length || (needsAgentOk && !agentOk) || (needsConfirm && confirmText !== `TRANSFER ${items.length}`)} onClick={() => run(items)}>
+          <button className={`btn ${dry ? 'primary' : 'danger'}`} disabled={blocked} onClick={() => run(items)}>
             {running ? <span className="spin" /> : dry ? '🧪 Simulate' : '🚀 Transfer now'}
           </button>
           {failed.length > 0 && !running && <button className="btn" onClick={() => run(failed)}>↻ Retry {failed.length} failed</button>}
@@ -608,7 +637,7 @@ function ScheduleDrawer({ schedules, setSchedules, runningSched, onRun, canMail,
   const add = () => {
     const users = usersText.split(/[\s,;]+/).filter(Boolean)
     if (!users.length || !f.to.trim()) return
-    setSchedules((s) => [...s, { ...f, users, id: String(Date.now()) }]); setF(blank())
+    setSchedules((s) => [...s, { ...f, users, id: String(Date.now()), createdAt: new Date().toISOString() }]); setF(blank())
   }
   return (
     <Drawer onClose={onClose}>
@@ -774,6 +803,9 @@ function SolutionsDrawer({ backend, assets, onClose, onPick }: { backend: Backen
   )
 }
 
+/** An audit entry may only be acted on by the backend that wrote it (old entries: Live ids are GUIDs, demo ids are not). */
+const sameBackend = (e: AuditEntry, b: Backend) => (e.backend ?? (/^[0-9a-f]{8}-/i.test(e.from.id) ? 'Live' : 'Demo')) === b.label
+
 function HistoryDrawer({ audit, backend, onClose, onClear, onAudit, flash }: { audit: AuditEntry[]; backend: Backend; onClose: () => void; onClear: () => void; onAudit: (e: AuditEntry[]) => void; flash: (m: string) => void }) {
   const rows = [...audit].reverse()
   const [busy, setBusy] = useState<string | null>(null)
@@ -786,7 +818,7 @@ function HistoryDrawer({ audit, backend, onClose, onClear, onAudit, flash }: { a
     try { await backend.transfer(stub, e.from, { mode: 'replace', removeOldOwner: false }); flash(`Restored "${e.name}" to ${e.from.email}`) }
     catch (x) { st = 'failed'; err = (x as Error).message; flash(`Restore failed: ${err.slice(0, 160)}`) }
     finally { setBusy(null) }
-    onAudit([{ at: new Date().toISOString(), assetKey: e.assetKey, name: e.name, kind: e.kind, envName: e.envName, from: e.to, to: e.from, mode: 'replace', status: st, error: err, dryRun: false, batch: 'restore', note: 'Restore after a failed/partial transfer' }])
+    onAudit([{ at: new Date().toISOString(), assetKey: e.assetKey, name: e.name, kind: e.kind, envName: e.envName, from: e.to, to: e.from, mode: 'replace', status: st, error: err, backend: backend.label, dryRun: false, batch: 'restore', note: 'Restore after a failed/partial transfer' }])
   }
   return (
     <Drawer onClose={onClose}>
@@ -801,7 +833,7 @@ function HistoryDrawer({ audit, backend, onClose, onClear, onAudit, flash }: { a
             <div><div className="name">{e.name}</div><div className="id">{e.envName} · {e.from.email} → {e.to.email}</div><div className="id">{new Date(e.at).toLocaleString()}{e.error ? ' · ' + e.error : ''}</div></div>
             <div className="col" style={{ alignItems: 'flex-end', marginLeft: 'auto' }}>
               <span className={`pill st ${e.status === 'failed' ? 'bad' : e.dryRun ? 'warn' : 'ok'}`}>{e.dryRun ? 'dry run' : e.status}</span>
-              {e.status === 'failed' && !e.dryRun && e.kind === 'agent' && isPartialUpdate(e.error ?? '') && <button className="btn sm" disabled={busy !== null} onClick={() => restore(e)}>{busy === e.assetKey + e.at ? <span className="spin" /> : '↩'} Restore to {e.from.name}</button>}
+              {e.status === 'failed' && !e.dryRun && e.kind === 'agent' && isPartialUpdate(e.error ?? '') && sameBackend(e, backend) && <button className="btn sm" disabled={busy !== null} onClick={() => restore(e)}>{busy === e.assetKey + e.at ? <span className="spin" /> : '↩'} Restore to {e.from.name}</button>}
             </div></div>))}
       </div>
     </Drawer>)

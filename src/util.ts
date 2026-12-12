@@ -17,7 +17,12 @@ export function download(name: string, text: string, type = 'text/plain') {
   URL.revokeObjectURL(url)
 }
 
-const csvCell = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`
+/** Neutralise spreadsheet formulas (CSV injection): a maker-controlled name like =HYPERLINK(...) must stay text. */
+export const csvSafe = (v: unknown) => { const s = String(v ?? ''); return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s }
+const csvCell = (v: unknown) => `"${csvSafe(v).replace(/"/g, '""')}"`
+/** One line of text that is safe inside a PowerShell comment or single-quoted string. */
+const psLine = (s: string) => s.replace(/[\r\n\u2028\u2029]+/g, ' ')
+const psq = (s: string) => psLine(s).replace(/'/g, "''")
 
 export function toCsv(rows: Record<string, unknown>[]) {
   if (!rows.length) return ''
@@ -40,11 +45,11 @@ export function powershellFor(assets: Asset[], to: Person, opts: TransferOptions
     '',
   ]
   for (const a of assets) {
-    if (a.kind === 'agent') lines.push(`# Copilot Studio agent '${a.name}' (${a.envName}): PATCH https://${a.orgHost && !['inventory', 'native'].includes(a.orgHost) ? a.orgHost : '<org host>'}/api/data/v9.2/bots(${a.id})  body: { "ownerid@odata.bind": "/systemusers(<new owner's systemuserid in that environment>)" }`)
-    else if (a.kind === 'app') lines.push(`Set-AdminPowerAppOwner -AppName '${a.id}' -EnvironmentName '${a.envId}' -AppOwner '${to.id}'  # ${a.name}`)
+    if (a.kind === 'agent') lines.push(`# Copilot Studio agent '${psLine(a.name)}' (${psLine(a.envName)}): PATCH https://${a.orgHost && !['inventory', 'native'].includes(a.orgHost) ? a.orgHost : '<org host>'}/api/data/v9.2/bots(${a.id})  body: { "ownerid@odata.bind": "/systemusers(<new owner's systemuserid in that environment>)" }`)
+    else if (a.kind === 'app') lines.push(`Set-AdminPowerAppOwner -AppName '${psq(a.id)}' -EnvironmentName '${psq(a.envId)}' -AppOwner '${psq(to.id)}'  # ${psLine(a.name)}`)
     else {
-      lines.push(`Set-AdminFlowOwnerRole -EnvironmentName '${a.envId}' -FlowName '${a.id}' -RoleName CanEdit -PrincipalType User -PrincipalObjectId '${to.id}'  # ${a.name}`)
-      if (opts.mode === 'replace' && opts.removeOldOwner) lines.push(`Remove-AdminFlowOwnerRole -EnvironmentName '${a.envId}' -FlowName '${a.id}' -RoleId '${a.ownerId}'`)
+      lines.push(`Set-AdminFlowOwnerRole -EnvironmentName '${psq(a.envId)}' -FlowName '${psq(a.id)}' -RoleName CanEdit -PrincipalType User -PrincipalObjectId '${psq(to.id)}'  # ${psLine(a.name)}`)
+      if (opts.mode === 'replace' && opts.removeOldOwner) lines.push(`Remove-AdminFlowOwnerRole -EnvironmentName '${psq(a.envId)}' -FlowName '${psq(a.id)}' -RoleId '${psq(a.ownerId)}'`)
     }
   }
   return lines.join('\n')
