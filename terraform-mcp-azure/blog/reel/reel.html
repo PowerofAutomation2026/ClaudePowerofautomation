@@ -83,6 +83,37 @@ body{font-family:Inter,system-ui,sans-serif;color:#fff}
   <p class="tag" style="margin-top:56px">Built by Power of Automation<br>Kirolos Erian</p>
 </div>
 
+<div id="hero" style="position:absolute;width:520px;height:660px;transform-origin:0 0;opacity:0">
+<svg viewBox="0 -60 520 660" width="520" height="660" aria-hidden="true" style="overflow:visible">
+  <defs><clipPath id="cut"><rect x="0" y="0" width="400" height="600" rx="0"/></clipPath>
+  <linearGradient id="hood" x1="0" x2="0" y1="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#dfe6ff"/></linearGradient></defs>
+  <g>
+    <ellipse cx="200" cy="598" rx="170" ry="26" fill="rgba(0,0,0,.18)"/>
+    <!-- left arm (resting) -->
+    <path d="M118 405 C88 450 80 520 92 600 L140 600 C134 540 138 480 150 440 Z" fill="url(#hood)"/>
+    <!-- torso / hoodie -->
+    <path d="M70 600 C72 450 118 370 200 368 C282 370 328 450 330 600 Z" fill="url(#hood)"/>
+    <path d="M150 380 C170 420 230 420 250 380" fill="none" stroke="#c7d2f5" stroke-width="10" stroke-linecap="round"/>
+    <path d="M182 410 L178 470 M218 410 L222 470" stroke="#1240e0" stroke-width="6" stroke-linecap="round"/>
+    <rect x="160" y="490" width="80" height="44" rx="10" fill="#1240e0"/>
+    <text x="200" y="520" text-anchor="middle" font-family="Space Grotesk,sans-serif" font-weight="700" font-size="24" fill="#fff">MCP</text>
+    <!-- neck + head -->
+    <rect x="176" y="300" width="48" height="80" rx="20" fill="#b87855"/>
+    <circle cx="117" cy="250" r="16" fill="#c98d6b"/><circle cx="283" cy="250" r="16" fill="#c98d6b"/>
+    <ellipse cx="200" cy="238" rx="84" ry="94" fill="#c98d6b"/>
+    <path d="M112 236 C104 150 160 124 206 128 C262 132 300 170 290 236 C276 196 248 178 206 182 C176 184 150 168 136 186 C124 200 116 216 112 236 Z" fill="#2a1c15"/>
+    <g id="eyes"><ellipse cx="170" cy="248" rx="9" ry="11" fill="#1b1410"/><ellipse cx="230" cy="248" rx="9" ry="11" fill="#1b1410"/></g>
+    <path d="M154 222 Q170 212 184 220 M216 220 Q230 212 246 222" fill="none" stroke="#2a1c15" stroke-width="6" stroke-linecap="round"/>
+    <path id="mouth" d="M176 284 Q200 304 224 284" fill="none" stroke="#7a3b2a" stroke-width="7" stroke-linecap="round"/>
+    <circle cx="150" cy="278" r="12" fill="#e7a58a" opacity=".55"/><circle cx="250" cy="278" r="12" fill="#e7a58a" opacity=".55"/>
+    <!-- right arm (animated) -->
+    <g id="arm" style="transform-origin:282px 410px">
+      <path d="M262 400 C300 410 322 470 326 560 L282 566 C280 500 268 450 250 425 Z" fill="url(#hood)"/>
+      <circle cx="304" cy="574" r="26" fill="#c98d6b"/>
+      <g id="phone"><rect x="282" y="560" width="50" height="86" rx="10" fill="#0b1020"/><rect x="288" y="568" width="38" height="66" rx="5" fill="#3d66ff"/></g>
+    </g>
+  </g>
+</svg></div>
 <div id="cursor"></div>
 
 <script>
@@ -108,6 +139,22 @@ window.render=t=>{
   const k=cl((t-18.9)/.35); $('tick').style.transform=`scale(${k<1?.4+.8*k:1+.08*Math.sin((t-19.25)*6)*Math.exp(-(t-19.25)*2)})`;
   // locks stagger
   document.querySelectorAll('.lock').forEach((el,i)=>show(el,cl((t-22.4-i*.42)/.35),40));
+  // the human: [scene, x, y, scale, pose]
+  const H=[['s2',330,1010,.95,'point'],['s5',110,1010,.85,'phone'],['s6',330,880,.95,'cheer'],['s8',600,1060,.8,'wave']];
+  let o=0,x=0,y=0,sc=1,pose='idle';
+  for(const[k,hx,hy,hs,hp] of H){const[a,b]=S[k];const v=k==='s8'?cl((t-a-.3)/.45):win(t,a+.3,b,.45);if(v>o){o=v;x=hx;y=hy;sc=hs;pose=hp;}}
+  const hero=$('hero'),bob=Math.sin(t*3.2)*6,rise=(1-ease(o))*120;
+  hero.style.opacity=o;hero.style.transform=`translate(${x}px,${y+bob+rise}px) scale(${sc})`;
+  let ang=0;
+  if(pose==='point')ang=-118+Math.sin(t*5)*4;
+  if(pose==='phone')ang=-62+(t>15.95&&t<16.3?8:0);
+  if(pose==='cheer')ang=-165+Math.sin(t*9)*10;
+  if(pose==='wave')ang=-150+Math.sin(t*10)*18;
+  $('arm').style.transform=`rotate(${ang}deg)`;
+  $('phone').style.opacity=pose==='phone'?1:0;
+  $('eyes').style.transform=(t%3.1)<.12?'scaleY(.15)':'none';$('eyes').style.transformOrigin='200px 248px';
+  $('mouth').setAttribute('d',pose==='cheer'||pose==='wave'?'M172 280 Q200 318 228 280 Z':'M176 284 Q200 304 224 284');
+  $('mouth').setAttribute('fill',pose==='cheer'||pose==='wave'?'#7a3b2a':'none');
 };
 render(0);
 </script>
