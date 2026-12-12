@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600;700&display=block" rel="stylesheet">
+<style>
+*{box-sizing:border-box;margin:0}
+html,body{width:1080px;height:1920px;overflow:hidden;background:#0b2db0}
+body{font-family:Inter,system-ui,sans-serif;color:#fff}
+#bg{position:absolute;inset:0;background:radial-gradient(circle at 80% 15%,#3d66ff 0,#1240e0 40%,#081f86 100%)}
+.grid{position:absolute;inset:0;background-image:linear-gradient(rgba(255,255,255,.06) 2px,transparent 2px),linear-gradient(90deg,rgba(255,255,255,.06) 2px,transparent 2px);background-size:90px 90px}
+.layer{position:absolute;left:90px;right:150px;opacity:0}
+.big{font:700 104px/1.02 "Space Grotesk",sans-serif;letter-spacing:-.03em}
+.mid{font:700 76px/1.05 "Space Grotesk",sans-serif;letter-spacing:-.02em}
+.sub{font:600 40px/1.3 Inter,sans-serif;color:#d7e0ff}
+.hl{color:#9fe8c0}
+.card{background:#fff;color:#0b1020;border-radius:36px;padding:40px;box-shadow:0 40px 90px rgba(2,10,60,.45)}
+.bar{display:flex;align-items:center;gap:14px;font:600 28px Inter;color:#5a6480;margin-bottom:28px}
+.dots{display:flex;gap:10px}.dots i{width:18px;height:18px;border-radius:50%;background:#d5dbf0;display:block}
+.me{background:#1240e0;color:#fff;border-radius:34px 34px 8px 34px;padding:26px 32px;font:600 38px/1.3 Inter;margin-left:120px;margin-bottom:26px}
+.bot{background:#eef2ff;border-radius:34px 34px 34px 8px;padding:28px 32px;font:400 36px/1.4 Inter;margin-right:80px}
+.bot b{font:700 42px "Space Grotesk"}
+.pill{display:inline-block;font:700 30px Inter;padding:8px 22px;border-radius:99px;margin-top:12px}
+.pass{background:#dcf5e6;color:#0a7a3c}
+.stop{background:#fde3e1;color:#b3261e}
+.btn{display:inline-block;background:#1240e0;color:#fff;font:700 40px Inter;padding:28px 44px;border-radius:22px;margin-top:30px}
+.ct{font:700 50px/1.15 "Space Grotesk"}
+.cs{font:400 34px/1.4 Inter;color:#5a6480;margin-top:10px}
+.tick{width:150px;height:150px;border-radius:50%;background:#0a7a3c;display:grid;place-items:center;font:700 90px Inter;color:#fff}
+.lock{display:flex;align-items:center;gap:26px;font:600 46px/1.2 Inter;margin-bottom:34px;opacity:0}
+.lock span{width:70px;height:70px;border-radius:18px;background:#fff;color:#1240e0;display:grid;place-items:center;font:700 38px "Space Grotesk";flex:none}
+#cursor{position:absolute;width:64px;height:64px;border-radius:50%;background:rgba(255,255,255,.9);border:6px solid #0b1020;opacity:0}
+.tag{font:600 36px Inter;color:#d7e0ff}
+.chip{display:inline-block;border:3px solid rgba(255,255,255,.7);border-radius:99px;padding:14px 30px;font:700 36px Inter;margin-top:40px}
+</style></head>
+<body>
+<div id="bg"></div><div class="grid"></div>
+
+<div class="layer" id="s1" style="top:520px"><p class="big">What if your AI agent could deploy <span class="hl">Azure</span>…</p></div>
+<div class="layer" id="s2" style="top:520px"><p class="big">…but could never touch production <span class="hl">without you?</span></p></div>
+
+<div class="layer" id="s3" style="top:360px">
+  <p class="sub" style="margin-bottom:30px">1. You ask in Copilot Studio</p>
+  <div class="card">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span>Copilot Studio chat</div>
+    <div class="me" id="typed">&nbsp;</div>
+    <div class="bot" id="plan"><b>Plan ready</b><br>+1 to create · 0 to destroy<br>Cost: about $0.00 a month<br><span class="pill pass">Policy passed</span></div>
+    <div class="me" id="apply" style="margin-top:26px">apply</div>
+    <div class="bot" id="refuse" style="margin-top:0"><span class="pill stop">Not approved yet</span><br>A human must approve on the approval page.</div>
+  </div>
+</div>
+
+<div class="layer" id="s5" style="top:460px">
+  <p class="sub" style="margin-bottom:30px">2. You approve, on a page the agent can't reach</p>
+  <div class="card">
+    <div class="bar"><span class="dots"><i></i><i></i><i></i></span>Approval page · fresh sign-in</div>
+    <p class="ct">Apply web-prod in prod</p>
+    <p class="cs">Risk: low · 1 change · $0.00 a month</p>
+    <span class="btn" id="abtn">Approve exactly this</span>
+  </div>
+</div>
+
+<div class="layer" id="s6" style="top:560px;text-align:left">
+  <p class="sub" style="margin-bottom:30px">3. A separate identity applies it</p>
+  <div class="card" style="display:flex;gap:36px;align-items:center">
+    <div class="tick" id="tick">✓</div>
+    <div><p class="ct">Deployed to Azure</p><p class="cs">web-prod · rg-prod · succeeded</p></div>
+  </div>
+</div>
+
+<div class="layer" id="s7" style="top:380px">
+  <p class="mid" style="margin-bottom:56px">Locks a hijacked agent can't open</p>
+  <div class="lock"><span>1</span>No approve tool in the chat</div>
+  <div class="lock"><span>2</span>Fresh sign-in to approve</div>
+  <div class="lock"><span>3</span>Read-only planner identity</div>
+  <div class="lock"><span>4</span>Separate apply identity</div>
+  <div class="lock"><span>5</span>Policy gate and cost check</div>
+  <div class="lock"><span>6</span>Delete locks and kill switch</div>
+</div>
+
+<div class="layer" id="s8" style="top:470px">
+  <p class="tag" style="margin-bottom:24px">Terraform MCP for Copilot Studio</p>
+  <p class="big">Chat.<br>Approve.<br><span class="hl">Deploy.</span></p>
+  <span class="chip">Open source · link in bio</span>
+  <p class="tag" style="margin-top:56px">Built by Power of Automation<br>Kirolos Erian</p>
+</div>
+
+<div id="cursor"></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const cl=(x,a=0,b=1)=>Math.min(b,Math.max(a,x));
+const ease=x=>{x=cl(x);return x<.5?4*x*x*x:1-Math.pow(-2*x+2,3)/2};
+const win=(t,a,b,f=.45)=>cl(Math.min((t-a)/f,(b-t)/f));   // fade in at a, out at b
+function show(el,o,dy){el.style.opacity=o;el.style.transform=`translateY(${(1-ease(o))*dy}px)`}
+const text='create a network security group called web-prod';
+const S={s1:[0,3.2],s2:[3.2,6.6],s3:[6.6,13.6],s5:[13.6,18.4],s6:[18.4,21.8],s7:[21.8,26.6],s8:[26.6,31]};
+window.render=t=>{
+  for(const[k,[a,b]] of Object.entries(S)) show($(k),k==='s8'?cl((t-a)/.45):win(t,a,b),60);
+  // chat typing
+  const n=Math.round(cl((t-7.1)/2.2)*text.length); $('typed').textContent=n?text.slice(0,n):' ';
+  show($('plan'),cl((t-9.6)/.4),30); show($('apply'),cl((t-11.2)/.3),30); show($('refuse'),cl((t-11.9)/.35),30);
+  // approve tap
+  const c=$('cursor'),p=cl((t-14.8)/1.1),r=$('abtn').getBoundingClientRect();
+  c.style.opacity=t>14.6&&t<17.6?1:0;
+  c.style.left=(900-(900-(r.left+r.width*.55))*ease(p))+'px';c.style.top=(1500-(1500-(r.top+r.height*.5))*ease(p))+'px';
+  const tapped=t>16.1; $('abtn').style.background=tapped?'#0a7a3c':'#1240e0'; $('abtn').textContent=tapped?'Approved ✓':'Approve exactly this';
+  c.style.transform=`translate(-50%,-50%) scale(${t>15.95&&t<16.25?.75:1})`;
+  // tick pop
+  const k=cl((t-18.9)/.35); $('tick').style.transform=`scale(${k<1?.4+.8*k:1+.08*Math.sin((t-19.25)*6)*Math.exp(-(t-19.25)*2)})`;
+  // locks stagger
+  document.querySelectorAll('.lock').forEach((el,i)=>show(el,cl((t-22.4-i*.42)/.35),40));
+};
+render(0);
+</script>
+</body></html>
