@@ -710,7 +710,7 @@ function Saved({ id }: { id: string }) {
             <button className="btn xl" onClick={close} data-testid="record-another"><Icon name="record" />Record another</button>
           </div>
         </>}
-        {retentionLabel && r.status === 'uploading' && <p className="hint">The retention label "{retentionLabel}" is applied after the upload.</p>}
+        {retentionLabel() && r.status === 'uploading' && <p className="hint">The retention label "{retentionLabel()}" is applied after the upload.</p>}
       </div>
     </div>
   )

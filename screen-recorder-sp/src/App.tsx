@@ -5,7 +5,7 @@ import { devUser } from './lib/dev'
 import { fmtDate, fmtDuration, initials } from './lib/format'
 import { settingsStore } from './lib/settings'
 import { useStore } from './lib/store'
-import { confirmStore, contextStore, go, uiStore } from './lib/ui'
+import { confirmStore, contextStore, go, openOrgSetup, uiStore } from './lib/ui'
 import { cloudAvailable } from './services/sp'
 import { connectorProblem, spState, spSummary, useSpBroken } from './services/connector'
 import { locationStore } from './services/location'
@@ -25,6 +25,7 @@ import { Certificate } from './components/Certificate'
 import { RequestDialog } from './components/RequestDialog'
 import { Splash } from './components/Splash'
 import { StorageWizard } from './components/StorageWizard'
+import { loadOrgConfig, orgStore } from './services/orgconfig'
 import { PlaylistPlayer } from './components/Playlists'
 import { Dashboard } from './pages/Dashboard'
 import { Diagnostics } from './pages/Diagnostics'
@@ -152,18 +153,27 @@ export default function App() {
   const spBroken = useSpBroken()
   const prob = useStore(connectorProblem)
   const [bannerMore, setBannerMore] = useState(false)
-  const needWizard = cloudAvailable && !spBroken && user.resolved && !lib.loading && (loc.status === 'needed' || loc.status === 'error')
+  const org = useStore(orgStore)
+  // Central setup exists but is empty: an administrator sets it once for everyone; nobody chooses for themselves.
+  const orgPending = cloudAvailable && !spBroken && user.resolved && !lib.loading && org.status === 'unconfigured' && loc.status === 'needed'
+  const [orgLater, setOrgLater] = useState(false)
+  const [orgBusy, setOrgBusy] = useState(false)
+  useEffect(() => { if (orgPending && org.admin === true && !orgLater) openOrgSetup(true) }, [orgPending, org.admin, orgLater])
+  const pendingScreen = orgPending && !orgLater && !ui.orgSetup && org.admin !== true
+  const recheckOrg = async () => { setOrgBusy(true); try { const o = await loadOrgConfig(true, user.id, true); if (o.status === 'configured') { toast('Setup is finished - recordings are saved to SharePoint now.', 'ok'); setOrgLater(true) } else toast('Not set up yet. Ask your Power Platform administrator to open the app once.', 'info'); await initLibrary() } finally { setOrgBusy(false) } }
+  const [orgNote, setOrgNote] = useState(() => { try { return localStorage.getItem('sr.orgNote') !== '1' } catch { return true } })
+  const needWizard = cloudAvailable && !spBroken && org.status !== 'unconfigured' && org.status !== 'checking' && user.resolved && !lib.loading && (loc.status === 'needed' || loc.status === 'error')
   const wizard = needWizard && !later
   // The wizard stays open on its last step ("All set") although the location is ready by then.
   const [wizOpen, setWizOpen] = useState(false)
   useEffect(() => { if (wizard) setWizOpen(true) }, [wizard])
-  const calm = user.resolved && !lib.loading && rec.phase === 'idle' && !ui.openId && !wizard && !wizOpen
+  const calm = user.resolved && !lib.loading && rec.phase === 'idle' && !ui.openId && !wizard && !wizOpen && !ui.orgSetup && !pendingScreen
   const newsDue = calm && settings.seenVersion !== RELEASE && ui.page === 'dashboard'
   const closeNews = (tour: boolean) => { settingsStore.set((s) => ({ ...s, seenVersion: RELEASE, ...(tour ? { tourVersion: '' } : {}) })); uiStore.set((s) => ({ ...s, whatsNew: false })); if (tour) go('dashboard') }
   const popLive = rec.phase === 'popout' && pop.stage === 'recording'
   const live = rec.phase === 'recording' || rec.phase === 'paused' || rec.phase === 'countdown' || rec.phase === 'starting' || rec.phase === 'region' || rec.phase === 'armed' || popLive
   const uploading = lib.items.some((r) => r.status === 'uploading')
-  const modeLabel = spBroken ? 'SharePoint not usable' : lib.mode === 'cloud' ? (lib.syncing || uploading ? 'Saving…' : 'SharePoint') : lib.mode === 'setup' ? 'Choose where to save' : lib.mode === 'offline' ? 'Offline' : lib.mode === 'error' ? 'SharePoint problem' : 'Local mode'
+  const modeLabel = spBroken ? 'SharePoint not usable' : lib.mode === 'cloud' ? (lib.syncing || uploading ? 'Saving…' : 'SharePoint') : lib.mode === 'setup' ? (org.status === 'unconfigured' ? 'Setup not finished' : 'Choose where to save') : lib.mode === 'offline' ? 'Offline' : lib.mode === 'error' ? 'SharePoint problem' : 'Local mode'
   const modeTitle = spBroken ? 'SharePoint is not usable in this app yet - recordings are kept on this device. See the notice below.' : lib.mode === 'cloud' ? `Recordings are saved to ${loc.loc ? `${loc.loc.siteTitle || loc.loc.site} > ${loc.loc.library}` : 'SharePoint'} as permanent records.${lib.lastSync ? ` Last synced ${fmtDate(lib.lastSync)}.` : ''}`
     : lib.mode === 'setup' ? 'No place to save has been chosen yet.'
     : lib.mode === 'offline' ? `SharePoint is not reachable - showing what is cached on this device. ${lib.cloudError}`
@@ -211,7 +221,7 @@ export default function App() {
                 <span className="rec-dot" />{rec.phase === 'paused' || (popLive && pop.phase === 'paused') ? 'Paused' : rec.phase === 'recording' || popLive ? 'Recording' : 'Starting'}<b>{fmtDuration(popLive ? pop.elapsedMs : rec.elapsedMs)}</b>
               </button>
             )}
-            <button className={`pill mode-${lib.mode} as-btn`} title={modeTitle} aria-label={`Storage: ${modeLabel}. ${modeTitle} Open settings`} onClick={() => (needWizard ? setLater(false) : go('settings'))} data-sync={modeLabel} data-testid="mode-pill">
+            <button className={`pill mode-${lib.mode} as-btn`} title={modeTitle} aria-label={`Storage: ${modeLabel}. ${modeTitle} Open settings`} onClick={() => (orgPending ? (org.admin === true ? openOrgSetup(true) : setOrgLater(false)) : needWizard ? setLater(false) : go('settings'))} data-sync={modeLabel} data-testid="mode-pill">
               <Icon name={lib.mode === 'cloud' ? (lib.syncing || uploading ? 'refresh' : 'site') : lib.mode === 'local' ? 'device' : lib.mode === 'setup' ? 'site' : 'alert'} size={15} className={lib.syncing || uploading ? 'spin' : ''} />{modeLabel}
             </button>
             {import.meta.env.DEV && devUser && (
@@ -224,6 +234,16 @@ export default function App() {
             <div className={`avatar${user.photo ? ' photo' : ''}`} title={`Signed in as ${who.name}${who.email ? ` (${who.email})` : ''}`} aria-label={`Signed in as ${who.name}`} role="img" data-user={user.id}>{user.photo ? <img src={user.photo} alt="" /> : initials(who.name)}</div>
           </div>
         </header>
+        {cloudAvailable && !spBroken && org.status === 'unavailable' && orgNote && (
+          <div className="sp-banner info" role="status" data-testid="org-banner">
+            <Icon name="info" size={20} />
+            <div>
+              <b>Central setup is not available in this deployment</b>
+              <p>The organisation-wide setting could not be read ({org.detail}). Each person chooses where recordings are saved instead. To set the site once for everyone, run <code>Deploy.cmd</code> again - it adds the Dataverse environment-variable tables to the app.</p>
+            </div>
+            <div className="sp-banner-actions"><button className="btn sm" data-testid="org-banner-hide" onClick={() => { setOrgNote(false); try { localStorage.setItem('sr.orgNote', '1') } catch { /* ignore */ } }}>Hide</button></div>
+          </div>
+        )}
         {spBroken && (
           <div className="sp-banner" role="alert" data-testid="sp-banner" data-state={spState === 'missing' ? 'missing' : 'unusable'}>
             <Icon name="alert" size={20} />
@@ -262,7 +282,29 @@ export default function App() {
       {ui.shareId && <ShareSheet key={ui.shareId} id={ui.shareId} />}
       {ui.certId && <Certificate key={ui.certId} id={ui.certId} />}
       {ui.requestOpen && <RequestDialog />}
-      {(wizard || wizOpen) && <StorageWizard onLater={() => { setLater(true); setWizOpen(false) }} onDone={() => setWizOpen(false)} />}
+      {ui.orgSetup && <StorageWizard org onLater={() => { openOrgSetup(false); setOrgLater(true) }} onDone={() => { openOrgSetup(false); setOrgLater(true) }} />}
+      {pendingScreen && (
+        <div className="overlay" role="dialog" aria-modal="true" aria-labelledby="pend-title" data-testid="setup-pending">
+          <div className="wizard card">
+            <div className="wiz-head"><BrandLogo size={36} /><div><span className="ver-chip">One-time setup</span><h2 id="pend-title">Setup not finished</h2></div></div>
+            <div className="wiz-body">
+              <p className="lead">This app has not been told yet where recordings are saved. <b>Ask your Power Platform administrator to open the app once</b> - they choose the SharePoint site, and it then works for everyone.</p>
+              <ul className="wiz-points">
+                <li><Icon name="record" size={18} /><span><b>You can record right now.</b> Recordings are kept on this device.</span></li>
+                <li><Icon name="up" size={18} /><span><b>Nothing is lost.</b> They are uploaded to SharePoint automatically once the setup is done.</span></li>
+              </ul>
+              <div className="row between wrap gap6">
+                <button className="link" data-testid="pend-admin" onClick={() => openOrgSetup(true)}>I am an administrator - set it up now</button>
+                <span className="row gap6">
+                  <button className="btn" disabled={orgBusy} data-testid="pend-check" onClick={() => void recheckOrg()}><Icon name="refresh" size={15} className={orgBusy ? 'spin' : ''} />Check again</button>
+                  <button className="btn primary xl" autoFocus data-testid="pend-ok" onClick={() => setOrgLater(true)}>Record anyway</button>
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {(wizard || wizOpen) && !ui.orgSetup && <StorageWizard onLater={() => { setLater(true); setWizOpen(false) }} onDone={() => setWizOpen(false)} />}
       {ui.palette && <Palette onClose={() => uiStore.set((s) => ({ ...s, palette: false }))} />}
       {ui.shortcuts && (
         <Modal title="Keyboard shortcuts" onClose={() => uiStore.set((s) => ({ ...s, shortcuts: false }))} labelId="sc-title">

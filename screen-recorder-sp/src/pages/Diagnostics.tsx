@@ -3,6 +3,7 @@ import { copyText } from '../lib/format'
 import { getLog, logVersion, subscribeLog } from '../lib/oplog'
 import { settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
+import { dvTables, ENV_VARS, orgStore } from '../services/orgconfig'
 import { toast } from '../lib/toast'
 import { useSyncExternalStore } from 'react'
 import { cloudAvailable, lastUploadCheck, restAvailable, restLog } from '../services/sp'
@@ -48,14 +49,18 @@ export function Diagnostics() {
   const lastCheckText = () => !chk ? 'no upload verified yet on this device'
     : `${chk.ok === null ? 'NOT VERIFIED' : chk.ok ? 'OK' : 'FAILED'} - ${chk.name}: sent ${chk.sent} bytes, SharePoint stored ${chk.stored ?? 'an unknown number of'} bytes (${chk.note}) at ${chk.at}`
   const md = navigator.mediaDevices
+  const org = useStore(orgStore)
+  const dv = dvTables()
   const env: [string, string][] = [
     ['Build', `${__BUILD__} (version ${__VERSION__}; script ${(document.querySelector('script[type="module"][src]') as HTMLScriptElement | null)?.src.split('/').pop() ?? 'inline'})`],
     ['What\'s new / tour', `What's new ${s.seenVersion === RELEASE ? `seen for v${RELEASE}` : `NOT shown yet for v${RELEASE} (last seen: ${s.seenVersion || 'never'})`}; tour ${s.tourVersion === RELEASE ? `done for v${RELEASE}` : `NOT done yet for v${RELEASE} (last: ${s.tourVersion || (s.toured ? 'an older version' : 'never')})`}; theme ${s.theme}`],
     ['Storage mode', lib.mode === 'cloud' ? 'SharePoint - the library is the source of truth' : lib.mode === 'setup' ? 'SharePoint connected - no place to save chosen yet' : lib.mode === 'offline' ? `SharePoint unreachable: ${lib.cloudError}` : lib.mode === 'error' ? `SharePoint problem: ${lib.cloudError}` : spBroken() ? 'SharePoint not usable in this app - recordings stay on this device' : 'Local mode (no connectors bound)'],
     ['Text size', `${s.textSize}% (browser zoom x device scale: ${window.devicePixelRatio.toFixed(2)}; window ${window.innerWidth}x${window.innerHeight} CSS px)`],
     ['Storage location', loc.loc ? `${loc.loc.site} > ${loc.loc.library} (${loc.loc.libraryPath}); ${loc.detail}` : `${loc.status}: ${loc.error || loc.detail}`],
+    ['Organisation setup', `${org.status}${org.status === 'configured' ? ` - ${org.detail}; from the ${org.source}` : org.detail ? ` - ${org.detail}` : ''}; you may change it: ${org.admin === null ? 'unknown (tried on save)' : org.admin ? 'yes' : 'no'}`],
+    ['Environment variables', `${Object.values(ENV_VARS).join(', ')}; existing: ${org.definitions.join(', ') || 'none found'}; Dataverse tables in this app: definitions ${dv.def ?? 'MISSING'}, values ${dv.val ?? 'MISSING'}, roles ${dv.role ?? 'not added (admin check by trying)'}`],
     ['Deploy preset', presetSite ? `${presetSite} > ${presetLibrary}` : `none (library name to look for: ${presetLibrary})`],
-    ['Retention label', retentionLabel ? `"${retentionLabel}" - applied after each upload through the SharePoint REST call SetComplianceTag (best effort)` : 'none configured'],
+    ['Retention label', retentionLabel() ? `"${retentionLabel()}" - applied after each upload through the SharePoint REST call SetComplianceTag (best effort)` : 'none configured'],
     ['Your folder', userDir() ?? (cloudAvailable ? 'not known yet' : `this browser only: ${scopeName()}`)],
     ['Last sync', lib.lastSync ? `${lib.lastSync} - ${lib.syncDetail}` : lib.syncDetail || 'not yet'],
     ['Write-once guard', `the app can only call: ${[...calledOps].join(', ') || 'nothing yet'}; delete / update / move operations are refused before they reach the connector`],
@@ -90,6 +95,7 @@ export function Diagnostics() {
   const chosen = pickMime()
 
   const prob = useStore(connectorProblem)
+  const manifest = typeof __SCHEMA_MANIFEST__ !== 'undefined' ? __SCHEMA_MANIFEST__ : { files: [], config: 'no build manifest' }
   const sum = spSummary()
   const spLines = [
     `State: ${sum.state}${prob.unusable ? ' (UNUSABLE at run time)' : ''} - ${sum.state === 'generated' ? 'actions came from the generated schema' : sum.state === 'builtin' ? 'connection attached without actions; the app added its own action definitions' : sum.state === 'missing' ? 'no SharePoint data source found in this app' : 'no connectors at all (Local mode)'}`,
@@ -98,6 +104,8 @@ export function Diagnostics() {
     `Actions added by the app: ${sum.added.join(', ') || 'none'}`,
     `power.config.json connections: ${sum.connections.map((c) => `${c.api}${c.names.length ? ` (${c.names.join(', ')})` : ''}`).join('; ') || 'none'}`,
     `Schema files bundled: ${sum.schemaFiles.join(', ') || 'none'}`,
+    `Build manifest - ${manifest.config}`,
+    `Build manifest - generated files at build time (${manifest.files.length}): ${manifest.files.join(', ') || 'NONE (.power and src/generated were empty or absent when the app was built)'}`,
     ...(prob.detail ? [`Last problem: ${prob.detail}`] : []),
   ]
   const copy = async () => {

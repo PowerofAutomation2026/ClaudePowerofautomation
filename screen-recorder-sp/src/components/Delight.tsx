@@ -43,6 +43,8 @@ export const tourDue = () => settingsStore.get().tourVersion !== RELEASE
 export const whatsNewDue = () => settingsStore.get().seenVersion !== RELEASE
 
 const NEWS: { icon: IconName; title: string; text: string }[] = [
+  { icon: 'settings', title: 'Set up once, for everyone', text: 'An administrator chooses the SharePoint site one time. After that every user saves there - nobody is asked again.' },
+  { icon: 'record', title: 'Recording always starts', text: 'Press Start, pick the screen, and it records. The area tool, presets and other extras are under More options.' },
   { icon: 'site', title: 'Saved to SharePoint', text: 'Recordings go to a SharePoint library - each person in their own folder. One big button, a progress ring, then "Open in SharePoint" and "Copy link".' },
   { icon: 'lock', title: 'Permanent records', text: "A saved recording can't be changed or deleted from the app. Decide the title, trim and thumbnail before you save." },
   { icon: 'shield', title: 'Verified with SHA-256', text: 'Every recording is sealed with a fingerprint. The player re-checks it and shows "Verified" - or warns about a mismatch.' },

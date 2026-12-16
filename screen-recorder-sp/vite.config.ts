@@ -1,6 +1,6 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync } from 'node:fs'
 
 import pkg from './package.json' with { type: 'json' }
 
@@ -20,11 +20,36 @@ function fakeCloud(): Plugin {
   let folders = new Set<string>()         // lower "site|path"
   let seq = 1, libSeq = 1
   const mails: unknown[] = [], calls: string[] = [], violations: string[] = []
+  // fake Dataverse: environment-variable definitions and values (`&dv=admin|user|norole`)
+  let dvDefs: { environmentvariabledefinitionid: string; schemaname: string; defaultvalue: string }[] = []
+  let dvVals: { environmentvariablevalueid: string; value: string; _environmentvariabledefinitionid_value: string }[] = []
+  let dvSeq = 1
+  const dvId = () => `00000000-0000-4000-8000-${String(dvSeq++).padStart(12, '0')}`
+  const dvWrites: string[] = []
+  function dvCall(j: { dv: string; dvMode?: string; table?: string; id?: string; record?: Record<string, unknown> }): unknown {
+    const deny = () => fail(403, 'Principal user is missing prvCreateEnvironmentVariableValue privilege (403 Forbidden)')
+    if (j.dv === 'list') {
+      if (j.table === 'role') return j.dvMode === 'broken' ? fail(400, 'The navigation property systemuserroles_association is not supported') : ok(j.dvMode === 'admin' ? [{ name: 'Basic User' }, { name: 'System Administrator' }] : [{ name: 'Basic User' }])
+      return ok(j.table === 'def' ? dvDefs : dvVals)
+    }
+    if (j.dvMode === 'user') return deny()        // 'norole' = rights unknown, but the write works (e.g. a role through a team)
+    const r = j.record ?? {}
+    if (j.dv === 'create' && j.table === 'def') { dvDefs.push({ environmentvariabledefinitionid: dvId(), schemaname: String(r.schemaname), defaultvalue: String(r.defaultvalue ?? '') }); dvWrites.push(`create definition ${r.schemaname}`); return ok({}) }
+    if (j.dv === 'create' && j.table === 'val') {
+      const def = /\(([^)]+)\)/.exec(String(r['EnvironmentVariableDefinitionId@odata.bind'] ?? ''))?.[1] ?? ''
+      if (!dvDefs.some((d) => d.environmentvariabledefinitionid === def)) return fail(400, 'definition not found')
+      if (dvVals.some((v) => v._environmentvariabledefinitionid_value === def)) return fail(400, 'a value already exists for this definition')
+      dvVals.push({ environmentvariablevalueid: dvId(), value: String(r.value ?? ''), _environmentvariabledefinitionid_value: def }); dvWrites.push(`create value ${dvDefs.find((d) => d.environmentvariabledefinitionid === def)!.schemaname}=${r.value}`); return ok({})
+    }
+    if (j.dv === 'update' && j.table === 'val') { const v = dvVals.find((x) => x.environmentvariablevalueid === j.id); if (!v) return fail(404, 'value not found'); v.value = String(r.value ?? ''); dvWrites.push(`update value =${r.value}`); return ok({}) }
+    return fail(400, `unsupported fake Dataverse call ${j.dv} ${j.table}`)
+  }
   const norm = (p: string) => '/' + String(p ?? '').split('/').filter(Boolean).join('/')
   const key = (site: string, path: string) => `${site}|${norm(path)}`.toLowerCase()
   const addLib = (s: SiteT, title: string): Lib => { const l = { title, id: `0000${libSeq++}-aaaa-bbbb-cccc-00000000${String(libSeq).padStart(4, '0')}`, path: `/${title === 'Documents' ? 'Shared Documents' : title}` }; s.libs.push(l); folders.add(key(s.url, l.path)); return l }
   const reset = () => {
     files = new Map(); folders = new Set(); seq = 1; libSeq = 1; mails.length = 0; calls.length = 0; violations.length = 0
+    dvDefs = []; dvVals = []; dvSeq = 1; dvWrites.length = 0
     sites = [
       { url: `${HOST}/sites/Compliance`, title: 'Compliance Hub', owner: true, libs: [] },
       { url: `${HOST}/sites/Engineering`, title: 'Engineering', owner: false, libs: [] },
@@ -166,13 +191,22 @@ function fakeCloud(): Plugin {
         if (req.method === 'DELETE') { reset(); return send({ cleared: true }) }
         if (req.method === 'GET') return send({
           files: [...files.values()].map((f) => ({ site: f.site, path: f.path, size: size(f), label: f.label ?? '', by: f.by, versions: f.versions })),
-          libraries: sites.flatMap((s) => s.libs.map((l) => ({ site: s.url, title: l.title, path: l.path }))), calls, violations, mails,
+          libraries: sites.flatMap((s) => s.libs.map((l) => ({ site: s.url, title: l.title, path: l.path }))), calls, violations, mails, dv: { defs: dvDefs, vals: dvVals, writes: dvWrites },
         })
         let body = ''
         req.on('data', (c) => { body += c })
         req.on('end', () => {
           try {
             const j = JSON.parse(body)
+            if (j.dv) return send(dvCall(j))
+            if (j.op === '__dvseed') {    // as the solution import would leave it: definitions, optionally with values or a default
+              for (const [n, v] of [['vr_ScreenRecorderSiteUrl', j.site], ['vr_ScreenRecorderLibrary', j.library], ['vr_ScreenRecorderRetentionLabel', j.label]] as [string, string | undefined][]) {
+                const id = dvId()
+                dvDefs.push({ environmentvariabledefinitionid: id, schemaname: n, defaultvalue: j.asDefault && v ? String(v) : n === 'vr_ScreenRecorderLibrary' ? 'Screen Recordings' : '' })
+                if (v && !j.asDefault) dvVals.push({ environmentvariablevalueid: dvId(), value: String(v), _environmentvariabledefinitionid_value: id })
+              }
+              return send({ success: true })
+            }
             // ---- test helpers (not connector operations) ----
             if (j.op === '__seed') {      // a library, optionally with the marker file, as an administrator would prepare it
               const s = siteOf(j.site)!; const l = s.libs.find((x) => x.title === j.title) ?? addLib(s, String(j.title))
@@ -244,8 +278,31 @@ function appConnections(): { api: string; names: string[] }[] {
   } catch { return [] }     // no power.config.json: a plain dev build
 }
 
+/** Build-time manifest for Diagnostics: which generated files existed when the app was built (names and sizes only). */
+function schemaManifest(): { files: string[]; config: string } {
+  const files: string[] = []
+  const walk = (dir: string, depth = 0) => {
+    if (depth > 5 || files.length > 200) return
+    let names: string[] = []
+    try { names = readdirSync(new URL(dir, import.meta.url)) } catch { return }
+    for (const n of names) {
+      const rel = `${dir}${n}`
+      try { const st = statSync(new URL(rel, import.meta.url)); if (st.isDirectory()) walk(`${rel}/`, depth + 1); else files.push(`${rel.replace(/^\.\//, '')} (${st.size} B)`) } catch { /* ignore */ }
+    }
+  }
+  walk('./.power/'); walk('./src/generated/')
+  let config = 'power.config.json: not present at build time'
+  try {
+    const j = JSON.parse(readFileSync(new URL('./power.config.json', import.meta.url), 'utf8').replace(/^\uFEFF/, ''))
+    const refs = j.connectionReferences && typeof j.connectionReferences === 'object' ? Object.values(j.connectionReferences as Record<string, any>).map((r: any) => `${String(r?.id ?? r?.apiId ?? r?.api ?? '?').split('/').pop()} [${[].concat(r?.dataSources ?? r?.dataSourceNames ?? []).join(', ')}]`) : []
+    const db = j.databaseReferences && typeof j.databaseReferences === 'object' ? Object.values(j.databaseReferences as Record<string, any>).flatMap((r: any) => Object.keys(r?.dataSources ?? {})) : []
+    config = `power.config.json: keys [${Object.keys(j).join(', ')}]; connectionReferences: ${refs.join('; ') || 'none'}; Dataverse tables: ${db.join(', ') || 'none'}`
+  } catch { /* keep the default text */ }
+  return { files, config }
+}
+
 export default defineConfig({
-  define: { __CONNECTIONS__: JSON.stringify(appConnections()), __VERSION__: JSON.stringify(pkg.version), __BUILD__: JSON.stringify(`v${pkg.version} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`) },
+  define: { __SCHEMA_MANIFEST__: JSON.stringify(schemaManifest()), __CONNECTIONS__: JSON.stringify(appConnections()), __VERSION__: JSON.stringify(pkg.version), __BUILD__: JSON.stringify(`v${pkg.version} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`) },
   base: './',
   plugins: [react(), fakeCloud(), brandTitle()],
   server: { host: '127.0.0.1', port: 3000 },

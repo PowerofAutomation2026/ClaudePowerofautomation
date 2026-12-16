@@ -4,6 +4,8 @@ const params = (() => { try { return new URLSearchParams(window.location.search)
 /** `?fakecloud=1` : an in-memory "fake SharePoint" served by the Vite dev server replaces the connectors (variants: see README). */
 export const fakeCloud: string | null = import.meta.env.DEV ? params.get('fakecloud') : null
 /** `?user=alice` : pretend to be another signed-in user (dev only). */
+/** DEV ONLY: `&dv=admin|user|norole` adds a fake Dataverse environment-variable store to the fake cloud. */
+export const fakeDv: string | null = import.meta.env.DEV ? params.get('dv') : null
 export const devUser: string | null = import.meta.env.DEV ? params.get('user') : null
 
 /** Capture pop-out: `#srcapture=<base64url JSON>` makes the app render only the minimal recorder window. */

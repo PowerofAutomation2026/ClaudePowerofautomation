@@ -313,6 +313,9 @@ export class ConnectorError extends Error {
 // One SDK client for the whole session.
 let cachedClient: ReturnType<typeof getClient> | null = null
 const sdk = () => (cachedClient ??= getClient(dataSourcesInfo as any))
+/** For services/orgconfig.ts (Dataverse environment variables): the same client and the same schema. */
+export const sdkClient = () => sdk()
+export const schemaInfo = (): Record<string, any> => dataSourcesInfo
 
 const withTimeout = <T,>(p: Promise<T>, ms: number, what: string): Promise<T> =>
   new Promise<T>((resolve, reject) => {

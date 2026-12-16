@@ -362,11 +362,11 @@ export async function uploadRecording(id: string): Promise<void> {
     await mark(id, { progress: 0.8 })
     // 3. retention label (optional, best effort)
     let label: Pick<NonNullable<Recording['cloud']>, 'label' | 'labelState' | 'labelNote'> = {}
-    if (retentionLabel) {
-      if (!video.itemId || !sp.restAvailable) label = { label: retentionLabel, labelState: 'failed', labelNote: !sp.restAvailable ? 'needs "Send an HTTP request to SharePoint"' : 'SharePoint did not return the item id' }
+    if (retentionLabel()) {
+      if (!video.itemId || !sp.restAvailable) label = { label: retentionLabel(), labelState: 'failed', labelNote: !sp.restAvailable ? 'needs "Send an HTTP request to SharePoint"' : 'SharePoint did not return the item id' }
       else {
-        try { await sp.setRetentionLabel(loc.site, loc.library, video.itemId, retentionLabel); label = { label: retentionLabel, labelState: 'applied' }; audit('labelled', r.title, `retention label "${retentionLabel}" applied`) }
-        catch (e) { label = { label: retentionLabel, labelState: 'failed', labelNote: errText(e).slice(0, 200) }; log(`retention label for ${name}: ${errText(e)}`); toast(`"${r.title}" was saved, but the retention label "${retentionLabel}" could not be applied: ${errText(e).slice(0, 160)}`, 'err') }
+        try { await sp.setRetentionLabel(loc.site, loc.library, video.itemId, retentionLabel()); label = { label: retentionLabel(), labelState: 'applied' }; audit('labelled', r.title, `retention label "${retentionLabel()}" applied`) }
+        catch (e) { label = { label: retentionLabel(), labelState: 'failed', labelNote: errText(e).slice(0, 200) }; log(`retention label for ${name}: ${errText(e)}`); toast(`"${r.title}" was saved, but the retention label "${retentionLabel()}" could not be applied: ${errText(e).slice(0, 160)}`, 'err') }
       }
     }
     // 4. the details file - written once
@@ -374,7 +374,7 @@ export async function uploadRecording(id: string): Promise<void> {
     const cur = (await mark(id, { cloud, sha256, progress: 0.9 }))!
     try {
       const side = await sp.createFile(loc.site, folder, `${base}.json`, new Blob([sidecarText(cur)], { type: 'application/json' }))
-      if (retentionLabel && side.itemId && label.labelState === 'applied') void sp.setRetentionLabel(loc.site, loc.library, side.itemId, retentionLabel).catch((e) => log(`retention label for the details file: ${errText(e).slice(0, 140)}`))
+      if (retentionLabel() && side.itemId && label.labelState === 'applied') void sp.setRetentionLabel(loc.site, loc.library, side.itemId, retentionLabel()).catch((e) => log(`retention label for the details file: ${errText(e).slice(0, 140)}`))
     } catch (e) { if (!sp.isConflict(e)) throw e; log(`${base}.json exists already - kept as it is`) }
     await mark(id, { status: 'cloud', note: undefined, progress: undefined, attempt: undefined })
     libraryStore.set((st) => ({ ...st, mode: 'cloud', cloudError: '' }))

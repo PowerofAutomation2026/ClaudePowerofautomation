@@ -6,4 +6,5 @@ declare module 'gifenc' {
   export function quantize(rgba: Uint8Array | Uint8ClampedArray, maxColors: number): number[][]
   export function applyPalette(rgba: Uint8Array | Uint8ClampedArray, palette: number[][]): Uint8Array
 }
+declare const __SCHEMA_MANIFEST__: { files: string[]; config: string }
 declare const __CONNECTIONS__: { api: string; names: string[] }[]

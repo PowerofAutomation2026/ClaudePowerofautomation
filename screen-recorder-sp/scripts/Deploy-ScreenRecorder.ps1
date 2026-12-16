@@ -16,9 +16,15 @@
 .PARAMETER EnvironmentId      Target environment GUID (the part after /environments/ in the maker portal URL). Prompted if omitted.
 .PARAMETER DisplayName        App display name.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
-.PARAMETER SiteUrl            Optional. SharePoint site that stores the recordings, e.g. https://contoso.sharepoint.com/sites/Compliance.
-                              Baked into src\config\storage.json. Without it the app finds or creates the place itself (wizard).
-.PARAMETER LibraryName        Optional. Document library on that site. Default 'Screen Recordings'.
+.PARAMETER SiteUrl            Optional. NOT baked into the app any more. The storage site is one environment setting
+                              (Dataverse environment variable vr_ScreenRecorderSiteUrl) that an administrator enters ONCE
+                              in the app ("Admin setup") or in the solution import dialog. -SiteUrl only (a) pre-selects
+                              that address in the Admin setup of THIS environment and (b) is used to attach SharePoint.
+.PARAMETER SolutionName       Optional. Solution the app is published into (default 'ScreenRecorder'), so that it can be
+                              exported and imported into another tenant. Best effort: used when this pac version supports
+                              'pac code push --solutionName' and the solution exists; otherwise add the app to a solution
+                              in make.powerapps.com > Solutions > Add existing > App > Code app.
+.PARAMETER LibraryName        Optional. Library name the Admin setup proposes. Default 'Screen Recordings'.
 .PARAMETER RetentionLabel     Optional. Name of a published Purview retention label. The app applies it to every saved
                               recording (best effort). Real enforcement belongs in Purview policies and SharePoint permissions.
 .PARAMETER NoDesktopShortcut  Don't create the "Screen Recorder" desktop shortcut.
@@ -40,6 +46,7 @@ param(
   [string]$EnvironmentId,
   [string]$DisplayName = 'Screen Recorder',
   [string]$SiteUrl,
+  [string]$SolutionName = 'ScreenRecorder',
   [string]$LibraryName = 'Screen Recordings',
   [string]$RetentionLabel,
   [switch]$SkipPrereqInstall,
@@ -115,11 +122,9 @@ if ($EnvironmentId -notmatch '^[0-9a-fA-F-]{36}$') { throw "'$EnvironmentId' is 
 Run pac @('env','select','--environment',$EnvironmentId)
 Ok "Target: $EnvironmentId"
 
-# ---------- 3b. where recordings are stored (the ONE optional question) ----------
-if (-not $PSBoundParameters.ContainsKey('SiteUrl')) {
-  Write-Host ''
-  $SiteUrl = Read-Host 'SharePoint site URL to store recordings (press Enter to let the app find or create it)'
-}
+# ---------- 3b. storage is NOT asked here ----------
+# Where recordings are saved is ONE setting of the environment (Dataverse environment variable vr_ScreenRecorderSiteUrl).
+# An administrator enters it once inside the app, or in the solution import dialog. -SiteUrl is only a suggestion.
 $SiteUrl = "$SiteUrl".Trim().Trim('"').Trim("'")
 if ($SiteUrl) {
   if ($SiteUrl -notmatch '^(?i)https://') { $SiteUrl = 'https://' + ($SiteUrl -replace '^(?i)http://','') }
@@ -131,8 +136,8 @@ if ($SiteUrl) {
 $LibraryName = ("$LibraryName" -replace '[~"#%&*:<>?/\\{|}]+',' ').Trim().Trim('.')
 if (-not $LibraryName) { $LibraryName = 'Screen Recordings' }
 $RetentionLabel = "$RetentionLabel".Trim()
-if ($SiteUrl) { Ok "Recordings go to: $SiteUrl  >  $LibraryName" }
-else { Ok "No site preset: the app looks for a '$LibraryName' library on first start, or walks the user through a 3-step setup." }
+if ($SiteUrl) { Ok "Suggested site for the one-time Admin setup: $SiteUrl (nothing is baked into the app)" }
+else { Ok 'Storage site: entered ONCE by an administrator in the app (Admin setup) - nobody else is ever asked.' }
 if ($RetentionLabel) { Ok "Retention label applied after each save (best effort): $RetentionLabel" }
 
 # ---------- 4. install + init ----------
@@ -380,15 +385,59 @@ if ($spConn) {
     Warn 'Run this script again; if it repeats, send us power.config.json, the .power folder listing and "pac --version".'
   }
   $script:SpSummary = $spState
+  if (-not $spState.Complete -and -not $spState.InConfig) {
+    Write-Host ''
+    Write-Host 'STOPPING: SharePoint is not attached to this app, so the published app could not save anything.' -ForegroundColor Red
+    Write-Host '  "pac code add-data-source" reported success, but neither power.config.json nor the generated schema lists SharePoint.' -ForegroundColor Red
+    Write-Host '  Run this script again and, at the question "Any SharePoint site URL (binding only)", paste the address of a site you can open.' -ForegroundColor Red
+    Write-Host '  If it stops here again, send us: power.config.json, a file listing of the .power folder, "pac --version" and this console output.' -ForegroundColor Red
+    throw 'SharePoint data source missing - nothing was published.'
+  }
 }
+
+# ---------- 5-dataverse. the organisation-wide setting lives in Dataverse environment variables ----------
+# The app READS vr_ScreenRecorderSiteUrl / vr_ScreenRecorderLibrary / vr_ScreenRecorderRetentionLabel for every user and
+# lets an administrator WRITE them once (Admin setup). No extra connection is needed: these are tables of this environment.
+Step 'Adding the Dataverse tables for the one-time Admin setup (environment variables)'
+$script:DvAdded = @()
+foreach ($tbl in @('environmentvariabledefinition','environmentvariablevalue','role')) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  $o = (& pac code add-data-source -a dataverse -t $tbl 2>&1) | Out-String
+  $c = $LASTEXITCODE
+  $ErrorActionPreference = $prev
+  if ($c -eq 0 -and $o -notmatch '(?i)\berror\b|not found|failed') { Ok "Dataverse table '$tbl' added"; $script:DvAdded += $tbl }
+  elseif ($o -match '(?i)already') { Ok "Dataverse table '$tbl' already added"; $script:DvAdded += $tbl }
+  elseif ($tbl -eq 'role') { Warn "Dataverse table 'role' not added (optional: the app then finds out by trying whether a user may run the Admin setup)." }
+  else { Warn "Could not add Dataverse table '$tbl': $($o.Trim())" }
+}
+if (($script:DvAdded -contains 'environmentvariabledefinition') -and ($script:DvAdded -contains 'environmentvariablevalue')) {
+  Ok 'One-time Admin setup is available: the first administrator who opens the app chooses the site for everyone.'
+} else {
+  Warn 'The environment-variable tables are missing: the app still works, but each user is asked where to save (no central setting).'
+}
+
+# ---------- 5-list. what the build will contain ----------
+Step 'Data sources the build will contain'
+$cfgNow = Read-Config
+if ($cfgNow) {
+  $apis = [regex]::Matches($cfgNow, '(?i)shared_[a-z0-9_]+') | ForEach-Object { $_.Value.ToLower() } | Select-Object -Unique
+  Write-Host "    power.config.json connectors: $(@($apis) -join ', ')" -ForegroundColor Gray
+} else { Warn 'power.config.json is missing.' }
+foreach ($f in @(Get-SchemaFiles)) {
+  $t = [System.IO.File]::ReadAllText($f.FullName)
+  $keys = [regex]::Matches($t, '(?m)^\s{2,4}["'']?([A-Za-z0-9_ ]+)["'']?\s*:\s*\{') | ForEach-Object { $_.Groups[1].Value } | Select-Object -Unique -First 30
+  Write-Host "    $($f.FullName.Substring($root.Length + 1)): $(@($keys) -join ', ')" -ForegroundColor Gray
+}
+if (@(Get-SchemaFiles).Count -eq 0) { Warn 'No dataSourcesInfo.ts was generated (.power / src\generated). The app relies on power.config.json and its built-in SharePoint actions.' }
 
 # ---------- 5a. storage preset (baked into the build) ----------
 Step 'Writing the storage preset'
 $storagePath = Join-Path $root 'src\config\storage.json'
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $storagePath) | Out-Null
-$storage = [ordered]@{ siteUrl = $SiteUrl; libraryName = $LibraryName; retentionLabel = $RetentionLabel }
+# siteUrl stays EMPTY on purpose: the site is an environment setting, not part of the package (it must survive export / import).
+$storage = [ordered]@{ siteUrl = ''; libraryName = $LibraryName; retentionLabel = $RetentionLabel; suggestSiteUrl = $SiteUrl }
 [System.IO.File]::WriteAllText($storagePath, ($storage | ConvertTo-Json -Depth 3), (New-Object System.Text.UTF8Encoding($false)))   # no BOM
-if ($SiteUrl) { Ok "src\config\storage.json: $SiteUrl > $LibraryName" } else { Ok 'src\config\storage.json: no preset (the app finds or creates the library)' }
+Ok 'src\config\storage.json: no site baked in (set once in the app by an administrator)'
 
 # ---------- 5b. branding (optional) ----------
 $brandDir = Join-Path $root 'src\brand'
@@ -443,10 +492,22 @@ if (-not (Test-Path (Join-Path $root 'dist\index.html'))) { throw 'Build produce
 Ok 'Build OK'
 
 Step 'Publishing to Power Platform'
+# Best effort: publish INTO a solution so that the app can be exported / imported (ALM).
+$script:PushSolution = $null
+if ($SolutionName) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  $pushHelp = (& pac code push --help 2>&1) | Out-String
+  $solList = (& pac solution list 2>&1) | Out-String
+  $ErrorActionPreference = $prev
+  if ($pushHelp -notmatch '(?i)solution') { Warn "This pac version cannot push into a solution. Afterwards: make.powerapps.com > Solutions > (your solution) > Add existing > App > Code app." }
+  elseif ($solList -notmatch ('(?im)^\s*' + [regex]::Escape($SolutionName) + '\s')) { Warn "Solution '$SolutionName' does not exist in this environment. Create it in make.powerapps.com > Solutions > New solution and run this script again, or add the app there by hand (Add existing > App > Code app)." }
+  else { $script:PushSolution = $SolutionName; Ok "Publishing into the solution '$SolutionName'" }
+}
 function Push-App {
   # pac exits 0 even when the service rejects the push, so judge success by its output.
   $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
-  $text = (& pac code push 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  if ($script:PushSolution) { $text = (& pac code push --solutionName $script:PushSolution 2>&1 | ForEach-Object { $_.ToString() }) -join "`n" }
+  else { $text = (& pac code push 2>&1 | ForEach-Object { $_.ToString() }) -join "`n" }
   $ErrorActionPreference = $prev
   Write-Host $text
   return $text
@@ -549,12 +610,13 @@ if ($playUrl) {
 }
 Write-Host "Or from https://make.powerapps.com/environments/$EnvironmentId/apps  (look for '$DisplayName')." -ForegroundColor Green
 Write-Host 'First launch: approve the connector consent prompts, then allow the microphone and choose a screen when the browser asks.' -ForegroundColor Gray
-if ($SiteUrl) {
-  Write-Host "Storage: recordings are saved to $SiteUrl > $LibraryName (one folder per user). The library is created on first start if it is missing" -ForegroundColor Gray
-  Write-Host '         (that needs site-owner rights once). Users need Contribute (add) rights on the library.' -ForegroundColor Gray
-} else {
-  Write-Host 'Storage: on first start the app looks for a "Screen Recordings" library, or a 3-step setup lets the user pick a site.' -ForegroundColor Gray
-}
+Write-Host 'Storage: the FIRST administrator (System Administrator / System Customizer) who opens the app is asked ONCE for the' -ForegroundColor Gray
+Write-Host '         SharePoint site. It is stored as the environment variable vr_ScreenRecorderSiteUrl and used for ALL users.' -ForegroundColor Gray
+Write-Host '         Other users are never asked. Users need Contribute (add) rights on the library.' -ForegroundColor Gray
+if ($script:PushSolution) { Write-Host "Solution: the app is in '$($script:PushSolution)'. After the Admin setup, add the three environment variables" -ForegroundColor Gray }
+else { Write-Host 'Solution: to move the app to another tenant, add it to a solution (Solutions > Add existing > App > Code app) and add' -ForegroundColor Gray }
+Write-Host '          vr_ScreenRecorderSiteUrl, vr_ScreenRecorderLibrary, vr_ScreenRecorderRetentionLabel (Add existing > More >' -ForegroundColor Gray
+Write-Host '          Environment variable). Export, import: the import dialog asks for the site, or the admin enters it in the app.' -ForegroundColor Gray
 if ($script:SpSummary) {
   if ($script:SpSummary.Complete) { Write-Host "SharePoint: bound with its actions ($($script:SpSummary.Ops -join ', '))." -ForegroundColor Gray }
   elseif ($script:SpSummary.InConfig) { Write-Host 'SharePoint: attached without generated actions - the app uses its built-in action definitions. Check Diagnostics in the app.' -ForegroundColor Yellow }

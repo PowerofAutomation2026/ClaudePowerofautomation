@@ -6,7 +6,7 @@
 
 **Record the screen. Save once. It stays. No Azure app registration.**
 
-![Version](https://img.shields.io/badge/version-2.0.1-EF7622?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-2.1.0-EF7622?style=for-the-badge)
 ![Power Apps](https://img.shields.io/badge/Power%20Apps-Code%20App-1F2B3D?style=for-the-badge&logo=powerapps&logoColor=white)
 ![Storage](https://img.shields.io/badge/Storage-SharePoint-EF7622?style=for-the-badge)
 ![Records](https://img.shields.io/badge/Records-Write%20Once-1F2B3D?style=for-the-badge)
@@ -157,7 +157,8 @@ and puts a shortcut on the desktop. It deploys next to the older "Video Recorder
 | Parameter | Meaning |
 |---|---|
 | `-EnvironmentId <guid>` | Target environment. Prompted if omitted. |
-| `-SiteUrl <url>` | SharePoint site for recordings. Skips the optional question. `-SiteUrl ''` means "no preset". |
+| `-SiteUrl <url>` | Optional. **Not baked into the app.** Only pre-selects this address in the one-time Admin setup and is used to attach SharePoint. |
+| `-SolutionName <name>` | Solution to publish into (default `ScreenRecorder`). Best effort: needs a pac version with `pac code push --solutionName` and an existing solution; otherwise add the app to a solution by hand (see below). |
 | `-LibraryName <name>` | Document library. Default `Screen Recordings`. |
 | `-RetentionLabel <name>` | Published Purview retention label to apply after each save (best effort). |
 | `-DisplayName <name>` | App name. Default `Screen Recorder`. |
@@ -178,6 +179,44 @@ and puts a shortcut on the desktop. It deploys next to the older "Video Recorder
 > like it came from one account.
 
 ---
+
+## One setting for everyone (Admin setup)
+
+Where recordings are saved is **one setting of the environment**, not part of the app package and not a per-user choice:
+
+| Environment variable (Dataverse) | Meaning |
+|---|---|
+| `vr_ScreenRecorderSiteUrl` | SharePoint site that holds the recordings |
+| `vr_ScreenRecorderLibrary` | Document library (default `Screen Recordings`) |
+| `vr_ScreenRecorderRetentionLabel` | Optional Purview retention label |
+
+- The app reads them at every start: **current value, then default value**. (`src/config/storage.json` is only a development fallback.)
+- **Nothing set yet:** the first user with the *System Administrator* or *System Customizer* role sees the one-time
+  **Admin setup**: pick the site, pick or create the library, optional retention label. The app writes a test file to
+  prove access and then stores the values. If the variables do not exist (the app was not imported with a solution),
+  the setup creates them.
+- **Everyone else** sees "Setup not finished - ask your Power Platform administrator to open the app once". They can
+  record; recordings stay on the device and upload by themselves once the setup is done.
+- **After that nobody is asked again.** Admins change it in **Settings > Storage > Admin** (with a confirmation);
+  for everyone else it is read-only. Diagnostics shows where the setting came from.
+- If the Dataverse tables are not part of the app, a banner says so and each user chooses a place as before.
+
+## Move to another tenant (solution export / import)
+
+1. **Put everything into one solution** (make.powerapps.com > Solutions). The deploy script publishes into the solution
+   `ScreenRecorder` when it can; otherwise open your solution > **Add existing > App > Code app** > *Screen Recorder*.
+   Then **Add existing > More > Environment variable** and add the three `vr_ScreenRecorder...` variables
+   (they exist after the Admin setup has run once in the source environment; or create them by hand as *Text* with exactly these names).
+   Before exporting, remove the *current value* from the variables in the solution, so that your site does not travel along.
+2. **Export** the solution, managed or unmanaged.
+3. **Import** it in the target environment. The import dialog asks you to **map the connection references**
+   (SharePoint, Office 365 Users, Office 365 Outlook) and for the **environment variable values**:
+   enter the SharePoint site there, or leave it empty.
+4. **Open the app as an administrator.** If the site was left empty, the one-time Admin setup appears. Done once.
+5. **Share the app.** Users are never asked for a site.
+
+Each user still approves **their own** SharePoint / Office 365 connections on first launch - never give users a shared connection.
+Not verified in a real tenant from here: `pac code push --solutionName`, and how the import dialog presents a code app's connection references.
 
 ## Troubleshooting
 
@@ -236,6 +275,10 @@ src/lib/spguard.ts          the REST allow-list and forbidden operations
 src/config/storage.json     storage preset written by the deploy script
 tests/                      unit.mjs, upload-proof.mjs
 ```
+
+Release 2.1.0: the storage site is an environment setting (Dataverse environment variables) entered once by an
+administrator and used for all users; solution export / import; the deploy script no longer bakes a site, stops when
+SharePoint is not attached, and lists the data sources of the build; Diagnostics shows a build manifest.
 
 Release 2.0.1 (field fixes):
 

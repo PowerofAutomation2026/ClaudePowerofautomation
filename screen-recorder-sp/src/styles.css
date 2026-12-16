@@ -1427,3 +1427,8 @@ details.more[open] > * + * { margin-top: 12px; }
 .preset-row.stacked .preset { padding: 9px 11px; }
 .preset-row.stacked .preset-ic { width: 32px; height: 32px; border-radius: 10px; }
 details.more .record-for { padding: 10px 12px; }
+.sp-banner.info { background: var(--info-soft); border-color: var(--border-strong); }
+.sp-banner.info > .ic { color: var(--accent-2); }
+.sp-banner code, .wizard code { font-family: ui-monospace, Consolas, monospace; font-size: 12px; padding: 1px 5px; border-radius: 5px; background: var(--surface-2); overflow-wrap: anywhere; }
+.admin-box { margin-top: 12px; padding: 12px 14px; border: 1px dashed var(--border-strong); border-radius: 12px; display: flex; flex-direction: column; gap: 8px; }
+.admin-box h3 { margin: 0; font-size: 14px; display: flex; align-items: center; gap: 6px; }

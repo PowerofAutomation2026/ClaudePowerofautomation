@@ -111,7 +111,10 @@ await t('source: no file names a delete / update operation or sends a changing v
     assert.ok(!BAD_WORDS.test(s), `${u.pathname}: ${(BAD_WORDS.exec(s) || [])[0]}`)
     assert.ok(!BAD_VERB.test(s), `${u.pathname}: ${(BAD_VERB.exec(s) || [])[0]}`)
     // the only SDK data call is executeAsync (connector operations); the SDK's table-record update / delete API is never used
-    assert.ok(!/\b(updateRecordAsync|deleteRecordAsync|createRecordAsync|deleteFileOrImage\w*)\b/.test(s), `${u.pathname} uses the SDK record API`)
+    // One exception: services/orgconfig.ts creates / changes the two environment-variable rows (the organisation-wide setting). It can never delete.
+    const org = /\/services\/orgconfig\.ts$/.test(u.pathname)
+    assert.ok(!/\b(deleteRecordAsync|deleteFileOrImage\w*)\b/.test(s), `${u.pathname} uses a delete call of the SDK`)
+    if (!org) assert.ok(!/\b(updateRecordAsync|createRecordAsync|sdkClient)\b/.test(s) || /\/services\/connector\.ts$/.test(u.pathname) && !/\b(updateRecordAsync|createRecordAsync)\b/.test(s), `${u.pathname} uses the SDK record API`)
   }
 })
 await t('source: every "Send an HTTP request" call goes through checkRest', () => {
@@ -189,6 +192,14 @@ await t('connector: built-in SharePoint actions cover what the app needs and not
   const b = c.slice(c.indexOf('const BUILTIN_SP'), c.indexOf('const BUILTIN_SP') + 6000)
   for (const op of ['GetDataSets', 'CreateFile', 'GetFileContentByPath', 'HttpRequest']) assert.ok(b.includes(op), op)
   assert.ok(!/DeleteFile|UpdateFile|MoveFile|CopyFile|PatchItem|DeleteItem/.test(b))
+})
+await t('org setup: the only table writes go to the two environment-variable tables', () => {
+  const o = src('services/orgconfig.ts')
+  assert.ok(/async function writeRow\(t: 'def' \| 'val',/.test(o))
+  assert.equal((o.match(/createRecordAsync|updateRecordAsync/g) || []).length, 2, 'exactly one create and one update call')
+  assert.ok(!/deleteRecord/.test(o))
+  for (const n of ['vr_ScreenRecorderSiteUrl', 'vr_ScreenRecorderLibrary', 'vr_ScreenRecorderRetentionLabel']) assert.ok(o.includes(n), n)
+  assert.ok(!/siteUrl"\s*:\s*"https/.test(src('config/storage.json')), 'no site is baked into the package')
 })
 console.log(`\nPASS - ${n} unit tests`)
 console.log('suggestions for the sample talk:', JSON.stringify(sug))

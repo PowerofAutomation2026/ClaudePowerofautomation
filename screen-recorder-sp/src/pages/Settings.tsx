@@ -12,6 +12,8 @@ import { dropLocalCopy, libraryStore, refreshLibrary, retentionCleanup, userStor
 import { forgetLocation, locationStore, presetSite, retentionLabel } from '../services/location'
 import { cloudAvailable, restAvailable } from '../services/sp'
 import { useSpBroken } from '../services/connector'
+import { ENV_VARS, orgStore } from '../services/orgconfig'
+import { openOrgSetup } from '../lib/ui'
 import { TEXT_SIZES } from '../lib/settings'
 import { Icon } from '../components/Icon'
 import { Empty, Switch } from '../components/common'
@@ -88,6 +90,12 @@ function Branding() {
 function Storage() {
   const s = useStore(settingsStore)
   const spBroken = useSpBroken()
+  const org = useStore(orgStore)
+  const central = org.status === 'configured' || org.status === 'unconfigured'
+  const changeForAll = async () => {
+    if (org.status === 'configured' && !(await confirmAsk({ title: 'Change the site for everyone?', message: `All users of this app will save new recordings to the site you choose next. Recordings already saved stay in ${org.cfg?.site ?? 'the current site'} and are no longer listed in the app.`, confirmLabel: 'Choose a new site' }))) return
+    openOrgSetup(true)
+  }
   const lib = useStore(libraryStore)
   const loc = useStore(locationStore)
   const cached = lib.items.filter((r) => r.hasLocal && r.status === 'cloud')
@@ -118,14 +126,26 @@ function Storage() {
               <div><dt>Site</dt><dd><a href={loc.loc.site} target="_blank" rel="noreferrer">{loc.loc.siteTitle || loc.loc.site}</a><small className="hint block mono">{loc.loc.site}</small></dd></div>
               <div><dt>Library</dt><dd>{loc.loc.library}</dd></div>
               {dir && <div><dt>Your folder</dt><dd className="mono small">{dir}/&lt;year&gt;/&lt;month&gt;</dd></div>}
-              <div><dt>Chosen</dt><dd>{loc.loc.source === 'preset' ? 'by your administrator (fixed)' : loc.loc.source === 'found' ? 'found automatically' : 'by you'}</dd></div>
-              {retentionLabel && <div><dt>Retention label</dt><dd>{retentionLabel} <small className="hint">(applied after each upload, best effort)</small></dd></div>}
+              <div><dt>Chosen</dt><dd>{org.status === 'configured' ? 'for everyone, by an administrator' : loc.loc.source === 'preset' ? 'by your administrator (fixed)' : loc.loc.source === 'found' ? 'found automatically' : 'by you'}</dd></div>
+              {retentionLabel() && <div><dt>Retention label</dt><dd>{retentionLabel()} <small className="hint">(applied after each upload, best effort)</small></dd></div>}
             </dl>
             <div className="row gap6 wrap">
               {dir && <a className="btn sm" href={openFolderInSharePoint(loc.loc.site, `${dir}/x`)} target="_blank" rel="noreferrer"><Icon name="folderOpen" size={14} />Open my folder in SharePoint</a>}
-              {!presetSite && <button className="btn sm" onClick={() => void changeLocation()} data-testid="change-location"><Icon name="refresh" size={14} />Change…</button>}
+              {!presetSite && !central && <button className="btn sm" onClick={() => void changeLocation()} data-testid="change-location"><Icon name="refresh" size={14} />Change…</button>}
             </div>
-          </> : <p className="note"><Icon name="info" size={15} /><span>{loc.status === 'checking' ? 'Looking for the place where recordings are saved…' : loc.error || 'No place to save has been chosen yet.'} {loc.status !== 'checking' && !presetSite && <button className="link" onClick={forgetLocation}>Choose now</button>}</span></p>}
+          </> : <p className="note"><Icon name="info" size={15} /><span>{loc.status === 'checking' ? 'Looking for the place where recordings are saved…' : loc.error || 'No place to save has been chosen yet.'} {loc.status !== 'checking' && !presetSite && !central && <button className="link" onClick={forgetLocation}>Choose now</button>}</span></p>}
+          {central && (
+            <div className="admin-box" data-testid="admin-box">
+              <h3><Icon name="shield" size={15} />Admin</h3>
+              <span className="hint">{org.status === 'configured'
+                ? <>The storage place is one setting for the whole organisation ({org.source}). Users are never asked.</>
+                : <>Setup not finished: no SharePoint site has been set for this environment yet ({org.detail}).</>}</span>
+              {org.admin === false
+                ? <span className="hint" data-testid="admin-readonly"><Icon name="lock" size={13} /> Read-only: only a System Administrator or System Customizer of this environment can change it.</span>
+                : <div className="row gap6 wrap"><button className="btn sm" onClick={() => void changeForAll()} data-testid="admin-change"><Icon name="settings" size={14} />{org.status === 'configured' ? 'Change for everyone…' : 'Set up now…'}</button>{org.admin === null && <span className="hint">Needs the System Administrator or System Customizer role.</span>}</div>}
+              <span className="hint mono small">{ENV_VARS.site} · {ENV_VARS.library} · {ENV_VARS.label}</span>
+            </div>
+          )}
           <p className="note"><Icon name="lock" size={15} /><span>Saved recordings are permanent records. This app has no way to change, rename or delete them. Retention and deletion are governed by your organisation in Microsoft Purview and by the permissions of the SharePoint library.{!restAvailable ? ' ("Send an HTTP request to SharePoint" is not available in this build: creating a library, retention labels and sharing links are limited.)' : ''}</span></p>
         </div>
       )}
