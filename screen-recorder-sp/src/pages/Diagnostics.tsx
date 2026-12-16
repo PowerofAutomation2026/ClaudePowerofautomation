@@ -1,19 +1,19 @@
 import { useEffect, useRef, useState } from 'react'
 import { copyText } from '../lib/format'
 import { getLog, logVersion, subscribeLog } from '../lib/oplog'
-import { cleanFolder, settingsStore } from '../lib/settings'
+import { settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { useSyncExternalStore } from 'react'
-import { cloudAvailable, lastUploadCheck } from '../services/cloud'
-import { dataSourceNames, hasConnectors, opBindings, uploadMechanism } from '../services/connector'
-import { cloudStateInfo } from '../services/cloudstate'
-import { libraryStore, refreshLibrary, repairCloudCopies, userStore } from '../services/library'
+import { cloudAvailable, lastUploadCheck, restAvailable, restLog } from '../services/sp'
+import { calledOps, dataSourceNames, hasConnectors, opBindings, uploadMechanism } from '../services/connector'
+import { cloudStateInfo, userDir } from '../services/cloudstate'
+import { libraryStore, refreshLibrary, userStore } from '../services/library'
+import { locationStore, presetLibrary, presetSite, retentionLabel } from '../services/location'
 import { popoutStore, rememberedStrategy } from '../services/popout'
 import { scopeName } from '../lib/scope'
-import { oneDriveInfo, oneDriveStore } from '../services/onedrive'
 import { brandStore, fullName, brandSource, logoIsPlaceholder } from '../lib/brand'
-import { canCamera, canScreen, isMobile, devicesStore, inIframe, MIME_CANDIDATES, SCREEN_MIME_CANDIDATES, needsPopout, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
+import { canMic, canScreen, isMobile, devicesStore, inIframe, MIME_CANDIDATES, needsPopout, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
 import { RELEASE } from '../components/Delight'
 import { Icon } from '../components/Icon'
 
@@ -32,92 +32,80 @@ export function Diagnostics() {
   const dev = useStore(devicesStore)
   const pop = useStore(popoutStore)
   const brand = useStore(brandStore)
-  useStore(oneDriveStore)
+  const loc = useStore(locationStore)
   const rec = useStore(recorderStore)
   const s = useStore(settingsStore)
   useSyncExternalStore(subscribeLog, logVersion, logVersion)
-  const [perms, setPerms] = useState<{ camera: Perm; microphone: Perm }>({ camera: 'unknown', microphone: 'unknown' })
-  const [repair, setRepair] = useState('')
-  const [repairing, setRepairing] = useState(false)
+  const [mic, setMic] = useState<Perm>('unknown')
   const logRef = useRef<HTMLPreElement>(null)
   const lines = getLog()
 
-  useEffect(() => { void refreshDevices(); void Promise.all([perm('camera'), perm('microphone')]).then(([camera, microphone]) => setPerms({ camera, microphone })) }, [])
+  useEffect(() => { void refreshDevices(); void perm('microphone').then(setMic) }, [])
   useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight }, [lines.length])
 
   const ops = opBindings()
   const chk = lastUploadCheck()
   const lastCheckText = () => !chk ? 'no upload verified yet on this device'
-    : `${chk.ok === null ? 'NOT VERIFIED' : chk.ok ? 'OK' : 'FAILED'} - ${chk.name}: sent ${chk.sent} bytes, OneDrive stored ${chk.stored ?? 'an unknown number of'} bytes (${chk.note}) at ${chk.at}`
+    : `${chk.ok === null ? 'NOT VERIFIED' : chk.ok ? 'OK' : 'FAILED'} - ${chk.name}: sent ${chk.sent} bytes, SharePoint stored ${chk.stored ?? 'an unknown number of'} bytes (${chk.note}) at ${chk.at}`
   const md = navigator.mediaDevices
   const env: [string, string][] = [
     ['Build', `${__BUILD__} (version ${__VERSION__}; script ${(document.querySelector('script[type="module"][src]') as HTMLScriptElement | null)?.src.split('/').pop() ?? 'inline'})`],
     ['What\'s new / tour', `What's new ${s.seenVersion === RELEASE ? `seen for v${RELEASE}` : `NOT shown yet for v${RELEASE} (last seen: ${s.seenVersion || 'never'})`}; tour ${s.tourVersion === RELEASE ? `done for v${RELEASE}` : `NOT done yet for v${RELEASE} (last: ${s.tourVersion || (s.toured ? 'an older version' : 'never')})`}; theme ${s.theme}`],
-    ['Storage mode', lib.mode === 'cloud' ? 'Cloud (OneDrive for Business) - OneDrive is the source of truth' : lib.mode === 'offline' ? `Cloud unreachable: ${lib.cloudError}` : lib.mode === 'error' ? `Sync error: ${lib.cloudError}` : 'Local mode (no connectors bound)'],
-    ['Data scope', cloudAvailable ? `Your OneDrive: ${cleanFolder(s.folder)} (your own connection; only your recordings are shown)` : `This browser only: ${scopeName()}`],
+    ['Storage mode', lib.mode === 'cloud' ? 'SharePoint - the library is the source of truth' : lib.mode === 'setup' ? 'SharePoint connected - no place to save chosen yet' : lib.mode === 'offline' ? `SharePoint unreachable: ${lib.cloudError}` : lib.mode === 'error' ? `SharePoint problem: ${lib.cloudError}` : 'Local mode (no connectors bound)'],
+    ['Storage location', loc.loc ? `${loc.loc.site} > ${loc.loc.library} (${loc.loc.libraryPath}); ${loc.detail}` : `${loc.status}: ${loc.error || loc.detail}`],
+    ['Deploy preset', presetSite ? `${presetSite} > ${presetLibrary}` : `none (library name to look for: ${presetLibrary})`],
+    ['Retention label', retentionLabel ? `"${retentionLabel}" - applied after each upload through the SharePoint REST call SetComplianceTag (best effort)` : 'none configured'],
+    ['Your folder', userDir() ?? (cloudAvailable ? 'not known yet' : `this browser only: ${scopeName()}`)],
     ['Last sync', lib.lastSync ? `${lib.lastSync} - ${lib.syncDetail}` : lib.syncDetail || 'not yet'],
-    ['OneDrive web address', oneDriveInfo()],
+    ['Write-once guard', `the app can only call: ${[...calledOps].join(', ') || 'nothing yet'}; delete / update / move operations are refused before they reach the connector`],
+    ['SharePoint REST (HttpRequest)', restAvailable ? `available - ${restLog.length} call${restLog.length === 1 ? '' : 's'} so far` : 'NOT available: creating a library, retention labels and REST sharing links cannot be used'],
     ['Upload mechanism', uploadMechanism()],
     ['Last upload check', lastCheckText()],
-    ['Settings / audit in OneDrive', cloudAvailable ? `${cloudStateInfo.settings} / ${cloudStateInfo.audit}` : 'n/a (Local mode)'],
+    ['Settings / audit in SharePoint', cloudAvailable ? `${cloudStateInfo.settings} / ${cloudStateInfo.audit}` : 'n/a (Local mode)'],
     ['Data sources', dataSourceNames.join(', ') || 'none'],
     ['Current user', user.resolved ? `${user.name || '(no name)'}${user.upn ? ` <${user.upn}>` : ''} (from ${user.source})` : 'resolving…'],
     ['User id / local data scope', `${user.id || '-'} / ${scopeName()}`],
-    ['Branding', `${fullName()} - source: ${brandSource()}; logo: ${brand.uploaded ? 'uploaded by you (OneDrive)' : brand.packagedLogo ? `bundled file${logoIsPlaceholder() ? ' (PLACEHOLDER - replace src/brand/logo.svg with the official logo)' : ''}` : 'none (neutral mark)'}`],
+    ['Branding', `${fullName()} - source: ${brandSource()}; logo: ${brand.packagedLogo ? `bundled file${logoIsPlaceholder() ? ' (PLACEHOLDER - replace src/brand/logo.svg with the official logo)' : ''}` : 'none (neutral mark)'}`],
     ['Platform', `${isMobile ? 'Mobile (phone / tablet)' : 'Desktop'} · ${navigator.maxTouchPoints > 0 ? 'touch' : 'no touch'} · ${window.innerWidth}×${window.innerHeight}`],
-    ['Screen recording (getDisplayMedia)', canScreen ? 'available' : 'NOT available - camera, device-camera and import only'],
-    ['Live camera (getUserMedia)', canCamera ? 'available' : 'NOT available - use "Record with device camera" / "Import video"'],
+    ['Screen recording (getDisplayMedia)', canScreen ? 'available' : 'NOT available - screen recording needs a computer; the library and the player work'],
+    ['Microphone (getUserMedia)', canMic ? 'available' : 'NOT available - recordings have no voice'],
     ['Running in an iframe', inIframe ? 'yes (Power Apps host frame)' : 'no (own window)'],
     ['Screen capture strategy', `${needsPopout() ? 'pop-out window required (the frame blocks display-capture)' : canScreen ? 'direct (in this window)' : 'none'}; last used: ${pop.last || (rec.pipeline ? 'direct' : 'none yet')}; remembered: ${rememberedStrategy() || 'none'}`],
     ['Last recording pipeline', rec.pipeline || 'none yet'],
-    ['Secure context', window.isSecureContext ? 'yes' : 'NO - camera and screen capture need HTTPS'],
-    ['Recordings', `${lib.items.length} (${lib.items.filter((r) => r.hasLocal).length} with a local copy)`],
+    ['Secure context', window.isSecureContext ? 'yes' : 'NO - screen capture needs HTTPS'],
+    ['Recordings', `${lib.items.length} (${lib.items.filter((r) => r.hasLocal).length} with a device copy, ${lib.items.filter((r) => r.status === 'cloud').length} in SharePoint)`],
     ['Browser', navigator.userAgent],
   ]
   const caps: { label: string; ok: boolean | null; text?: string }[] = [
-    { label: 'Camera / microphone API (getUserMedia)', ok: !!md?.getUserMedia },
+    { label: 'Microphone API (getUserMedia)', ok: !!md?.getUserMedia },
     { label: 'Screen capture API (getDisplayMedia)', ok: !!md?.getDisplayMedia },
     { label: 'MediaRecorder', ok: typeof MediaRecorder !== 'undefined' },
-    { label: 'Camera permission', ok: perms.camera === 'unknown' || perms.camera === 'prompt' ? null : perms.camera === 'granted', text: perms.camera === 'prompt' ? 'Will ask' : perms.camera },
-    { label: 'Microphone permission', ok: perms.microphone === 'unknown' || perms.microphone === 'prompt' ? null : perms.microphone === 'granted', text: perms.microphone === 'prompt' ? 'Will ask' : perms.microphone },
-    { label: 'Frame policy allows camera', ok: policyAllows('camera') },
+    { label: 'Microphone permission', ok: mic === 'unknown' || mic === 'prompt' ? null : mic === 'granted', text: mic === 'prompt' ? 'Will ask' : mic },
     { label: 'Frame policy allows microphone', ok: policyAllows('microphone') },
     { label: 'Frame policy allows screen capture', ok: policyAllows('display-capture') },
     { label: 'Live captions (Web Speech API)', ok: speechSupported },
-    { label: 'Cameras found', ok: dev.cams.length > 0, text: String(dev.cams.length) },
     { label: 'Microphones found', ok: dev.mics.length > 0, text: String(dev.mics.length) },
   ]
   const chosen = pickMime()
-  const screenMime = SCREEN_MIME_CANDIDATES.find(supported) ?? ''
 
   const copy = async () => {
     const text = [
-      '=== Video Recorder diagnostics ===', new Date().toISOString(), '',
+      '=== Screen Recorder diagnostics ===', new Date().toISOString(), '',
       ...env.map(([k, v]) => `${k}: ${v}`), '',
       '--- Connector operations ---', ...ops.map((o) => `${o.bound ? 'BOUND  ' : 'MISSING'} ${o.key} (${o.connector}${o.required ? ', required' : ''}) ${o.bound ?? ''}`), '',
       '--- Capture ---', ...caps.map((c) => `${c.label}: ${c.text ?? (c.ok === null ? 'unknown' : c.ok ? 'yes' : 'no')}`), '',
-      '--- MIME types ---', ...MIME_CANDIDATES.map((m) => `${supported(m) ? 'yes' : 'no '} ${m}${m === chosen ? '  <- camera' : ''}${m === screenMime ? '  <- screen (always through the fixed-size canvas)' : ''}`), '',
+      '--- MIME types ---', ...MIME_CANDIDATES.map((m) => `${supported(m) ? 'yes' : 'no '} ${m}${m === chosen ? '  <- used (always through the fixed-size canvas)' : ''}`), '',
+      '--- SharePoint REST calls ---', ...restLog, '',
       '--- Operation log ---', ...lines,
     ].join('\n')
     toast((await copyText(text)) ? 'Diagnostics copied to the clipboard' : 'Copy was blocked by the browser', 'ok')
   }
-  const runRepair = async () => {
-    setRepairing(true); setRepair('Checking the cloud copies…')
-    try {
-      const r = await repairCloudCopies(setRepair)
-      const text = `${r.checked} checked: ${r.ok} fine, ${r.repaired} repaired, ${r.failed} failed${r.details.length ? ` - ${r.details.join(' | ')}` : ''}`
-      setRepair(text)
-      toast(r.failed ? `Repair finished with ${r.failed} problem${r.failed === 1 ? '' : 's'} - see Diagnostics` : r.repaired ? `${r.repaired} cloud cop${r.repaired === 1 ? 'y' : 'ies'} repaired` : 'All cloud copies are fine - nothing to repair', r.failed ? 'err' : 'ok')
-    } catch (e) { setRepair(`Repair failed: ${String((e as Error)?.message ?? e)}`); toast('Repair failed - see Diagnostics', 'err') }
-    setRepairing(false)
-  }
-
   return (
     <div className="page">
       <div className="row between">
         <p className="lead">Everything needed to see why something does not work. Nothing on this page leaves your browser unless you copy it.</p>
         <div className="row gap6">
-          {cloudAvailable && <button className="btn" onClick={() => void refreshLibrary(true)} disabled={lib.syncing}><Icon name="refresh" className={lib.syncing ? 'spin' : ''} />Test OneDrive</button>}
+          {cloudAvailable && <button className="btn" onClick={() => void refreshLibrary(true)} disabled={lib.syncing}><Icon name="refresh" className={lib.syncing ? 'spin' : ''} />Test SharePoint</button>}
           <button className="btn primary" onClick={copy}><Icon name="copy" />Copy diagnostics</button>
         </div>
       </div>
@@ -128,10 +116,10 @@ export function Diagnostics() {
           <dl className="facts wide">{env.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
         </section>
         <section className="card">
-          <div className="card-head"><h2><Icon name="camera" />Capture</h2></div>
+          <div className="card-head"><h2><Icon name="screen" />Capture</h2></div>
           <ul className="checks">{caps.map((c) => <li key={c.label}><span>{c.label}</span><Yes ok={c.ok} text={c.text} /></li>)}</ul>
           <h3 className="sub">Recording formats</h3>
-          <ul className="checks">{MIME_CANDIDATES.map((m) => <li key={m}><code>{m}</code><span className="row gap6">{m === chosen && <span className="pill">camera</span>}{m === screenMime && <span className="pill">screen</span>}<Yes ok={supported(m)} /></span></li>)}</ul>
+          <ul className="checks">{MIME_CANDIDATES.map((m) => <li key={m}><code>{m}</code><span className="row gap6">{m === chosen && <span className="pill">used</span>}<Yes ok={supported(m)} /></span></li>)}</ul>
         </section>
       </div>
 
@@ -154,12 +142,16 @@ export function Diagnostics() {
           <span className="hint">
             <strong>Uploads:</strong> {uploadMechanism()}<br />
             <strong>Last upload check:</strong> <span data-testid="upload-check">{lastCheckText()}</span>
-            {repair && <><br /><strong>Repair:</strong> <span data-testid="repair-result">{repair}</span></>}
           </span>
-          {cloudAvailable && <button className="btn sm" onClick={() => void runRepair()} disabled={repairing} title="Finds cloud copies that an older version stored as text instead of video and uploads them again correctly"><Icon name="refresh" className={repairing ? 'spin' : ''} />Repair cloud copies</button>}
         </div>
       </section>
 
+      {restLog.length > 0 && (
+        <section className="card">
+          <div className="card-head"><h2><Icon name="site" />SharePoint REST calls</h2><span className="hint">{restLog.length} - only reads, and the few additions on the allow-list</span></div>
+          <pre className="log short" tabIndex={0} aria-label="SharePoint REST calls">{restLog.join('\n')}</pre>
+        </section>
+      )}
       <section className="card">
         <div className="card-head"><h2><Icon name="pulse" />Operation log</h2><span className="hint">{lines.length} lines</span></div>
         <pre className="log" ref={logRef} tabIndex={0} aria-label="Operation log">{lines.length ? lines.join('\n') : 'Nothing logged yet. Connector calls and recorder events appear here.'}</pre>

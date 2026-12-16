@@ -111,14 +111,14 @@ export function TagInput({ value, onChange, id, suggestions = [] }: { value: str
 }
 
 const STATUS: Record<Status, { label: string; icon: IconName }> = {
-  cloud: { label: 'Cloud', icon: 'cloud' },
-  local: { label: 'Local only', icon: 'device' },
-  uploading: { label: 'Uploading', icon: 'cloudUp' },
-  failed: { label: 'Failed', icon: 'alert' },
+  cloud: { label: 'SharePoint', icon: 'cloud' },
+  local: { label: 'This device', icon: 'device' },
+  uploading: { label: 'Saving', icon: 'cloudUp' },
+  failed: { label: 'Not saved', icon: 'alert' },
 }
-export function StatusBadge({ r }: { r: Pick<Recording, 'status' | 'note'> }) {
+export function StatusBadge({ r }: { r: Pick<Recording, 'status' | 'note' | 'progress'> }) {
   const s = STATUS[r.status]
-  return <span className={`badge st-${r.status}`} title={r.note || s.label}><Icon name={s.icon} size={13} />{s.label}</span>
+  return <span className={`badge st-${r.status}`} title={r.note || (r.status === 'cloud' ? 'Saved in SharePoint - a permanent record' : s.label)}><Icon name={s.icon} size={13} />{s.label}{r.status === 'uploading' && r.progress ? ` ${Math.round(r.progress * 100)}%` : ''}</span>
 }
 
 export function Thumb({ r, big }: { r: Pick<Recording, 'thumb' | 'durationMs' | 'title'>; big?: boolean }) {

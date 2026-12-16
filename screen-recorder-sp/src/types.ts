@@ -1,40 +1,45 @@
 export type Category = 'Meeting' | 'Training' | 'Demo' | 'Support' | 'Other'
 export const CATEGORIES: Category[] = ['Meeting', 'Training', 'Demo', 'Support', 'Other']
-export type Sharing = 'private' | 'org'
 export type Status = 'cloud' | 'local' | 'uploading' | 'failed'
 export type Page = 'dashboard' | 'record' | 'library' | 'settings' | 'diagnostics'
 
 export interface Owner { name: string; email: string }
 export interface Bookmark { t: number; label: string }        // t = milliseconds from the start
 export interface TranscriptLine { t: number; text: string }
-/** A timestamped note or reaction the owner adds while watching (stored in the sidecar). */
-export interface Note { id: string; t: number; text: string; emoji?: string; at: string }
+/** A timestamped note or reaction added while watching. Each note is its OWN append-only file next to the record. */
+export interface Note { id: string; t: number; text: string; emoji?: string; at: string; by?: string }
 
-export interface CloudRef {
-  fileId: string        // OneDrive id of the video file
-  path: string          // <folder>/<id>.<ext>
-  sidecarId?: string    // OneDrive id of the <id>.json sidecar
-  shareUrl?: string     // the link created last (kept under this name since 1.0)
-  shareScope?: LinkScope
-  shareType?: LinkType
-  sharedAt?: string     // ISO time of the last share action (link created, Teams, email, opened in OneDrive to share)
-  links?: Record<string, string>   // every link created so far, keyed `<type>:<scope>`
-  webUrl?: string       // item web URL, when the connector returned one
-  uniqueId?: string     // SharePoint item GUID (from the ETag), used for the embed code
-}
 export type LinkScope = 'Organization' | 'Anonymous'
 export type LinkType = 'View' | 'Edit'
+/** Where the record lives in SharePoint. Written once into the sidecar; later additions (links) live in the index. */
+export interface CloudRef {
+  site: string          // absolute site URL
+  library: string       // library title
+  path: string          // site-relative path of the video: /<Library>/<user>/<yyyy>/<MM>/<id>.webm
+  fileId: string        // connector file identifier
+  itemId?: number       // list item id (sharing link, retention label)
+  webUrl: string        // direct URL of the file
+  verified?: 'sha256' | 'size'      // how the upload was checked
+  label?: string        // retention label asked for
+  labelState?: 'applied' | 'failed'
+  labelNote?: string
+  // ---- not part of the record: kept in the user's index ----
+  links?: Record<string, string>   // sharing links created so far, keyed `<type>:<scope>`
+  sharedAt?: string
+}
 export interface Playlist { id: string; name: string; items: string[]; updatedAt: string }
 export interface MeetingInfo { subject: string; start: string; end: string; attendees: string[]; organizer: string }
 
-/** Everything in here except the local-only block is what gets written to the <id>.json sidecar. */
+/**
+ * A recording. Everything except the local-only block is written ONCE to the <id>.json sidecar when the recording
+ * is saved; after that the app never changes or removes it (see services/library.ts).
+ */
 export interface Recording {
   id: string
   title: string
   description: string
   tags: string[]
   category: Category
-  sharing: Sharing
   createdAt: string     // ISO
   durationMs: number
   size: number
@@ -43,22 +48,29 @@ export interface Recording {
   width: number
   height: number
   thumb?: string        // JPEG data URL, ~320 px wide
+  sha256: string        // hex digest of the video bytes ('' only for drafts hashed later)
+  sealedAt?: string     // when the record was saved (became permanent)
   owner: Owner
-  ownerId: string       // Entra object id of the person who recorded it ('' only for legacy items, adopted on first sync)
+  ownerId: string
   ownerUpn: string
   bookmarks?: Bookmark[]
   transcript?: TranscriptLine[]
+  collection?: string
+  replyTo?: string      // id of the recording this one answers
+  attendees?: string[]
+  meeting?: string
+  preset?: string       // recording preset that was used
+  requestedBy?: string  // "Request a recording": who asked for it
+  consent?: boolean     // the consent box was ticked before recording
+  cloud?: CloudRef
+  // ---- append-only additions (separate files) and personal markers (index) ----
   notes?: Note[]
   favorite?: boolean
-  collection?: string
-  replyTo?: string      // id of the recording this one answers (video reply)
-  attendees?: string[]  // e-mail addresses from the meeting it was recorded for (prefills sharing)
-  meeting?: string      // subject of that meeting
-  cloud?: CloudRef
   // ---- local-only ----
   hasLocal: boolean
   status: Status
   note?: string         // why it is local / why the upload failed
+  progress?: number     // 0..1 while uploading
 }
 
 export type QualityKey = 'compact' | 'hd' | 'fhd'
@@ -67,58 +79,45 @@ export const QUALITY: Record<QualityKey, { label: string; hint: string; w: numbe
   hd: { label: 'HD', hint: '720p · ~2.5 Mbps', w: 1280, h: 720, bps: 2_500_000 },
   fhd: { label: 'Full HD', hint: '1080p · ~4 Mbps', w: 1920, h: 1080, bps: 4_000_000 },
 }
-export type Mode = 'camera' | 'screen' | 'both'
-export type Corner = 'tl' | 'tr' | 'bl' | 'br'
-export type CamShape = 'circle' | 'rounded' | 'side'
-export type CamFilter = 'none' | 'warm' | 'bw' | 'contrast'
 
 export interface RecordOptions {
-  mode: Mode
-  cameraId: string
   micId: string
   micOn: boolean
   systemAudio: boolean
   quality: QualityKey
-  corner: Corner
-  facing: 'user' | 'environment'   // phones / tablets: front or back camera
   captions: boolean                // live captions / transcript (Web Speech API)
-  softFocus: boolean               // blur the edges of the camera picture
-  camShape: CamShape               // screen + camera: bubble, rounded rectangle or a full-height side panel
-  camBorder: boolean               // camera border in the brand colour (white otherwise)
-  camFilter: CamFilter
   noiseSuppression: boolean
   echoCancellation: boolean
   introCard: boolean               // 3 s branded title card at the start
   outroCard: boolean               // 3 s branded card at the end
   cardTitle: string
+  autoPause: boolean               // pause while nobody speaks
+  region: boolean                  // choose the area of the screen to record before the recording starts
+  preset: string                   // id of the preset applied last ('' = custom)
   prompter: { on: boolean; text: string; speed: number; size: number; mirror: boolean }   // teleprompter (never recorded)
 }
 
 export interface Settings {
-  folder: string
   keepLocal: boolean
   retentionDays: number
   maxUploadMb: number
   requireConsent: boolean
   watermark: boolean
-  shareScope: 'Organization' | 'Anonymous'
-  defaultSharing: Sharing
   maxMinutes: number
   displayName: string
   storageBudgetGb: number
   brandColors: { primary: string; primaryDark: string; accent: string } | null   // null = the packaged brand.json colours
-  brandLogo: string            // file name of an uploaded logo in <folder>/brand ('' = packaged logo)
   watermarkOrg: boolean        // watermark starts with "<orgName> internal"
   toured: boolean
-  tourVersion: string          // app version whose tour this user has seen ('' = never)
-  seenVersion: string          // app version whose "What's new" this user has seen
-  uiVersion: number            // 2 = light theme became the default (v1.2)
-  weeklyGoal: number           // recordings per week the user aims for (0 = no goal)
+  tourVersion: string
+  seenVersion: string
+  uiVersion: number
+  weeklyGoal: number
   celebrated: boolean
   countdown: boolean
   theme: 'dark' | 'light'
   view: 'grid' | 'list'
 }
 
-export type AuditAction = 'recorded' | 'uploaded' | 'shared' | 'deleted' | 'settings changed' | 'downloaded' | 'edited' | 'cleanup' | 'repaired' | 'opened'
+export type AuditAction = 'recorded' | 'saved' | 'shared' | 'settings changed' | 'downloaded' | 'device copy cleared' | 'opened' | 'verified' | 'labelled' | 'note added' | 'certificate' | 'requested' | 'storage'
 export interface AuditEntry { at: string; action: AuditAction; user: string; userId: string; target: string; detail: string }

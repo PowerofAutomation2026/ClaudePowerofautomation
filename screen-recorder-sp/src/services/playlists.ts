@@ -1,14 +1,15 @@
 /**
- * Playlists: ordered lists of recordings. Kept per user in localStorage and, with OneDrive bound, in
- * `<folder>/playlists.json` so they follow the user to other devices (same pattern as settings.json).
+ * Playlists: ordered lists of recordings. Kept per user in localStorage and, with SharePoint bound, in
+ * `<Library>/<user>/_playlists.json`. Playlists are personal lists, NOT records: they may change.
  */
 import type { Playlist, Recording } from '../types'
 import { fmtDuration } from '../lib/format'
 import { log } from '../lib/oplog'
 import { lsGet, lsSet, onScopeChange } from '../lib/scope'
-import { cleanFolder, settingsStore } from '../lib/settings'
 import { createStore } from '../lib/store'
-import * as cloud from './cloud'
+import { userDir } from './cloudstate'
+import { currentLocation } from './location'
+import * as cloud from './sp'
 import { currentUserId } from './identity'
 
 const load = () => lsGet<Playlist[]>('playlists', [])
@@ -23,7 +24,9 @@ export async function hydratePlaylists(): Promise<void> {
   if (!cloud.cloudAvailable) return
   const uid = currentUserId()
   try {
-    const raw = await cloud.readByPath(`${cleanFolder(settingsStore.get().folder)}/playlists.json`)
+    const loc = currentLocation(), dir = userDir()
+    if (!loc || !dir) return
+    const raw = await cloud.readByPath(loc.site, `${dir}/_playlists.json`)
     if (uid !== currentUserId()) return
     const remote = raw == null ? [] : ((await cloud.toJson<{ playlists?: Playlist[]; deleted?: string[] }>(raw)).playlists ?? []).filter(valid)
     const byId = new Map<string, Playlist>(remote.map((p) => [p.id, p]))
@@ -32,8 +35,8 @@ export async function hydratePlaylists(): Promise<void> {
     applying = true; playlistStore.set([...byId.values()].filter((p) => !gone.has(p.id)).sort((a, b) => a.name.localeCompare(b.name))); applying = false
     lsSet('playlists', playlistStore.get())
     ready = true
-    log(`playlists: ${playlistStore.get().length} (OneDrive had ${remote.length})`)
-  } catch (e) { log(`playlists: could not be read from OneDrive - ${String((e as Error)?.message ?? e).slice(0, 140)}`) }
+    log(`playlists: ${playlistStore.get().length} (SharePoint had ${remote.length})`)
+  } catch (e) { log(`playlists: could not be read from SharePoint - ${String((e as Error)?.message ?? e).slice(0, 140)}`) }
 }
 playlistStore.subscribe(() => {
   if (applying) return
@@ -41,8 +44,10 @@ playlistStore.subscribe(() => {
   if (!ready || !cloud.cloudAvailable) return
   clearTimeout(timer)
   timer = setTimeout(() => {
-    const body = new Blob([JSON.stringify({ schema: 'video-recorder-playlists/1', ownerId: currentUserId(), updatedAt: new Date().toISOString(), playlists: playlistStore.get() })], { type: 'application/json' })
-    void cloud.writeByPath(cleanFolder(settingsStore.get().folder), 'playlists.json', body).then(() => log('playlists: saved to OneDrive'), (e) => log(`playlists: save failed - ${String((e as Error)?.message ?? e)}`))
+    const loc = currentLocation(), dir = userDir()
+    if (!loc || !dir) return
+    const body = JSON.stringify({ schema: 'screen-recorder-playlists/1', ownerId: currentUserId(), updatedAt: new Date().toISOString(), playlists: playlistStore.get() })
+    void cloud.writeHelper(loc.site, dir, '_playlists.json', body).then(() => log('playlists: saved to SharePoint'), (e) => log(`playlists: save failed - ${String((e as Error)?.message ?? e)}`))
   }, 1200)
 })
 

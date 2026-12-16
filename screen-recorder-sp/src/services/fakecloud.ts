@@ -1,38 +1,53 @@
 /**
- * DEV ONLY - a "fake OneDrive" for testing without a tenant (`npm run dev`, then open `/?fakecloud=1`).
- * The schema below mimics what `pac code add-data-source` generates, so operation discovery, parameter building,
- * binary bodies and response decoding run through the same code as in production. The files live in the memory of
- * the Vite dev server (see vite.config.ts), one store per user, so they survive a page reload - exactly what the
- * real OneDrive does. Never reachable in a production build.
+ * DEV ONLY - a "fake SharePoint" for testing without a tenant (`npm run dev`, then open `/?fakecloud=1`).
+ * The schema below mimics what `pac code add-data-source` generates for the SharePoint connector, so operation
+ * discovery, parameter building, binary bodies and response decoding run through the same code as in production.
+ * Sites, libraries and files live in the memory of the Vite dev server (see vite.config.ts) and are shared by all
+ * dev users - exactly like a real site. Never reachable in a production build.
+ *
+ * Variants: `?fakecloud=1` (default), `nohttp` (no "Send an HTTP request to SharePoint"), `noowner` (nobody may
+ * create a library), `strictfolders` (CreateFile does not create folders), `nolabel` (the retention label is refused).
+ * The schema also lists the connector's update / delete actions: the app must never call them, and the fake server
+ * records every attempt as a violation.
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const q = (name: string, required = false) => ({ name, in: 'query', required, type: 'string' })
-const id = { name: 'id', in: 'path', required: true, type: 'string' }
+const pth = (name: string) => ({ name, in: 'path', required: true, type: 'string' })
+const conn = pth('connectionId'), ds = pth('dataset'), id = pth('id')
 // Like the schema seen in the field, the body parameter carries NO `format: 'binary'`; connector.ts adds it.
-const bin: { name: string; in: string; required: boolean; type: string; format?: string } = { name: 'body', in: 'body', required: true, type: 'string' }
-const P = '/{connectionId}/datasets/default'
+const bin = () => ({ name: 'body', in: 'body', required: true, type: 'string' })
+const obj = (name: string) => ({ name, in: 'body', required: true, type: 'object' })
+const P = '/{connectionId}/datasets/{dataset}'
 
-export const FAKE_INFO: Record<string, any> = {
-  onedriveforbusiness: { apis: {
-    CreateFile: { path: `${P}/files`, method: 'POST', parameters: [q('folderPath', true), q('name', true), bin] },
-    UpdateFile: { path: `${P}/files/{id}`, method: 'PUT', parameters: [id, bin] },
-    GetFileMetadataByPath: { path: `${P}/GetFileByPath`, method: 'GET', parameters: [q('path', true)] },
-    GetFileContentByPath: { path: `${P}/GetFileContentByPath`, method: 'GET', parameters: [q('path', true), q('inferContentType')] },
-    GetFileContent: { path: `${P}/files/{id}/content`, method: 'GET', parameters: [id, q('inferContentType')] },
-    DeleteFile: { path: `${P}/files/{id}`, method: 'DELETE', parameters: [id] },
-    ListFolderV2: { path: `${P}/foldersV2/{id}`, method: 'GET', parameters: [id, q('skipToken')] },
-    ListRootFolderV2: { path: `${P}/foldersV2`, method: 'GET', parameters: [q('skipToken')] },
-    // V2 = Graph createLink: JSON body with lower-case values
-    CreateShareLinkV2: { path: '/{connectionId}/codeless/v1.0/me/drive/items/{id}/createLink', method: 'POST', parameters: [id, { name: 'body', in: 'body', required: true, type: 'object' }] },
-  } },
-  office365users: { apis: {
-    MyProfile_V2: { path: '/{connectionId}/codeless/v1.0/me', method: 'GET', parameters: [q('$select')] },
-  } },
-  office365: { apis: {
-    SendEmailV2: { path: '/{connectionId}/v2/Mail', method: 'POST', parameters: [{ name: 'emailMessage', in: 'body', required: true }] },
-    CalendarGetTables_V2: { path: '/{connectionId}/codeless/v1.0/me/calendars', method: 'GET', parameters: [] },
-    GetEventsCalendarViewV3: { path: '/{connectionId}/datasets/calendars/v3/tables/{calendarId}/calendarview', method: 'GET', parameters: [{ name: 'calendarId', in: 'path', required: true, type: 'string' }, q('startDateTimeUtc', true), q('endDateTimeUtc', true)] },
-  } },
+export function fakeInfo(variant: string): Record<string, any> {
+  const apis: Record<string, any> = {
+    GetDataSets: { path: '/{connectionId}/datasets', method: 'GET', parameters: [conn] },
+    GetAllTables: { path: `${P}/alltables`, method: 'GET', parameters: [conn, ds] },
+    CreateFile: { path: `${P}/files`, method: 'POST', parameters: [conn, ds, q('folderPath', true), q('name', true), q('queryParametersSingleEncoded'), bin()] },
+    GetFileContentByPath: { path: `${P}/GetFileContentByPath`, method: 'GET', parameters: [conn, ds, q('path', true), q('inferContentType'), q('queryParametersSingleEncoded')] },
+    GetFileContent: { path: `${P}/files/{id}/content`, method: 'GET', parameters: [conn, ds, id, q('inferContentType')] },
+    GetFileMetadataByPath: { path: `${P}/GetFileByPath`, method: 'GET', parameters: [conn, ds, q('path', true), q('queryParametersSingleEncoded')] },
+    GetFolderMetadataByPath: { path: `${P}/GetFolderByPath`, method: 'GET', parameters: [conn, ds, q('path', true), q('queryParametersSingleEncoded')] },
+    ListFolder: { path: `${P}/folders/{id}`, method: 'GET', parameters: [conn, ds, id] },
+    CreateSharingLink: { path: `${P}/tables/{table}/items/{id}/sharinglink`, method: 'POST', parameters: [conn, ds, pth('table'), id, obj('permission')] },
+    HttpRequest: { path: `${P}/httprequest`, method: 'POST', parameters: [conn, ds, obj('parameters')] },
+    // Present in the real connector. The app must never call these.
+    UpdateFile: { path: `${P}/files/{id}`, method: 'PUT', parameters: [conn, ds, id, bin()] },
+    DeleteFile: { path: `${P}/files/{id}`, method: 'DELETE', parameters: [conn, ds, id] },
+    MoveFileAsync: { path: `${P}/moveFileAsync`, method: 'POST', parameters: [conn, ds, obj('parameters')] },
+    DeleteItem: { path: `${P}/tables/{table}/items/{id}`, method: 'DELETE', parameters: [conn, ds, pth('table'), id] },
+    PatchFileItem: { path: `${P}/tables/{table}/items/{id}/patchfileitem`, method: 'PATCH', parameters: [conn, ds, pth('table'), id, obj('item')] },
+  }
+  if (variant === 'nohttp') delete apis.HttpRequest
+  return {
+    sharepointonline: { apis },
+    office365users: { apis: { MyProfile_V2: { path: '/{connectionId}/codeless/v1.0/me', method: 'GET', parameters: [conn, q('$select')] } } },
+    office365: { apis: {
+      SendEmailV2: { path: '/{connectionId}/v2/Mail', method: 'POST', parameters: [conn, { name: 'emailMessage', in: 'body', required: true }] },
+      CalendarGetTables_V2: { path: '/{connectionId}/codeless/v1.0/me/calendars', method: 'GET', parameters: [conn] },
+      GetEventsCalendarViewV3: { path: '/{connectionId}/datasets/calendars/v3/tables/{calendarId}/calendarview', method: 'GET', parameters: [conn, pth('calendarId'), q('startDateTimeUtc', true), q('endDateTimeUtc', true)] },
+    } },
+  }
 }
 
 let fakeUser = 'dev'

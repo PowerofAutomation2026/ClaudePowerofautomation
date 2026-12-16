@@ -1,8 +1,8 @@
 /**
  * Per-user isolation of everything local. Storage keys and the IndexedDB name carry the signed-in user's
- * object id (`vr-<objectId>`), so two people using the same browser profile never see each other's data.
+ * object id (`sr-<objectId>`), so two people using the same browser profile never see each other's data.
  */
-let scope = 'vr-anon'
+let scope = 'sr-anon'
 const subs = new Set<() => void>()
 
 export const scopeName = () => scope
@@ -11,7 +11,7 @@ export const sanitizeId = (id: string) => id.toLowerCase().replace(/[^a-z0-9._@-
 
 /** Switches every per-user store to another user. Subscribers (settings, audit, IndexedDB) reload themselves. */
 export function setScope(userId: string) {
-  const next = `vr-${sanitizeId(userId)}`
+  const next = `sr-${sanitizeId(userId)}`
   if (next === scope) return
   scope = next
   subs.forEach((f) => f())

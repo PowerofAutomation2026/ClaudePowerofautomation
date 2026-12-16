@@ -2,8 +2,10 @@ import { useMemo } from 'react'
 import { fmtDate, fmtSize } from '../lib/format'
 import { settingsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
-import { go, openRecording } from '../lib/ui'
-import { cloudAvailable } from '../services/cloud'
+import { applyPreset, PRESETS } from '../lib/presets'
+import { go, openRecording, openRequest } from '../lib/ui'
+import { locationStore } from '../services/location'
+import { cloudAvailable } from '../services/sp'
 import { libraryStore, userStore } from '../services/library'
 import { canScreen } from '../services/recorder'
 import { Icon, type IconName } from '../components/Icon'
@@ -88,6 +90,7 @@ export function Dashboard() {
   const lib = useStore(libraryStore)
   const user = useStore(userStore)
   const brand = useStore(brandStore)
+  const loc = useStore(locationStore)
   const budgetGb = useStore(settingsStore).storageBudgetGb
   const stats = useMemo(() => {
     const items = lib.items
@@ -131,28 +134,38 @@ export function Dashboard() {
 
   return (
     <div className="page">
-      <section className="hero card">
+      <section className="hero card premium" data-testid="hero">
+        <div className="hero-glow" aria-hidden="true" />
         <div className="hero-text">
           {(brand.logo || brand.packaged.orgName) && <div className="hero-brand"><BrandLogo size={30} /><span>{fullName()}</span></div>}
           <h1>{hello}{first ? `, ${first}` : ''}</h1>
-          <p>{canScreen ? 'Record your camera, your screen, or both.' : 'Record with your camera or bring in a video.'} Recordings are saved to {cloudAvailable ? 'your OneDrive and kept on this device' : 'this device'}, ready to share.</p>
+          <p>{canScreen ? 'Record your screen in one click.' : 'Watch, share and verify your screen recordings here - recording itself needs a computer.'} {cloudAvailable ? (loc.loc ? <>Every recording is saved to <b>{loc.loc.siteTitle || 'SharePoint'}</b> as a permanent, verifiable record.</> : 'Every recording is saved to SharePoint as a permanent, verifiable record.') : 'Recordings are kept on this device (Local mode).'}</p>
           <div className="hero-actions">
-            <button className="btn primary xl" onClick={() => go('record')}><span className="rec-dot" />New recording</button>
-            <button className="btn xl" onClick={() => go('library')}><Icon name="library" />Open library</button>
+            {canScreen
+              ? <button className="btn primary xl hero-cta" onClick={() => go('record')}><span className="rec-dot" />New recording</button>
+              : <button className="btn primary xl hero-cta" onClick={() => go('library')}><Icon name="library" />Open library</button>}
+            {canScreen && <button className="btn xl on-hero" onClick={() => go('library')}><Icon name="library" />Open library</button>}
+            <button className="btn xl on-hero" onClick={() => openRequest(true)} data-testid="request-open"><Icon name="mail" />Request a recording</button>
             {canScreen && <span className="kbd-hint">Press <kbd>R</kbd> anywhere to start</span>}
           </div>
+          {canScreen && (
+            <div className="hero-presets" role="group" aria-label="Start with a preset">
+              {PRESETS.map((p) => <button key={p.id} className="hero-preset" data-testid={`hero-preset-${p.id}`} onClick={() => { applyPreset(p.id); go('record') }}><Icon name={p.icon} size={16} /><span><b>{p.label}</b><small>{p.hint}</small></span></button>)}
+            </div>
+          )}
         </div>
         <div className="hero-art" aria-hidden="true">
-          <div className="art-screen"><span /><span /><span /><div className="art-bubble"><Icon name="camera" size={22} /></div></div>
+          <div className="art-screen"><span /><span /><span /><div className="art-region" /><div className="art-rec"><i />REC</div></div>
+          <div className="art-seal"><Icon name="shield" size={20} /><span>Verified<small>SHA-256</small></span></div>
         </div>
       </section>
 
       <Rhythm dates={dates} minutes={stats.minutes} />
 
       <section className="tiles" aria-label="Statistics">
-        <Tile icon="film" tone="t-violet" label="Recordings" value={String(stats.count)} sub={stats.pending ? `${stats.pending} not in the cloud yet` : stats.count ? 'All accounted for' : 'Nothing recorded yet'} />
+        <Tile icon="film" tone="t-violet" label="Recordings" value={String(stats.count)} sub={stats.pending ? `${stats.pending} not in SharePoint yet` : stats.count ? 'All accounted for' : 'Nothing recorded yet'} />
         <Tile icon="clock" tone="t-cyan" label="Total minutes" value={mins >= 100 ? String(Math.round(mins)) : mins.toFixed(1)} sub={stats.count ? `${(mins / stats.count).toFixed(1)} min on average` : 'Across all recordings'} />
-        <Tile icon="cloud" tone="t-green" label={cloudAvailable ? 'Cloud storage used' : 'Storage used'} value={fmtSize(cloudAvailable ? stats.cloudBytes : stats.localBytes)} sub={cloudAvailable ? `${stats.cloudCount} in OneDrive · ${fmtSize(stats.localBytes)} on this device` : 'On this device (Local mode)'} />
+        <Tile icon="cloud" tone="t-green" label={cloudAvailable ? 'In SharePoint' : 'Storage used'} value={fmtSize(cloudAvailable ? stats.cloudBytes : stats.localBytes)} sub={cloudAvailable ? `${stats.cloudCount} permanent record${stats.cloudCount === 1 ? '' : 's'} · ${fmtSize(stats.localBytes)} cached on this device` : 'On this device (Local mode)'} />
         <Tile icon="calendar" tone="t-amber" label="This week" value={String(stats.week)} sub="Recorded in the last 7 days" />
       </section>
 
@@ -180,7 +193,7 @@ export function Dashboard() {
           <div>
             <div className="card-head"><h2>Storage</h2><span className="hint">{fmtSize(usedBytes)} of {budgetGb} GB</span></div>
             <div className={`gauge${usedPct > 90 ? ' hot' : ''}`} role="img" aria-label={`${usedPct.toFixed(0)} percent of the storage budget used`}><i style={{ width: `${Math.max(usedBytes ? 1.5 : 0, usedPct)}%` }} /></div>
-            <p className="hint">{cloudAvailable ? 'Video Recorder files in your OneDrive, against the budget set in Settings.' : 'Recordings kept in this browser, against the budget set in Settings.'}</p>
+            <p className="hint">{cloudAvailable ? 'Your recordings in SharePoint, against the guide value set in Settings.' : 'Recordings kept in this browser, against the budget set in Settings.'}</p>
           </div>
           <div>
             <div className="card-head"><h2>Top tags</h2></div>
@@ -197,8 +210,8 @@ export function Dashboard() {
         {lib.loading || (lib.syncing && lib.items.length === 0) ? (
           <div className="recent-grid">{[0, 1, 2].map((i) => <div key={i} className="rec-card"><div className="thumb skeleton" /><div className="sk-line skeleton" /><div className="sk-line short skeleton" /></div>)}</div>
         ) : recent.length === 0 ? (
-          <Empty icon="film" title="No recordings yet" text="Your latest recordings will show up here. The first one takes about ten seconds.">
-            <button className="btn primary" onClick={() => go('record')}><span className="rec-dot" />Record now</button>
+          <Empty icon="film" title="No recordings yet" text={canScreen ? 'Your latest recordings will show up here. The first one takes about ten seconds.' : 'Your latest recordings will show up here once you record on a computer.'}>
+            {canScreen && <button className="btn primary" onClick={() => go('record')}><span className="rec-dot" />Record now</button>}
           </Empty>
         ) : (
           <div className="recent-grid">

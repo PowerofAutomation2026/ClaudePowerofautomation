@@ -1,24 +1,24 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Settings } from '../types'
-import { audit, auditStore, clearAudit, exportAuditCsv } from '../lib/audit'
-import { fmtDate } from '../lib/format'
-import { cleanFolder, DEFAULT_SETTINGS, settingsStore } from '../lib/settings'
+import { audit, auditStore, exportAuditCsv } from '../lib/audit'
+import { fmtDate, fmtSize } from '../lib/format'
+import { settingsStore } from '../lib/settings'
+import { openFolderInSharePoint } from '../lib/spUrl'
 import { useStore } from '../lib/store'
-import { CleanupAssistant } from '../components/CleanupAssistant'
 import { toast } from '../lib/toast'
 import { confirmAsk } from '../lib/ui'
-import { cloudAvailable } from '../services/cloud'
-import { bound } from '../services/connector'
-import { libraryStore, refreshLibrary, retentionCleanup, userStore } from '../services/library'
+import { userDir } from '../services/cloudstate'
+import { dropLocalCopy, libraryStore, refreshLibrary, retentionCleanup, userStore } from '../services/library'
+import { forgetLocation, locationStore, presetSite, retentionLabel } from '../services/location'
+import { cloudAvailable, restAvailable } from '../services/sp'
 import { Icon } from '../components/Icon'
 import { Empty, Switch } from '../components/common'
 import { BrandLogo, BrandName } from '../components/Brand'
-import { brandColors, brandStore, contrast, fullName, isHex, onColor, orgName, type BrandColors } from '../lib/brand'
-import { removeBrandLogo, uploadBrandLogo } from '../services/brandcloud'
+import { brandColors, brandStore, contrast, fullName, isHex, logoIsPlaceholder, onColor, orgName, type BrandColors } from '../lib/brand'
 
 const LABELS: Partial<Record<keyof Settings, string>> = {
-  folder: 'OneDrive folder', keepLocal: 'Keep local copy', retentionDays: 'Local retention (days)', maxUploadMb: 'Max upload size (MB)', requireConsent: 'Require recording consent',
-  watermark: 'Burn-in watermark', watermarkOrg: 'Watermark organisation prefix', shareScope: 'Share-link scope', defaultSharing: 'Default sharing', displayName: 'Display name', storageBudgetGb: 'Storage budget (GB)', maxMinutes: 'Max length (min)', countdown: 'Countdown',
+  keepLocal: 'Keep a copy on this device', retentionDays: 'Device copy retention (days)', maxUploadMb: 'Max upload size (MB)', requireConsent: 'Require recording consent',
+  watermark: 'Burn-in watermark', watermarkOrg: 'Watermark organisation prefix', displayName: 'Display name', storageBudgetGb: 'Storage budget (GB)', maxMinutes: 'Max length (min)', countdown: 'Countdown',
 }
 
 function change<K extends keyof Settings>(key: K, value: Settings[K]) {
@@ -41,8 +41,6 @@ const COLOR_LABELS: Record<keyof BrandColors, string> = { primary: 'Primary', pr
 function Branding() {
   const s = useStore(settingsStore)
   const b = useStore(brandStore)
-  const [busy, setBusy] = useState(false)
-  const file = useRef<HTMLInputElement>(null)
   const c = brandColors()
   const custom = !!s.brandColors
   const setColor = (k: keyof BrandColors, v: string) => {
@@ -50,18 +48,11 @@ function Branding() {
     settingsStore.set((x) => ({ ...x, brandColors: { ...c, [k]: v } }))
   }
   const resetColors = () => { if (!custom) return; settingsStore.set((x) => ({ ...x, brandColors: null })); audit('settings changed', 'Brand colours', 'reset to the packaged defaults'); toast('Colours reset to the packaged defaults', 'ok') }
-  const upload = async (f: File | undefined) => {
-    if (!f) return
-    setBusy(true)
-    try { toast(`Logo saved to ${await uploadBrandLogo(f)}`, 'ok') }
-    catch (e) { toast(String((e as Error)?.message ?? e), 'err') }
-    finally { setBusy(false) }
-  }
   const on = c ? onColor(c.primary, c.primaryDark) : '#ffffff'
   const ratio = c ? Math.min(contrast(on, c.primary), contrast(on, c.primaryDark)) : 0
   return (
     <section className="card">
-      <div className="card-head"><h2><Icon name="sparkle" />Branding</h2><span className="hint">{b.source}{b.uploaded ? ' + your uploaded logo' : ''}{custom ? ' + your colours' : ''}</span></div>
+      <div className="card-head"><h2><Icon name="sparkle" />Branding</h2><span className="hint">{b.source}{custom ? ' + your colours' : ''}</span></div>
       <div className="brand-preview" aria-label="Brand preview">
         <BrandLogo size={44} /><BrandName />
         <span className="grow" />
@@ -72,12 +63,7 @@ function Branding() {
       <div className="field-pair pad-top">
         <div className="field">
           <span className="label">Logo</span>
-          <div className="row gap6 wrap">
-            <input ref={file} type="file" accept=".svg,.png,.jpg,.jpeg,.webp,image/svg+xml,image/png,image/jpeg,image/webp" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; void upload(f) }} />
-            <button className="btn" onClick={() => file.current?.click()} disabled={busy}><Icon name="upload" />{busy ? 'Saving…' : 'Upload logo'}</button>
-            {b.uploaded && <button className="btn" onClick={() => { removeBrandLogo(); toast('Using the packaged logo again', 'ok') }}>Use packaged logo</button>}
-          </div>
-          <span className="hint">Use your organisation's official, brand-approved logo file (SVG or PNG, up to 400 KB). {cloudAvailable ? 'It is stored in your own OneDrive under <folder>/brand and replaces the packaged logo for you.' : 'Local mode: it is kept in this browser.'} To change it for everyone, replace the files in <code>src/brand</code> and redeploy (they are compiled into the app).</span>
+          <span className="hint">{logoIsPlaceholder() ? 'A neutral placeholder logo is packaged. ' : ''}To use your organisation's official, brand-approved logo, replace <code>src/brand/logo.svg</code> and <code>src/brand/logo-mark.svg</code> (or run the deploy script with <code>-LogoPath</code>) and redeploy - the files are compiled into the app.</span>
         </div>
         <div className="field">
           <div className="row between"><span className="label">Colours</span><button className="btn sm" onClick={resetColors} disabled={!custom}>Reset to packaged defaults</button></div>
@@ -91,94 +77,103 @@ function Branding() {
           <span className="hint">Take the exact values from your brand guidelines; the packaged ones are approximations.</span>
         </div>
       </div>
-      {orgName() && <Switch label={`Start the watermark with "${orgName()} internal"`} hint={`Burned-in text becomes "${orgName()} internal · your name · date and time". Needs "Burn-in watermark" to be on.`} checked={s.watermarkOrg} disabled={!s.watermark} onChange={(v) => change('watermarkOrg', v)} />}
       <p className="hint">Shown as "{fullName()}" in the navigation, the dashboard, the first-run tour, the capture pop-out, share emails and the browser title.</p>
+    </section>
+  )
+}
+
+/** Where recordings go, and the copies cached on this device. */
+function Storage() {
+  const s = useStore(settingsStore)
+  const lib = useStore(libraryStore)
+  const loc = useStore(locationStore)
+  const cached = lib.items.filter((r) => r.hasLocal && r.status === 'cloud')
+  const cachedBytes = cached.reduce((n, r) => n + r.size, 0)
+  const dir = userDir()
+  const changeLocation = async () => {
+    if (!(await confirmAsk({ title: 'Save new recordings somewhere else?', message: 'Recordings that are already saved stay where they are - they are permanent records. Only new recordings go to the place you choose next, and your library then shows the recordings of that place.', confirmLabel: 'Choose another place' }))) return
+    forgetLocation()
+  }
+  const clearCache = async () => {
+    if (!cached.length) { toast('No device copies to clear.', 'info'); return }
+    if (!(await confirmAsk({ title: `Clear ${cached.length} device cop${cached.length === 1 ? 'y' : 'ies'}?`, message: `This frees ${fmtSize(cachedBytes)} in this browser. The records themselves stay in SharePoint untouched and are fetched again when you play them.`, confirmLabel: 'Clear device copies' }))) return
+    let n = 0
+    for (const r of cached) if (await dropLocalCopy(r.id)) n++
+    toast(`${n} device cop${n === 1 ? 'y' : 'ies'} cleared - the records stay in SharePoint`, 'ok')
+  }
+  const cleanup = async () => { const n = await retentionCleanup(); toast(n ? `Cleared ${n} device cop${n === 1 ? 'y' : 'ies'} (records stay in SharePoint)` : 'Nothing to clear', 'ok') }
+  return (
+    <section className="card" data-testid="storage-card">
+      <div className="card-head"><h2><Icon name="site" />Storage</h2><span className={`pill mode-${lib.mode}`}>{lib.mode === 'cloud' ? (lib.syncing ? 'Syncing…' : 'Saved to SharePoint') : lib.mode === 'setup' ? 'Choose where to save' : lib.mode === 'offline' ? 'SharePoint unreachable' : lib.mode === 'error' ? 'SharePoint problem' : 'Local mode'}</span></div>
+      {!cloudAvailable && <p className="note"><Icon name="info" size={15} />Local mode: the SharePoint connector is not part of this build, so recordings are kept in this browser only. Deploy with Deploy.cmd to save to SharePoint.</p>}
+      {(lib.mode === 'offline' || lib.mode === 'error') && <p className="note err"><Icon name="alert" size={15} /><span>{lib.cloudError} <button className="link" onClick={() => void refreshLibrary(true)}>Try again</button></span></p>}
+      {cloudAvailable && (
+        <div className="where" data-testid="where">
+          {loc.loc ? <>
+            <dl className="facts">
+              <div><dt>Site</dt><dd><a href={loc.loc.site} target="_blank" rel="noreferrer">{loc.loc.siteTitle || loc.loc.site}</a><small className="hint block mono">{loc.loc.site}</small></dd></div>
+              <div><dt>Library</dt><dd>{loc.loc.library}</dd></div>
+              {dir && <div><dt>Your folder</dt><dd className="mono small">{dir}/&lt;year&gt;/&lt;month&gt;</dd></div>}
+              <div><dt>Chosen</dt><dd>{loc.loc.source === 'preset' ? 'by your administrator (fixed)' : loc.loc.source === 'found' ? 'found automatically' : 'by you'}</dd></div>
+              {retentionLabel && <div><dt>Retention label</dt><dd>{retentionLabel} <small className="hint">(applied after each upload, best effort)</small></dd></div>}
+            </dl>
+            <div className="row gap6 wrap">
+              {dir && <a className="btn sm" href={openFolderInSharePoint(loc.loc.site, `${dir}/x`)} target="_blank" rel="noreferrer"><Icon name="folderOpen" size={14} />Open my folder in SharePoint</a>}
+              {!presetSite && <button className="btn sm" onClick={() => void changeLocation()} data-testid="change-location"><Icon name="refresh" size={14} />Change…</button>}
+            </div>
+          </> : <p className="note"><Icon name="info" size={15} /><span>{loc.status === 'checking' ? 'Looking for the place where recordings are saved…' : loc.error || 'No place to save has been chosen yet.'} {loc.status !== 'checking' && !presetSite && <button className="link" onClick={forgetLocation}>Choose now</button>}</span></p>}
+          <p className="note"><Icon name="lock" size={15} /><span>Saved recordings are permanent records. This app has no way to change, rename or delete them. Retention and deletion are governed by your organisation in Microsoft Purview and by the permissions of the SharePoint library.{!restAvailable ? ' ("Send an HTTP request to SharePoint" is not available in this build: creating a library, retention labels and sharing links are limited.)' : ''}</span></p>
+        </div>
+      )}
+      <h3 className="side-h"><Icon name="device" size={16} />Copies on this device (cache)</h3>
+      <p className="hint">For fast playback the browser keeps a copy of your recordings. These are caches, not records - clearing them never touches SharePoint. {cached.length} cop{cached.length === 1 ? 'y' : 'ies'}, {fmtSize(cachedBytes)}.</p>
+      <Switch label="Keep a copy on this device after saving" hint="Off = the device copy is cleared as soon as the recording is safely in SharePoint." checked={s.keepLocal} onChange={(v) => change('keepLocal', v)} />
+      <div className="field-pair">
+        <div className="field">
+          <label htmlFor="ret">Clear device copies after</label>
+          <span className="unit-input"><CommitInput id="ret" type="number" min={0} max={3650} value={s.retentionDays} onCommit={(v) => change('retentionDays', clampInt(v, 0, 3650, s.retentionDays))} /><span>days</span></span>
+          <span className="hint">Only copies of recordings that are in SharePoint. 0 = never.</span>
+        </div>
+        <div className="field">
+          <label htmlFor="maxup">Maximum upload size</label>
+          <span className="unit-input"><CommitInput id="maxup" type="number" min={1} max={2000} value={s.maxUploadMb} onCommit={(v) => change('maxUploadMb', clampInt(v, 1, 2000, s.maxUploadMb))} /><span>MB</span></span>
+          <span className="hint">Larger recordings stay on this device. Connector uploads become unreliable well above 100 MB.</span>
+        </div>
+      </div>
+      <div className="field">
+        <label htmlFor="budget">Storage guide value</label>
+        <span className="unit-input"><CommitInput id="budget" type="number" min={1} max={1024} value={s.storageBudgetGb} onCommit={(v) => change('storageBudgetGb', clampInt(v, 1, 1024, s.storageBudgetGb))} /><span>GB</span></span>
+        <span className="hint">Only used for the bar on the dashboard.</span>
+      </div>
+      <div className="row gap6 wrap"><button className="btn" onClick={() => void clearCache()} data-testid="clear-cache"><Icon name="device" />Clear device copies now</button><button className="btn" onClick={() => void cleanup()}>Apply the day limit now</button></div>
     </section>
   )
 }
 
 export function SettingsPage() {
   const s = useStore(settingsStore)
-  const lib = useStore(libraryStore)
   const user = useStore(userStore)
   const log = useStore(auditStore)
   const [showAll, setShowAll] = useState(false)
   const rows = showAll ? log : log.slice(0, 12)
 
-  const setFolder = (v: string) => {
-    const next = cleanFolder(v)
-    if (next === s.folder) return
-    change('folder', next)
-    if (cloudAvailable) void refreshLibrary()
-    toast(`New recordings will be saved to ${next}. Existing recordings stay where they are.`, 'info')
-  }
-  const cleanup = async () => { const n = await retentionCleanup(); toast(n ? `Removed ${n} local cop${n === 1 ? 'y' : 'ies'} (cloud copies kept)` : 'Nothing to clean up', 'ok') }
-  const wipeLog = async () => {
-    if (await confirmAsk({ title: 'Clear the audit log?', message: 'All of your audit entries will be removed. Export a CSV first if you need a record.', confirmLabel: 'Clear log', danger: true })) clearAudit()
-  }
-
   return (
     <div className="page">
       <div className="settings-grid">
-        <section className="card">
-          <div className="card-head"><h2><Icon name="cloud" />Storage</h2><span className={`pill mode-${lib.mode}`}>{lib.mode === 'cloud' ? (lib.syncing ? 'Syncing…' : 'Synced with your OneDrive') : lib.mode === 'offline' ? 'OneDrive unreachable' : lib.mode === 'error' ? 'Sync error' : 'Local mode'}</span></div>
-          {!cloudAvailable && <p className="note"><Icon name="info" size={15} />Local mode: no OneDrive connection is bound, so recordings are kept in this browser only. Deploy with Deploy.cmd to enable cloud storage.</p>}
-          {(lib.mode === 'offline' || lib.mode === 'error') && <p className="note err"><Icon name="alert" size={15} /><span>{lib.cloudError} <button className="link" onClick={() => void refreshLibrary(true)}>Try again</button></span></p>}
-          {cloudAvailable && <p className="note"><Icon name="shield" size={15} />Your OneDrive is the source of truth: recordings, these settings and the audit log are stored in your own OneDrive folder (through your own connection) and come back after a refresh or on another device. Nobody else sees them unless you share a link.{lib.lastSync ? ` Last synced ${fmtDate(lib.lastSync)}.` : ''}</p>}
-          <div className="field">
-            <label htmlFor="folder">OneDrive folder path</label>
-            <CommitInput id="folder" value={s.folder} onCommit={setFolder} placeholder={DEFAULT_SETTINGS.folder} />
-            <span className="hint">Each recording is stored as <code>&lt;id&gt;.webm/.mp4</code> plus a small <code>&lt;id&gt;.json</code> with its details. The folder is created automatically.</span>
-          </div>
-          <div className="field">
-            <label htmlFor="budget">Storage budget</label>
-            <span className="unit-input"><CommitInput id="budget" type="number" min={1} max={1024} value={s.storageBudgetGb} onCommit={(v) => change('storageBudgetGb', clampInt(v, 1, 1024, s.storageBudgetGb))} /><span>GB</span></span>
-            <span className="hint">Only used for the "storage used" bar on the dashboard. Nothing is deleted when you go over it.</span>
-          </div>
-          <Switch label="Keep a local copy after upload" hint="Faster playback and a safety net. Off = the local copy is removed once the upload succeeds." checked={s.keepLocal} onChange={(v) => change('keepLocal', v)} />
-          <div className="field-pair">
-            <div className="field">
-              <label htmlFor="ret">Local retention</label>
-              <span className="unit-input"><CommitInput id="ret" type="number" min={0} max={3650} value={s.retentionDays} onCommit={(v) => change('retentionDays', clampInt(v, 0, 3650, s.retentionDays))} /><span>days</span></span>
-              <span className="hint">Local copies that are already in the cloud are removed after this time. 0 = never.</span>
-            </div>
-            <div className="field">
-              <label htmlFor="maxup">Maximum upload size</label>
-              <span className="unit-input"><CommitInput id="maxup" type="number" min={1} max={2000} value={s.maxUploadMb} onCommit={(v) => change('maxUploadMb', clampInt(v, 1, 2000, s.maxUploadMb))} /><span>MB</span></span>
-              <span className="hint">Larger recordings stay on this device. Connector uploads become unreliable well above 100 MB.</span>
-            </div>
-          </div>
-          <div className="row"><button className="btn" onClick={cleanup}><Icon name="trash" />Run cleanup now</button></div>
-          <CleanupAssistant />
-        </section>
-
+        <Storage />
         <section className="card">
           <div className="card-head"><h2><Icon name="shield" />Security</h2></div>
           <Switch label="Require recording consent" hint="A confirmation box must be ticked before every recording can start." checked={s.requireConsent} onChange={(v) => change('requireConsent', v)} />
           <Switch label="Burn-in watermark" hint="Your name and the date and time are drawn into every frame. Cannot be removed afterwards." checked={s.watermark} onChange={(v) => change('watermark', v)} />
+          {orgName() && <Switch label={`Start the watermark with "${orgName()} internal"`} hint={`Burned-in text becomes "${orgName()} internal · your name · date and time".`} checked={s.watermarkOrg} disabled={!s.watermark} onChange={(v) => change('watermarkOrg', v)} />}
           {!user.name && (
             <div className="field">
               <label htmlFor="dn">Your display name</label>
               <CommitInput id="dn" value={s.displayName} onCommit={(v) => change('displayName', v.trim().slice(0, 60))} placeholder="Used for the watermark and as the owner" />
             </div>
           )}
-          <div className="field">
-            <span className="label" id="ds-l">Default sharing for new recordings</span>
-            <div className="seg" role="radiogroup" aria-labelledby="ds-l">
-              <button role="radio" aria-checked={s.defaultSharing === 'private'} className={s.defaultSharing === 'private' ? 'on' : ''} onClick={() => change('defaultSharing', 'private')}>Private</button>
-              <button role="radio" aria-checked={s.defaultSharing === 'org'} className={s.defaultSharing === 'org' ? 'on' : ''} onClick={() => change('defaultSharing', 'org')}>People in my organization with the link</button>
-            </div>
-          </div>
-          <div className="field">
-            <label htmlFor="scope">Share-link scope</label>
-            <select id="scope" className="input select" value={s.shareScope} onChange={(e) => change('shareScope', e.target.value as Settings['shareScope'])}>
-              <option value="Organization">Organization - sign-in required (recommended)</option>
-              <option value="Anonymous">Anyone with the link - no sign-in</option>
-            </select>
-            {s.shareScope === 'Anonymous'
-              ? <p className="note err"><Icon name="alert" size={15} />Anyone who gets the link can watch without signing in. Your tenant may block this kind of link.</p>
-              : <span className="hint">Links are created by OneDrive in your name; your organization's sharing policies apply.{cloudAvailable && !bound('shareLink') ? ' (The share-link operation is not available in this deployment.)' : ''}</span>}
-          </div>
+          <p className="note"><Icon name="users" size={15} /><span>Everything runs with <b>your own</b> SharePoint connection - never a shared or service account. You see only the recordings in your own folder; what other people can open in SharePoint is decided by the library's permissions.</span></p>
+          <p className="note"><Icon name="shield" size={15} /><span>Every recording is sealed with a SHA-256 fingerprint when it is saved. The player re-checks it on every playback, and the record certificate prints it.</span></p>
         </section>
       </div>
 
@@ -188,12 +183,11 @@ export function SettingsPage() {
         <div className="card-head">
           <h2><Icon name="list" />Audit log</h2>
           <div className="row gap6">
-            <span className="hint">{log.length} entr{log.length === 1 ? 'y' : 'ies'}{cloudAvailable ? ' · kept in your OneDrive' : ' · stored in this browser'}</span>
+            <span className="hint">{log.length} entr{log.length === 1 ? 'y' : 'ies'}{cloudAvailable ? ' · append-only files in your SharePoint folder (_audit)' : ' · stored in this browser'}</span>
             <button className="btn sm" onClick={exportAuditCsv} disabled={!log.length}><Icon name="download" size={14} />Export CSV</button>
-            <button className="btn sm danger-ghost" onClick={wipeLog} disabled={!log.length}>Clear</button>
           </div>
         </div>
-        {log.length === 0 ? <Empty icon="shield" title="No activity yet" text="Recording, uploading, sharing, deleting and settings changes are logged here." /> : (
+        {log.length === 0 ? <Empty icon="shield" title="No activity yet" text="Recording, saving, sharing, verifying and settings changes are logged here. The log can only grow." /> : (
           <div className="table-wrap">
             <table className="table compact">
               <thead><tr><th>When</th><th>Action</th><th>User</th><th>Recording / setting</th><th>Detail</th></tr></thead>

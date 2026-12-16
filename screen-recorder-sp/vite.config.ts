@@ -5,104 +5,187 @@ import { readFileSync } from 'node:fs'
 import pkg from './package.json' with { type: 'json' }
 
 /**
- * DEV ONLY: in-memory "fake OneDrive" behind POST /__fakecloud (used by `/?fakecloud=1`, see src/services/fakecloud.ts).
- * One file store per user; lives as long as the dev server, so it survives page reloads. Not part of any build.
+ * DEV ONLY: in-memory "fake SharePoint" behind POST /__fakecloud (used by `/?fakecloud=1`, see src/services/fakecloud.ts).
+ * Sites, libraries and files are shared by all dev users and live as long as the dev server. Not part of any build.
+ * It REFUSES and RECORDS anything that would change or remove an existing file (`violations` in the GET dump),
+ * except overwriting helper files whose name starts with "_" through Files/add.
  */
 function fakeCloud(): Plugin {
-  interface F { id: string; path: string; b64: string; modified: string }
-  const stores = new Map<string, Map<string, F>>()     // user -> lower-case path -> file
-  let seq = 1
-  const mails: unknown[] = []
+  interface F { id: string; site: string; path: string; b64: string; modified: string; itemId: number; label?: string; by: string; versions: number }
+  interface Lib { title: string; id: string; path: string }
+  interface SiteT { url: string; title: string; owner: boolean; libs: Lib[] }
+  const HOST = 'https://contoso.sharepoint.com'
+  let sites: SiteT[] = []
+  let files = new Map<string, F>()        // lower "site|path" -> file
+  let folders = new Set<string>()         // lower "site|path"
+  let seq = 1, libSeq = 1
+  const mails: unknown[] = [], calls: string[] = [], violations: string[] = []
   const norm = (p: string) => '/' + String(p ?? '').split('/').filter(Boolean).join('/')
-  const guid = (f: F) => `4f6b1c2d-0a1b-4c3d-9e8f-${f.id.replace(/\D/g, '').padStart(12, '0')}`
-  const seg = (user: string) => `${user}_contoso_com`
-  const host = 'https://contoso-my.sharepoint.com'
-  const meta = (f: F) => ({ ETag: `"{${guid(f).toUpperCase()}},1"`, Id: f.id, Name: f.path.split('/').pop(), DisplayName: f.path.split('/').pop(), Path: f.path, Size: Buffer.from(f.b64, 'base64').length, LastModified: f.modified, IsFolder: false })
-  const folderMeta = (p: string) => ({ Id: `dir:${p}`, Name: p.split('/').pop() ?? '', Path: p, Size: 0, LastModified: '', IsFolder: true })
-  const fail = (status: number, message: string) => ({ success: false, error: { status, message: JSON.stringify({ status, message }) } })
-  const children = (st: Map<string, F>, dir: string) => {
-    const base = dir === '/' ? '/' : dir + '/'
-    const out: unknown[] = []; const dirs = new Set<string>()
-    for (const f of st.values()) {
-      if (!f.path.toLowerCase().startsWith(base.toLowerCase())) continue
-      const rest = f.path.slice(base.length)
-      if (!rest.includes('/')) out.push(meta(f))
-      else { const d = rest.split('/')[0]; if (!dirs.has(d.toLowerCase())) { dirs.add(d.toLowerCase()); out.push(folderMeta(base + d)) } }
-    }
-    return out
+  const key = (site: string, path: string) => `${site}|${norm(path)}`.toLowerCase()
+  const addLib = (s: SiteT, title: string): Lib => { const l = { title, id: `0000${libSeq++}-aaaa-bbbb-cccc-00000000${String(libSeq).padStart(4, '0')}`, path: `/${title === 'Documents' ? 'Shared Documents' : title}` }; s.libs.push(l); folders.add(key(s.url, l.path)); return l }
+  const reset = () => {
+    files = new Map(); folders = new Set(); seq = 1; libSeq = 1; mails.length = 0; calls.length = 0; violations.length = 0
+    sites = [
+      { url: `${HOST}/sites/Compliance`, title: 'Compliance Hub', owner: true, libs: [] },
+      { url: `${HOST}/sites/Engineering`, title: 'Engineering', owner: false, libs: [] },
+      { url: `${HOST}/sites/TeamAlpha`, title: 'Team Alpha', owner: true, libs: [] },
+    ]
+    for (const s of sites) addLib(s, 'Documents')
   }
+  reset()
+  const sitePath = (s: SiteT) => new URL(s.url).pathname
+  const siteOf = (url: unknown) => sites.find((s) => s.url.toLowerCase() === String(url ?? '').replace(/\/+$/, '').toLowerCase())
+  const libOfPath = (s: SiteT, path: string) => s.libs.find((l) => (norm(path) + '/').toLowerCase().startsWith(l.path.toLowerCase() + '/'))
+  const size = (f: F) => Buffer.from(f.b64, 'base64').length
+  const fileId = (f: F) => encodeURIComponent(f.path)
+  const meta = (f: F) => ({ ItemId: f.itemId, Id: fileId(f), Name: f.path.split('/').pop(), DisplayName: f.path.split('/').pop(), Path: f.path, LastModified: f.modified, Size: size(f), MediaType: 'application/octet-stream', IsFolder: false, ETag: `"{${f.id}},${f.versions}"` })
+  const fail = (status: number, message: string) => ({ success: false, error: { status, message: JSON.stringify({ status, message }) } })
+  const ok = (data: unknown) => ({ success: true, data })
+  const mkdirs = (s: SiteT, dir: string) => { const seg = norm(dir).split('/').filter(Boolean); for (let i = 1; i <= seg.length; i++) folders.add(key(s.url, '/' + seg.slice(0, i).join('/'))) }
+  const children = (s: SiteT, dir: string) => {
+    const base = norm(dir).toLowerCase() + '/', pre = `${s.url}|`.toLowerCase()
+    const fs = [...files.values()].filter((f) => f.site === s.url && f.path.toLowerCase().startsWith(base) && !f.path.slice(base.length).includes('/'))
+    const ds = [...folders].filter((k) => k.startsWith(pre + base) && !k.slice((pre + base).length).includes('/')).map((k) => k.slice((pre + base).length))
+    return { fs, ds }
+  }
+  const put = (s: SiteT, path: string, b64: string, user: string): F => {
+    const k = key(s.url, path), old = files.get(k)
+    const f: F = old ? { ...old, b64, modified: new Date().toISOString(), versions: old.versions + 1 } : { id: `f${seq}`, site: s.url, path: norm(path), b64, modified: new Date().toISOString(), itemId: seq++, by: user, versions: 1 }
+    files.set(k, f); return f
+  }
+  const unq = (x: string) => decodeURIComponent(x).replace(/''/g, "'")
+
+  function restCall(s: SiteT, variant: string, user: string, p: { method?: string; uri?: string; headers?: Record<string, string>; body?: string }): unknown {
+    const method = String(p.method ?? '').toUpperCase(), uri = String(p.uri ?? ''), bare = uri.split('?')[0]
+    calls.push(`REST ${method} ${bare}`)
+    if (!['GET', 'POST'].includes(method) || Object.keys(p.headers ?? {}).some((h) => /^x-http-method$/i.test(h)) || /recycle|deleteobject|moveto/i.test(bare)) { violations.push(`REST ${method} ${uri}`); return fail(400, 'refused by the fake: destructive REST call') }
+    const body = (() => { try { return JSON.parse(String(p.body ?? 'null')) } catch { return null } })()
+    const sr = (rel: string) => sitePath(s) + rel
+    const fromSr = (x: string) => { const v = unq(x); return v.toLowerCase().startsWith(sitePath(s).toLowerCase()) ? v.slice(sitePath(s).length) : v }
+    const libJson = (l: Lib) => ({ Title: l.title, Id: l.id, BaseTemplate: 101, RootFolder: { ServerRelativeUrl: sr(l.path) } })
+    let m: RegExpExecArray | null
+    if (method === 'GET' && /^_api\/web$/i.test(bare)) return ok({ Title: s.title, Url: s.url })
+    if (method === 'GET' && /^_api\/web\/lists$/i.test(bare)) return ok({ value: s.libs.map(libJson) })
+    if (method === 'POST' && /^_api\/web\/lists$/i.test(bare)) {
+      if (!s.owner || variant === 'noowner') return fail(403, 'Access denied. You do not have permission to perform this action or access this resource.')
+      const title = String(body?.Title ?? '')
+      if (!title || body?.BaseTemplate !== 101) return fail(400, 'Invalid list definition')
+      if (s.libs.some((l) => l.title.toLowerCase() === title.toLowerCase())) return fail(500, 'A list, survey, discussion board, or document library with the specified title already exists in this Web site.')
+      return ok(libJson(addLib(s, title)))
+    }
+    if ((m = /^_api\/web\/lists\/getbytitle\('([^']*)'\)$/i.exec(bare)) && method === 'GET') { const l = s.libs.find((x) => x.title.toLowerCase() === unq(m![1]).toLowerCase()); return l ? ok(libJson(l)) : fail(404, `List '${unq(m[1])}' does not exist at site with URL '${s.url}'.`) }
+    if ((m = /^_api\/web\/lists\/getbytitle\('([^']*)'\)\/items\((\d+)\)\/(SetComplianceTag|ShareLink)$/i.exec(bare)) && method === 'POST') {
+      const l = s.libs.find((x) => x.title.toLowerCase() === unq(m![1]).toLowerCase())
+      const f = [...files.values()].find((x) => x.site === s.url && x.itemId === Number(m![2]))
+      if (!l || !f) return fail(404, 'Item does not exist. It may have been deleted by another user.')
+      if (/SetComplianceTag/i.test(m[3])) {
+        if (variant === 'nolabel') return fail(400, `The label '${String(body?.complianceTag)}' is not published to this location.`)
+        if (!body?.complianceTag) return fail(400, 'complianceTag is required')
+        f.label = String(body.complianceTag); return ok({})
+      }
+      const kind = Number(body?.request?.settings?.linkKind)
+      return ok({ sharingLinkInfo: { Url: `${HOST}/:v:/s${sitePath(s).replace('/sites', '')}/E${Buffer.from(f.id).toString('base64url')}?e=k${kind}` } })
+    }
+    if (method === 'POST' && /^_api\/web\/folders$/i.test(bare)) { const rel = fromSr(encodeURIComponent(String(body?.ServerRelativeUrl ?? ''))); if (!libOfPath(s, rel)) return fail(404, 'The library does not exist'); mkdirs(s, rel); return ok({ ServerRelativeUrl: sr(rel) }) }
+    if ((m = /^_api\/web\/GetFolderByServerRelativePath\(decodedurl='([^']*)'\)(\/Files\/add\(url='([^']*)',overwrite=true\))?$/i.exec(bare))) {
+      const rel = norm(fromSr(m[1]))
+      if (!folders.has(key(s.url, rel))) return fail(404, 'File Not Found. The folder does not exist.')
+      if (m[2]) {
+        if (method !== 'POST') return fail(405, 'POST expected')
+        const name = unq(m[3])
+        if (!name.startsWith('_')) { violations.push(`REST overwrite of a non-helper file: ${rel}/${name}`); return fail(400, 'refused by the fake: only helper files may be overwritten') }
+        const f = put(s, `${rel}/${name}`, Buffer.from(String(p.body ?? ''), 'utf8').toString('base64'), user)
+        return ok({ Name: name, Length: String(size(f)), ServerRelativeUrl: sr(f.path) })
+      }
+      const { fs, ds } = children(s, rel)
+      return ok({ Name: rel.split('/').pop(), Folders: ds.map((d) => ({ Name: d })), Files: fs.map((f) => ({ Name: f.path.split('/').pop(), Length: String(size(f)), TimeLastModified: f.modified })) })
+    }
+    if ((m = /^_api\/web\/GetFileByServerRelativePath\(decodedurl='([^']*)'\)$/i.exec(bare)) && method === 'GET') {
+      const f = files.get(key(s.url, fromSr(m[1])))
+      return f ? ok({ Name: f.path.split('/').pop(), Length: String(size(f)), TimeLastModified: f.modified, ListItemAllFields: { Id: f.itemId } }) : fail(404, 'File Not Found.')
+    }
+    return fail(400, `The fake SharePoint does not know ${method} ${bare}`)
+  }
+
   function run(user: string, variant: string, op: string, p: Record<string, any>): unknown {
-    let st = stores.get(user); if (!st) stores.set(user, (st = new Map()))
-    const byId = (i: string) => [...st!.values()].find((f) => f.id === i)
-    const noList = variant === 'nolist'
+    calls.push(op)
+    if (/delete|update|patch|move|copy/i.test(op)) { violations.push(`${op} ${JSON.stringify(p).slice(0, 200)}`); return fail(400, `refused by the fake: ${op} must never be called`) }
+    if (op === 'GetDataSets') return ok({ value: sites.map((s) => ({ Name: s.url, DisplayName: s.title })) })
+    if (op === 'MyProfile_V2') return ok({ id: user, displayName: user.charAt(0).toUpperCase() + user.slice(1) + ' Example', mail: `${user}@contoso.example`, userPrincipalName: `${user}@contoso.example` })
+    if (op === 'SendEmailV2') { mails.push({ user, ...(p.emailMessage ?? {}) }); return ok(undefined) }
+    if (op === 'CalendarGetTables_V2') return ok({ value: [{ name: 'cal-birthdays', displayName: 'Birthdays' }, { name: 'cal-default', displayName: 'Calendar' }] })
+    if (op === 'GetEventsCalendarViewV3') {
+      if (p.calendarId !== 'cal-default') return fail(404, `calendar ${p.calendarId} not found`)
+      const at = (h: number, m = 0) => { const d = new Date(); d.setHours(h, m, 0, 0); return d.toISOString().replace(/Z$/, '0000') }
+      return ok({ value: [
+        { subject: 'Quarterly business review', start: at(14), end: at(15), requiredAttendees: 'bob@contoso.example;carol@contoso.example;', optionalAttendees: 'dave@contoso.example', organizer: `${user}@contoso.example` },
+        { subject: 'Daily stand-up', start: at(9), end: at(9, 15), requiredAttendees: 'team@contoso.example', optionalAttendees: '', organizer: 'bob@contoso.example' },
+      ] })
+    }
+    const s = siteOf(p.dataset)
+    if (!s) return fail(404, `The site '${String(p.dataset)}' was not found or you do not have access to it.`)
     switch (op) {
+      case 'GetAllTables': return ok({ value: s.libs.map((l) => ({ Name: l.id, DisplayName: l.title })) })
       case 'CreateFile': {
-        const path = norm(`${p.folderPath}/${p.name}`)
-        if (st.has(path.toLowerCase())) return fail(400, 'A file with this name already exists (nameAlreadyExists)')
+        const dir = norm(p.folderPath), path = `${dir}/${p.name}`
+        if (!libOfPath(s, path)) return fail(404, `The library for '${dir}' does not exist on this site.`)
+        if (variant === 'strictfolders' && !folders.has(key(s.url, dir))) return fail(400, `The folder '${dir}' does not exist.`)
+        if (files.has(key(s.url, path))) return fail(400, `A file with the name ${path} already exists. It was last modified by ${user}.`)
         if (typeof p.body !== 'string') return fail(400, 'Request body is missing')
-        const f: F = { id: `fid-${seq++}`, path, b64: p.body, modified: new Date().toISOString() }
-        st.set(path.toLowerCase(), f)
-        return { success: true, data: meta(f) }
+        mkdirs(s, dir)
+        return ok(meta(put(s, path, p.body, user)))
       }
-      case 'UpdateFile': {
-        const f = byId(p.id); if (!f) return fail(404, 'itemNotFound')
-        if (typeof p.body !== 'string') return fail(400, 'Request body is missing')
-        f.b64 = p.body; f.modified = new Date().toISOString()
-        return { success: true, data: meta(f) }
+      case 'GetFileContentByPath': { const f = files.get(key(s.url, p.path)); return f ? { success: true, binary: true, data: f.b64 } : fail(404, 'File not found') }
+      case 'GetFileContent': { const f = [...files.values()].find((x) => x.site === s.url && fileId(x) === String(p.id)); return f ? { success: true, binary: true, data: f.b64 } : fail(404, 'File not found') }
+      case 'GetFileMetadataByPath': { const f = files.get(key(s.url, p.path)); return f ? ok(meta(f)) : fail(404, 'File not found') }
+      case 'GetFolderMetadataByPath': { const d = norm(p.path); return folders.has(key(s.url, d)) ? ok({ Id: encodeURIComponent(d), Name: d.split('/').pop(), Path: d, IsFolder: true }) : fail(404, 'Folder not found') }
+      case 'ListFolder': {
+        const d = norm(decodeURIComponent(String(p.id)))
+        if (!folders.has(key(s.url, d))) return fail(404, 'Folder not found')
+        const { fs, ds } = children(s, d)
+        return ok([...ds.map((n) => ({ Id: encodeURIComponent(`${d}/${n}`), Name: n, Path: `${d}/${n}`, IsFolder: true })), ...fs.map(meta)])
       }
-      case 'GetFileMetadataByPath': {
-        const path = norm(p.path); const f = st.get(path.toLowerCase())
-        if (f) return { success: true, data: meta(f) }
-        if (!noList && [...st.values()].some((x) => x.path.toLowerCase().startsWith(path.toLowerCase() + '/'))) return { success: true, data: folderMeta(path) }
-        return fail(404, 'itemNotFound')
+      case 'CreateSharingLink': {
+        const f = [...files.values()].find((x) => x.site === s.url && x.itemId === Number(p.id))
+        if (!f) return fail(404, 'Item not found')
+        const b = p.permission ?? {}
+        if (!['view', 'edit'].includes(b.type) || !['organization', 'anonymous'].includes(b.scope)) return fail(400, `invalidRequest: expected {type: view|edit, scope: organization|anonymous}, got ${JSON.stringify(b)}`)
+        if (b.scope === 'anonymous') return fail(403, 'accessDenied: sharing with anyone has been disabled by your administrator')
+        return ok({ link: { type: b.type, scope: b.scope, webUrl: `${HOST}/:v:/s${sitePath(s).replace('/sites', '')}/E${Buffer.from(f.id).toString('base64url')}?e=${b.type[0]}${b.scope[0]}` } })
       }
-      case 'GetFileContentByPath': { const f = st.get(norm(p.path).toLowerCase()); return f ? { success: true, binary: true, data: f.b64 } : fail(404, 'itemNotFound') }
-      case 'GetFileContent': { const f = byId(p.id); return f ? { success: true, binary: true, data: f.b64 } : fail(404, 'itemNotFound') }
-      case 'DeleteFile': { const f = byId(p.id); if (!f) return fail(404, 'itemNotFound'); st.delete(f.path.toLowerCase()); return { success: true, data: undefined } }
-      case 'ListRootFolderV2': return noList ? fail(502, 'BadGateway: listing is disabled in this fake (nolist)') : { success: true, data: { value: children(st, '/') } }
-      case 'ListFolderV2': {
-        if (noList) return fail(502, 'BadGateway: listing is disabled in this fake (nolist)')
-        if (!String(p.id).startsWith('dir:')) return fail(404, 'itemNotFound')
-        return { success: true, data: { value: children(st, String(p.id).slice(4)) } }
-      }
-      case 'CreateShareLinkV2': {       // Graph createLink: lower-case enum values in a JSON body, answer = a permission with link.webUrl
-        const f = byId(p.id); if (!f) return fail(404, 'itemNotFound')
-        const b = p.body ?? {}
-        if (!['view', 'edit'].includes(b.type) || !['organization', 'anonymous'].includes(b.scope)) return fail(400, `invalidRequest: createLink expects type view|edit and scope organization|anonymous, got ${JSON.stringify(b)}`)
-        if (variant === 'noanon' && b.scope === 'anonymous') return fail(403, 'accessDenied: sharing with anyone has been disabled by your administrator')
-        return { success: true, data: { id: `perm-${f.id}`, roles: [b.type === 'edit' ? 'write' : 'read'], link: { type: b.type, scope: b.scope, webUrl: `${host}/:v:/g/personal/${seg(user)}/E${Buffer.from(guid(f)).toString('base64url').slice(0, 22)}?e=${b.type[0]}${b.scope[0]}` } } }
-      }
-      case 'MyProfile_V2': return { success: true, data: { id: user, displayName: user.charAt(0).toUpperCase() + user.slice(1) + ' Example', mail: `${user}@contoso.example`, userPrincipalName: `${user}@contoso.example`, ...(/mySite/i.test(String(p.$select ?? '')) && variant !== 'nosite' ? { mySite: `${host}/personal/${seg(user)}/` } : {}) } }
-      case 'SendEmailV2': mails.push({ user, ...(p.emailMessage ?? {}) }); return { success: true, data: undefined }
-      case 'CalendarGetTables_V2': return { success: true, data: { value: [{ name: 'cal-birthdays', displayName: 'Birthdays' }, { name: 'cal-default', displayName: 'Calendar' }] } }
-      case 'GetEventsCalendarViewV3': {
-        if (p.calendarId !== 'cal-default') return fail(404, `calendar ${p.calendarId} not found`)
-        const at = (h: number, m = 0) => { const d = new Date(); d.setHours(h, m, 0, 0); return d.toISOString().replace(/Z$/, '0000') }
-        return { success: true, data: { value: [
-          { subject: 'Quarterly business review', start: at(14), end: at(15), requiredAttendees: 'bob@contoso.example;carol@contoso.example;', optionalAttendees: 'dave@contoso.example', organizer: `${user}@contoso.example` },
-          { subject: 'Daily stand-up', start: at(9), end: at(9, 15), requiredAttendees: 'team@contoso.example', optionalAttendees: '', organizer: 'bob@contoso.example' },
-        ] } }
-      }
+      case 'HttpRequest': return restCall(s, variant, user, p.parameters ?? {})
       default: return fail(404, `Unknown fake operation ${op}`)
     }
   }
   return {
-    name: 'video-recorder-fake-cloud',
+    name: 'screen-recorder-fake-sharepoint',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use('/__fakecloud', (req, res) => {
         const send = (o: unknown) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify(o)) }
-        if (req.method === 'DELETE') { stores.clear(); mails.length = 0; return send({ cleared: true }) }   // test helper: start from an empty fake OneDrive
-        if (req.method === 'GET') {   // test helper: what is stored, per user
-          if (/mails/.test(req.url ?? '')) return send(mails)
-          return send(Object.fromEntries([...stores].map(([u, st]) => [u, [...st.values()].map((f) => ({ path: f.path, size: Buffer.from(f.b64, 'base64').length }))])))
-        }
+        if (req.method === 'DELETE') { reset(); return send({ cleared: true }) }
+        if (req.method === 'GET') return send({
+          files: [...files.values()].map((f) => ({ site: f.site, path: f.path, size: size(f), label: f.label ?? '', by: f.by, versions: f.versions })),
+          libraries: sites.flatMap((s) => s.libs.map((l) => ({ site: s.url, title: l.title, path: l.path }))), calls, violations, mails,
+        })
         let body = ''
         req.on('data', (c) => { body += c })
         req.on('end', () => {
           try {
             const j = JSON.parse(body)
-            // `wire` = what the SDK would put on the wire: raw bytes, or the JSON text of the value (stored verbatim, as OneDrive does).
+            // ---- test helpers (not connector operations) ----
+            if (j.op === '__seed') {      // a library, optionally with the marker file, as an administrator would prepare it
+              const s = siteOf(j.site)!; const l = s.libs.find((x) => x.title === j.title) ?? addLib(s, String(j.title))
+              if (j.marker) put(s, `${l.path}/_screenrecorder.json`, Buffer.from(JSON.stringify({ schema: 'screen-recorder-library/1', library: l.title, createdBy: 'admin@contoso.example' })).toString('base64'), 'admin')
+              return send({ success: true, data: l })
+            }
+            if (j.op === '__tamper') {    // flips one byte of a stored file (to test the integrity check)
+              const f = files.get(key(String(j.site), String(j.path))); if (!f) return send({ success: false })
+              const b = Buffer.from(f.b64, 'base64'); b[Math.min(b.length - 1, 64)] ^= 0xff; f.b64 = b.toString('base64')
+              return send({ success: true })
+            }
+            if (j.op === '__read') { const f = files.get(key(String(j.site), String(j.path))); return send(f ? { success: true, text: Buffer.from(f.b64, 'base64').toString('utf8') } : { success: false }) }
+            // `wire` = what the SDK would put on the wire: raw bytes, or the JSON text of the value (stored verbatim).
             if (j.wire) (j.parameters ??= {}).body = j.wire.bytesB64 !== undefined ? String(j.wire.bytesB64) : Buffer.from(String(j.wire.text ?? ''), 'utf8').toString('base64')
             send(run(String(j.user || 'dev'), String(j.variant || '1'), String(j.op), j.parameters ?? {}))
           }
@@ -120,7 +203,7 @@ function brandTitle(): Plugin {
     transformIndexHtml(html) {
       try {
         const b = JSON.parse(readFileSync(new URL('./src/brand/brand.json', import.meta.url), 'utf8').replace(/^\uFEFF/, '')) as { orgName?: string; appName?: string }
-        const name = [b.orgName, b.appName || 'Video Recorder'].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ').replace(/[<>&]/g, '')
+        const name = [b.orgName, b.appName || 'Screen Recorder'].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ').replace(/[<>&]/g, '')
         return html.replace(/<title>[^<]*<\/title>/, `<title>${name}</title>`)
       } catch { return html }
     },

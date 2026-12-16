@@ -4,20 +4,18 @@ import { audit } from '../lib/audit'
 import { downloadBlob, fmtDate, fmtDuration, fmtSize, newId, safeFileName } from '../lib/format'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
-import { confirmAsk, contextStore, go, openRecording, openShare, openThumbDesigner, uiStore } from '../lib/ui'
-import { OneDriveMenu } from './OneDriveMenu'
+import { contextStore, go, openCertificate, openRecording, openShare, uiStore } from '../lib/ui'
+import { shortHash } from '../lib/hash'
+import { LabelBadge, OpenInSharePoint } from './SharePointLinks'
 import { SharedBadge } from './ShareSheet'
-import { SmartSuggest } from './SmartSuggest'
 import { exportGif, type GifJob } from '../services/gif'
-import { cloudAvailable } from '../services/cloud'
+import { cloudAvailable } from '../services/sp'
 import { isMobile } from '../services/recorder'
-import { getRecordingBlob, libraryStore, removeRecording, updateRecording, uploadRecording } from '../services/library'
+import { addNote as appendNote, getRecordingBlob, libraryStore, toggleFavorite, uploadRecording, verifyIntegrity, type Integrity } from '../services/library'
 import { Icon } from './Icon'
 import { BlobPlayer, Modal, StatusBadge, Thumb } from './common'
-import { MetaForm, type MetaValues } from './MetaForm'
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e)
-const metaOf = (r: Recording): MetaValues => ({ title: r.title, description: r.description, tags: r.tags, category: r.category, sharing: r.sharing, collection: r.collection ?? '' })
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const REACTIONS = ['👍', '⭐', '❓', '💡', '✅']
 
@@ -26,8 +24,7 @@ export function PlayerModal({ id }: { id: string }) {
   const r = lib.items.find((x) => x.id === id)
   const [blob, setBlob] = useState<Blob | null>(null)
   const [loadErr, setLoadErr] = useState('')
-  const [draft, setDraft] = useState<MetaValues | null>(r ? metaOf(r) : null)
-  const [saving, setSaving] = useState(false)
+  const [integrity, setIntegrity] = useState<{ state: Integrity | 'checking'; actual: string }>({ state: 'checking', actual: '' })
   const [busy, setBusy] = useState('')
   const [speed, setSpeed] = useState(1)
   const [pos, setPos] = useState(0)
@@ -42,8 +39,13 @@ export function PlayerModal({ id }: { id: string }) {
 
   useEffect(() => {
     let live = true
-    setBlob(null); setLoadErr('')
-    getRecordingBlob(id).then((b) => { if (live) setBlob(b) }, (e) => { if (live) setLoadErr(errText(e)) })
+    setBlob(null); setLoadErr(''); setIntegrity({ state: 'checking', actual: '' })
+    getRecordingBlob(id).then((b) => {
+      if (!live) return
+      setBlob(b)
+      // Re-hash what is about to be played and compare it with the SHA-256 sealed into the record.
+      void verifyIntegrity(id, b).then((v) => { if (live) setIntegrity(v) }, () => { if (live) setIntegrity({ state: 'unknown', actual: '' }) })
+    }, (e) => { if (live) setLoadErr(errText(e)) })
     return () => { live = false }
   }, [id])
   useEffect(() => { if (!r) openRecording(null) }, [r])
@@ -54,7 +56,7 @@ export function PlayerModal({ id }: { id: string }) {
     const onKey = (e: KeyboardEvent) => {
       const v = video.current
       const t = e.target as HTMLElement | null
-      if (uiStore.get().shareId || uiStore.get().thumbId) return
+      if (uiStore.get().shareId || uiStore.get().certId) return
       if (!v || e.ctrlKey || e.metaKey || e.altKey || (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.tagName === 'BUTTON' || t.tagName === 'A' || t.isContentEditable))) return
       const k = e.key.toLowerCase()
       const seek = (d: number) => { v.currentTime = Math.max(0, Math.min(Number.isFinite(v.duration) ? v.duration : 1e9, v.currentTime + d)) }
@@ -70,15 +72,9 @@ export function PlayerModal({ id }: { id: string }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [])
-  if (!r || !draft) return null
+  if (!r) return null
 
-  const dirty = JSON.stringify(draft) !== JSON.stringify(metaOf(r))
   const close = () => openRecording(null)
-  const save = async () => {
-    setSaving(true)
-    try { await updateRecording(r.id, { ...draft, title: draft.title.trim() || r.title, collection: draft.collection.trim() || undefined }); toast('Details saved', 'ok') }
-    finally { setSaving(false) }
-  }
   const download = async () => {
     setBusy('download')
     try {
@@ -87,13 +83,6 @@ export function PlayerModal({ id }: { id: string }) {
       audit('downloaded', r.title, fmtSize(b.size))
     } catch (e) { toast(errText(e), 'err') } finally { setBusy('') }
   }
-  const del = async () => {
-    const ok = await confirmAsk({ title: 'Delete this recording?', message: `"${r.title}" will be removed${r.cloud ? ' from OneDrive and from this device' : ' from this device'}. This cannot be undone.`, confirmLabel: 'Delete', danger: true })
-    if (!ok) return
-    setBusy('delete')
-    try { await removeRecording(r.id); toast('Recording deleted', 'ok'); close() }
-    catch (e) { toast(`Could not delete: ${errText(e)}`, 'err') } finally { setBusy('') }
-  }
   const seekTo = (ms: number) => { const v = video.current; if (!v) return; v.currentTime = ms / 1000; setPos(ms); void v.play().catch(() => undefined) }
   const pip = async () => {
     const v = video.current
@@ -101,26 +90,14 @@ export function PlayerModal({ id }: { id: string }) {
     try { if (document.pictureInPictureElement) await document.exitPictureInPicture(); else await v.requestPictureInPicture() }
     catch (e) { toast(`Picture-in-picture is not available here (${errText(e)}).`, 'info') }
   }
-  const setThumb = async () => {
-    const v = video.current
-    if (!v || !v.videoWidth) return
-    try {
-      const c = document.createElement('canvas')
-      c.width = 320; c.height = Math.max(1, Math.round((320 * v.videoHeight) / v.videoWidth))
-      c.getContext('2d')!.drawImage(v, 0, 0, c.width, c.height)
-      await updateRecording(r.id, { thumb: c.toDataURL('image/jpeg', 0.72) }, true)
-      toast('Thumbnail updated from the current frame', 'ok')
-    } catch (e) { toast(`Could not set the thumbnail: ${errText(e)}`, 'err') }
-  }
   const notes = (r.notes ?? []).slice().sort((a, b) => a.t - b.t)
   const addNote = (text: string, emoji?: string) => {
     const t = Math.round((video.current?.currentTime ?? pos / 1000) * 1000)
     const n: Note = { id: newId(), t: Math.max(0, Math.min(r.durationMs || t, t)), text: text.trim().slice(0, 500), emoji, at: new Date().toISOString() }
     if (!n.text && !n.emoji) return
-    void updateRecording(r.id, { notes: [...(r.notes ?? []), n] }, true)
+    void appendNote(r.id, n)
     setNoteText('')
   }
-  const removeNote = (nid: string) => void updateRecording(r.id, { notes: (r.notes ?? []).filter((n) => n.id !== nid) }, true)
   const makeGif = async () => {
     if (!blob) return
     video.current?.pause()
@@ -145,13 +122,13 @@ export function PlayerModal({ id }: { id: string }) {
   const canPip = typeof document !== 'undefined' && 'pictureInPictureEnabled' in document && document.pictureInPictureEnabled
 
   return (
-    <Modal wide title={<span className="row gap6"><button className={`icon-btn star${r.favorite ? ' on' : ''}`} aria-pressed={!!r.favorite} aria-label={r.favorite ? 'Remove from favourites' : 'Add to favourites'} title="Favourite" onClick={() => void updateRecording(r.id, { favorite: !r.favorite }, true)}><Icon name={r.favorite ? 'starFill' : 'star'} /></button>{r.title}</span>} onClose={close}>
+    <Modal wide title={<span className="row gap6"><button className={`icon-btn star${r.favorite ? ' on' : ''}`} aria-pressed={!!r.favorite} aria-label={r.favorite ? 'Remove from favourites' : 'Add to favourites'} title="Favourite" onClick={() => void toggleFavorite(r.id)}><Icon name={r.favorite ? 'starFill' : 'star'} /></button>{r.title}</span>} onClose={close}>
       <div className="player-layout">
         <div className="player-col">
           <div className="player-frame" ref={frame}>
             {blob ? <BlobPlayer blob={blob} videoRef={video} onTime={(t) => setPos(t * 1000)} /> : loadErr
               ? <div className="player-msg"><Icon name="alert" size={26} /><p>{loadErr}</p></div>
-              : <div className="player-msg"><div className="spinner" /><p>{r.hasLocal ? 'Loading…' : 'Downloading from OneDrive…'}</p></div>}
+              : <div className="player-msg"><div className="spinner" /><p>{r.hasLocal ? 'Loading…' : 'Getting it from SharePoint…'}</p></div>}
           </div>
           {blob && (
             <div className="player-bar">
@@ -167,8 +144,6 @@ export function PlayerModal({ id }: { id: string }) {
                   <select className="input select sm" value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Playback speed">{SPEEDS.map((x) => <option key={x} value={x}>{x}×</option>)}</select>
                 </label>
                 {canPip && <button className="btn sm" onClick={() => void pip()}><Icon name="pip" size={15} />Picture-in-picture</button>}
-                <button className="btn sm" onClick={() => void setThumb()} title="Use the frame shown now as the thumbnail"><Icon name="image" size={15} />Set thumbnail</button>
-                <button className="btn sm" onClick={() => { video.current?.pause(); openThumbDesigner(r.id) }} title="Pick a frame and add a title in brand style"><Icon name="wand" size={15} />Design thumbnail</button>
                 <button className={`btn sm${gif.open ? ' active' : ''}`} onClick={() => setGif((g) => ({ ...g, open: !g.open }))} aria-expanded={gif.open} title="Save a short part as an animated GIF"><Icon name="gif" size={15} />Export GIF</button>
                 <span className="grow" />
                 {!isMobile && <span className="hint keys"><kbd>Space</kbd><kbd>J</kbd><kbd>K</kbd><kbd>L</kbd><kbd>←</kbd><kbd>→</kbd><kbd>F</kbd></span>}
@@ -188,24 +163,27 @@ export function PlayerModal({ id }: { id: string }) {
           )}
           <div className="player-meta">
             <StatusBadge r={r} />
+            <span className={`badge integrity ${integrity.state}`} data-testid="integrity" data-state={integrity.state} title={integrity.state === 'verified' ? `The SHA-256 of this file matches the record: ${r.sha256}` : integrity.state === 'mismatch' ? `The file is ${integrity.actual}, the record says ${r.sha256}` : 'SHA-256 check'}>
+              <Icon name={integrity.state === 'mismatch' ? 'alert' : 'shield'} size={13} />{integrity.state === 'verified' ? 'Verified \u2713' : integrity.state === 'mismatch' ? 'Integrity mismatch' : integrity.state === 'checking' ? 'Checking…' : 'Not sealed'}</span>
             <SharedBadge r={r} />
+            <LabelBadge r={r} />
             <span><Icon name="clock" size={14} />{fmtDuration(r.durationMs)}</span>
             <span>{fmtSize(r.size)}</span>
             {r.width > 0 && <span>{r.width}×{r.height}</span>}
             <span>{fmtDate(r.createdAt)}</span>
             {r.collection && <span><Icon name="folder" size={14} />{r.collection}</span>}
           </div>
+          {integrity.state === 'mismatch' && <p className="note err" role="alert"><Icon name="alert" size={15} />Integrity mismatch: the file that was loaded is not the file that was sealed when this recording was saved. Tell your records administrator. Expected SHA-256 {shortHash(r.sha256)}, found {shortHash(integrity.actual)}.</p>}
           {r.note && <p className={`note${r.status === 'failed' ? ' err' : ''}`}><Icon name={r.status === 'failed' ? 'alert' : 'info'} size={15} />{r.note}</p>}
           <div className="player-actions">
             <button className="btn" onClick={download} disabled={!!busy}><Icon name="download" />{busy === 'download' ? 'Preparing…' : 'Download'}</button>
-            <OneDriveMenu recs={[r]} variant="button" />
+            <OpenInSharePoint r={r} variant="button" />
             <button className="btn" onClick={() => { video.current?.pause(); openShare(r.id) }}><Icon name="share" />Share</button>
             <button className="btn" onClick={reply} title="Record a video that answers this one"><Icon name="reply" />Record a reply</button>
+            <button className="btn" onClick={() => { video.current?.pause(); openCertificate(r.id) }} data-testid="open-cert"><Icon name="cert" />Certificate</button>
             {cloudAvailable && r.hasLocal && (r.status === 'failed' || r.status === 'local') && (
-              <button className="btn" onClick={() => void uploadRecording(r.id)}><Icon name={r.status === 'failed' ? 'retry' : 'cloudUp'} />{r.status === 'failed' ? 'Retry upload' : 'Upload to OneDrive'}</button>
+              <button className="btn" onClick={() => void uploadRecording(r.id)}><Icon name={r.status === 'failed' ? 'retry' : 'cloudUp'} />{r.status === 'failed' ? 'Try saving again' : 'Save to SharePoint'}</button>
             )}
-            <span className="grow" />
-            <button className="btn danger-ghost" onClick={del} disabled={!!busy}><Icon name="trash" />{busy === 'delete' ? 'Deleting…' : 'Delete'}</button>
           </div>
           {(parent || replies.length > 0 || r.replyTo) && (
             <div className="thread" data-testid="thread">
@@ -234,14 +212,15 @@ export function PlayerModal({ id }: { id: string }) {
                   <span className="grow" />
                   <button className="btn sm primary" disabled={!noteText.trim()} onClick={() => addNote(noteText)}><Icon name="plus" size={14} />Add note</button>
                 </div>
+                <div><span className="hint">Notes are permanent once added.</span>
+                </div>
               </div>
-              {notes.length === 0 ? <p className="hint">Notes and reactions are pinned to a moment of the video, shown as markers under the player, and saved with the recording in your OneDrive. Only you see them.</p> : (
+              {notes.length === 0 ? <p className="hint">Notes and reactions are pinned to a moment of the video. Each note is added next to the record as a new entry - notes cannot be changed or removed later.</p> : (
                 <ul className="notes">
                   {notes.map((n) => (
                     <li key={n.id}>
                       <button className="note-go" onClick={() => seekTo(n.t)} aria-label={`Jump to ${fmtDuration(n.t)}`}><span className="num">{fmtDuration(n.t)}</span></button>
                       <span className="note-body">{n.emoji && <span className="note-emoji" aria-hidden="true">{n.emoji}</span>}{n.text || <span className="hint">Reaction</span>}</span>
-                      <button className="icon-btn sm" aria-label="Delete this note" onClick={() => removeNote(n.id)}><Icon name="x" size={13} /></button>
                     </li>
                   ))}
                 </ul>
@@ -259,13 +238,23 @@ export function PlayerModal({ id }: { id: string }) {
             </div>
           ) : (
             <>
-              <MetaForm idPrefix="pm" value={draft} onChange={setDraft} />
-              <SmartSuggest transcript={r.transcript} durationMs={r.durationMs} title={draft.title} tags={draft.tags} bookmarks={marks}
-                onTitle={(t) => setDraft((d) => (d ? { ...d, title: t } : d))} onTag={(t) => setDraft((d) => (d && !d.tags.includes(t) ? { ...d, tags: [...d.tags, t] } : d))}
-                onChapters={(c) => void updateRecording(r.id, { bookmarks: [...marks, ...c].sort((x, y) => x.t - y.t) }, true)} />
-              <div className="row end">
-                <button className="btn" disabled={!dirty || saving} onClick={() => setDraft(metaOf(r))}>Reset</button>
-                <button className="btn primary" disabled={!dirty || saving} onClick={save}>{saving ? 'Saving…' : 'Save changes'}</button>
+              <div className="record-facts" data-testid="record-facts">
+                <p className="permanent"><Icon name="lock" size={15} /><span>Permanent record - it can't be changed or deleted from the app.</span></p>
+                <dl className="facts">
+                  <div><dt>Title</dt><dd>{r.title}</dd></div>
+                  {r.description && <div><dt>Description</dt><dd>{r.description}</dd></div>}
+                  <div><dt>Category</dt><dd>{r.category}</dd></div>
+                  {r.tags.length > 0 && <div><dt>Tags</dt><dd><span className="tags">{r.tags.map((t) => <span key={t} className="chip mini">{t}</span>)}</span></dd></div>}
+                  {r.collection && <div><dt>Collection</dt><dd>{r.collection}</dd></div>}
+                  <div><dt>Recorded by</dt><dd>{r.owner.name || r.ownerUpn}</dd></div>
+                  <div><dt>Recorded</dt><dd>{new Date(r.createdAt).toLocaleString()}</dd></div>
+                  {r.sealedAt && <div><dt>Saved</dt><dd>{new Date(r.sealedAt).toLocaleString()}</dd></div>}
+                  {r.requestedBy && <div><dt>Requested by</dt><dd>{r.requestedBy}</dd></div>}
+                  {r.meeting && <div><dt>Meeting</dt><dd>{r.meeting}</dd></div>}
+                  {r.cloud && <div><dt>Location</dt><dd className="mono small">{r.cloud.path}</dd></div>}
+                  {r.cloud?.label && <div><dt>Retention label</dt><dd>{r.cloud.label} {r.cloud.labelState === 'applied' ? '(applied)' : '(not applied)'}</dd></div>}
+                  <div><dt>SHA-256</dt><dd className="mono small" title={r.sha256}>{r.sha256 || 'not sealed'}</dd></div>
+                </dl>
               </div>
             </>
           )}

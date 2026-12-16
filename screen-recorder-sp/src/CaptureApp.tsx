@@ -1,5 +1,5 @@
 /**
- * The capture pop-out (strategy A). Rendered instead of the whole app when the URL carries `#vrcapture=...`.
+ * The capture pop-out (strategy A). Rendered instead of the whole app when the URL carries `#srcapture=...`.
  * No connectors, no library, no sign-in: it records the screen with the options handed over by the main window
  * and posts the finished recording back to `window.opener`.
  */
@@ -10,17 +10,17 @@ import { downloadBlob, fmtDuration, fmtSize } from './lib/format'
 import { DEFAULT_SETTINGS, optionsStore, settingsStore } from './lib/settings'
 import { useStore } from './lib/store'
 import {
-  addBookmark, cancelRecording, captionStore, clearRecError, engineOverrides, recorderStore, startRecording, stopRecording, toggleMic, togglePause, type RecResult,
+  addBookmark, cancelRecording, clearRecError, engineOverrides, recorderStore, startRecording, stopRecording, toggleMic, togglePause, type RecResult,
 } from './services/recorder'
 import { Icon } from './components/Icon'
-import { StreamView, Toasts } from './components/common'
+import { Toasts } from './components/common'
+import { HealthMeter, LiveStage, LiveTools } from './components/LiveStage'
 import { BrandLogo, BrandName } from './components/Brand'
 
 const opener = (): Window | null => { try { return window.opener && window.opener !== window ? (window.opener as Window) : null } catch { return null } }
 
 export default function CaptureApp({ p }: { p: CapturePayload }) {
   const rec = useStore(recorderStore)
-  const cap = useStore(captionStore)
   const [sent, setSent] = useState<'no' | 'sending' | 'done' | 'stuck'>('no')
   const result = useRef<RecResult | null>(null)
   const post = (msg: Record<string, unknown>) => { try { opener()?.postMessage({ vr: p.nonce, ...msg }, '*') } catch { /* opener gone */ } }
@@ -31,7 +31,7 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
     engineOverrides.presenter = p.presenter ?? ''
     document.title = `${fullName()} - screen capture`
     settingsStore.set({ ...DEFAULT_SETTINGS, brandColors: settingsStore.get().brandColors, theme: p.theme, countdown: p.countdown, maxMinutes: p.maxMinutes, requireConsent: false, watermark: !!p.watermark })
-    optionsStore.set((o) => ({ ...o, mode: p.mode, micOn: p.micOn, micId: p.micId, cameraId: p.cameraId, systemAudio: p.systemAudio, corner: p.corner, quality: p.quality, captions: p.captions, softFocus: p.softFocus, camShape: p.camShape ?? 'circle', camBorder: p.camBorder ?? true, camFilter: p.camFilter ?? 'none', noiseSuppression: p.noiseSuppression ?? true, echoCancellation: p.echoCancellation ?? true, introCard: !!p.introCard, outroCard: !!p.outroCard, cardTitle: p.cardTitle ?? '' }))
+    optionsStore.set((o) => ({ ...o, micOn: p.micOn, micId: p.micId, systemAudio: p.systemAudio, quality: p.quality, captions: p.captions, autoPause: p.autoPause, region: !!p.region, noiseSuppression: p.noiseSuppression ?? true, echoCancellation: p.echoCancellation ?? true, introCard: !!p.introCard, outroCard: !!p.outroCard, cardTitle: p.cardTitle ?? '', prompter: { ...o.prompter, on: false } }))
     const onMsg = (e: MessageEvent) => {
       const d = e.data as { vr?: string; type?: string; cmd?: string; brand?: { packaged: Brand; logo: string; colors: BrandColors | null } } | null
       if (!d || d.vr !== p.nonce || e.source !== opener()) return
@@ -67,35 +67,33 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
       <header><BrandLogo size={30} /><BrandName /><span className="pill">Screen capture</span></header>
       {rec.phase === 'idle' && (
         <div className="capture-body">
-          <h1>{p.mode === 'both' ? 'Record screen + camera' : 'Record your screen'}</h1>
+          <h1>Record your screen</h1>
           <p className="lead">Press Start, then pick <b>Entire screen</b> or <b>another window</b> in the browser dialog - not the Power Apps tab itself, and not this small window.</p>
           <ul className="capture-facts">
             <li><Icon name="mic" size={15} />Microphone {p.micOn ? 'on' : 'off'}</li>
             <li><Icon name="speaker" size={15} />System audio {p.systemAudio ? 'on (tick "Share audio")' : 'off'}</li>
-            {p.mode === 'both' && <li><Icon name="camera" size={15} />Camera bubble</li>}
+            {p.region && <li><Icon name="crop" size={15} />You choose the area first</li>}
+            {p.startAt && p.startAt > Date.now() && <li><Icon name="timer" size={15} />Starts at {new Date(p.startAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</li>}
             {p.watermark && <li><Icon name="shield" size={15} />Watermark</li>}
           </ul>
           {rec.error && <div className="alert" role="alert"><Icon name="alert" size={20} /><div className="alert-body"><b>{rec.error.title}</b><p>{rec.error.message}</p><div><button className="btn sm" onClick={clearRecError}>Dismiss</button></div></div></div>}
-          <button className="rec-btn" onClick={() => void startRecording()} data-autofocus><span className="rec-btn-dot" /><span>Start recording</span></button>
+          <button className="rec-btn" onClick={() => void startRecording({ startAt: p.startAt })} data-autofocus><span className="rec-btn-dot" /><span>Start recording</span></button>
           <p className="hint">When you stop, the recording goes straight back to the main window for review and saving, and this window closes.</p>
         </div>
       )}
       {rec.phase !== 'idle' && rec.phase !== 'review' && (
         <div className="capture-body">
-          <div className={`stage card live${rec.phase === 'recording' ? ' is-rec' : ''}`}>
-            {rec.monitor ? <StreamView stream={rec.monitor} className="stage-video contain" /> : <div className="stage-placeholder"><div className="spinner" /><p>Answer the browser prompt…</p></div>}
-            {rec.phase === 'countdown' && <div className="countdown" aria-live="assertive"><span key={rec.count}>{rec.count}</span></div>}
-            {active && <div className={`rec-pill${rec.phase === 'paused' ? ' paused' : ''}`} role="timer"><span className="rec-dot" />{rec.phase === 'paused' ? 'PAUSED' : 'REC'}<b>{fmtDuration(rec.elapsedMs)}</b></div>}
-            {(cap.interim || cap.lines.length > 0) && active && <div className="cc-overlay">{cap.interim || cap.lines[cap.lines.length - 1]?.text}</div>}
-          </div>
+          <LiveStage />
+          <LiveTools />
           {active ? (
             <div className="row gap10 center">
               {rec.hasMic && <button className="btn" onClick={toggleMic} aria-pressed={rec.micMuted}><Icon name={rec.micMuted ? 'micOff' : 'mic'} />{rec.micMuted ? 'Unmute' : 'Mute'}</button>}
               <button className="btn" onClick={() => addBookmark()} title="Add a bookmark at this moment"><Icon name="bookmark" />{rec.bookmarks.length || ''}</button>
-              <button className="btn" onClick={togglePause}><Icon name={rec.phase === 'paused' ? 'play' : 'pause'} />{rec.phase === 'paused' ? 'Resume' : 'Pause'}</button>
+              <button className="btn" onClick={() => togglePause()}><Icon name={rec.phase === 'paused' ? 'play' : 'pause'} />{rec.phase === 'paused' ? 'Resume' : 'Pause'}</button>
               <button className="rec-btn stop" onClick={() => void stopRecording()}><Icon name="stop" /><span>Stop</span></button>
             </div>
-          ) : <div className="row center"><button className="btn" onClick={cancelRecording} disabled={rec.phase === 'stopping'}><Icon name="x" />Cancel</button></div>}
+          ) : rec.phase !== 'region' && rec.phase !== 'armed' && <div className="row center"><button className="btn" onClick={cancelRecording} disabled={rec.phase === 'stopping'}><Icon name="x" />Cancel</button></div>}
+          <div className="row center"><HealthMeter /></div>
           <p className="hint center-text">{rec.phase === 'stopping' ? 'Preparing your video…' : 'You can minimise this window while recording - keep it open. "Stop sharing" in the browser bar also stops and keeps the recording.'}</p>
         </div>
       )}
@@ -108,7 +106,7 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
           {sent !== 'stuck' && <button className="btn sm" onClick={() => downloadBlob(r.blob, `Screen recording.${r.ext}`)}><Icon name="download" size={15} />Download raw file</button>}
           {sent === 'stuck' && (
             <>
-              <p className="lead">Download the recording here, then use <b>Import video</b> in Video Recorder to save it to your library.</p>
+              <p className="lead">Download the recording here, then use <b>Record &gt; More options &gt; Import a file</b> in the main window to save it.</p>
               <button className="btn primary xl" onClick={() => downloadBlob(r.blob, `Screen recording.${r.ext}`)}><Icon name="download" />Download recording</button>
             </>
           )}

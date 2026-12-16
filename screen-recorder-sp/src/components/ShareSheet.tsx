@@ -1,77 +1,66 @@
 import { useMemo, useState } from 'react'
-import type { LinkScope, LinkType, Recording } from '../types'
+import type { LinkScope, Recording } from '../types'
 import { audit } from '../lib/audit'
 import { fullName } from '../lib/brand'
 import { copyText, downloadBlob, fmtDuration, safeFileName } from '../lib/format'
-import { embedCode, embedUrl, teamsShareUrl } from '../lib/onedriveUrl'
 import { makeQr, qrPng, qrSvg } from '../lib/qr'
-import { settingsStore } from '../lib/settings'
+import { openInSharePoint, teamsShareUrl } from '../lib/spUrl'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { openShare } from '../lib/ui'
-import { cloudAvailable, mailAvailable, sendMail } from '../services/cloud'
-import { bound } from '../services/connector'
 import { getShareLink, libraryStore, markShared, uploadRecording } from '../services/library'
-import { oneDriveFileUrl, oneDriveStore, openFileInOneDrive } from '../services/onedrive'
+import { cloudAvailable, mailAvailable, sendMail } from '../services/sp'
 import { Icon } from './Icon'
 import { Modal } from './common'
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!)
 const errText = (e: unknown) => String((e as Error)?.message ?? e)
-const scopeLabel = (s: LinkScope) => (s === 'Organization' ? 'People in my organization' : 'Anyone with the link')
+type Kind = 'direct' | LinkScope
+const KINDS: { key: Kind; label: string; hint: string }[] = [
+  { key: 'direct', label: 'People who can open the library', hint: 'The plain address of the file. It works for everyone who already has access to the SharePoint library - nothing is changed in SharePoint.' },
+  { key: 'Organization', label: 'People in my organization', hint: 'SharePoint creates a view-only sharing link in your name. Your organization\'s sharing policy decides whether this is allowed.' },
+  { key: 'Anonymous', label: 'Anyone with the link', hint: 'A view-only link that works without signing in - most organizations switch this off for record libraries.' },
+]
 
 /**
- * The share sheet.
- *
- * "Share in OneDrive…": the native OneDrive sharing dialog (people picker, permissions, expiry) cannot be shown
- * inside this app without an Azure app registration, and SharePoint's `sharedialog.aspx` needs the list id and
- * list-item id of the file, which the OneDrive connector does not return. No documented URL parameter opens the
- * Share pane of the OneDrive web viewer directly. So this button opens the file in OneDrive web (URL shape in
- * lib/onedriveUrl.ts) and tells the user to press "Share" there - VERIFIED: nothing beyond the unit-tested URL
- * building; BEST EFFORT: that the viewer URL resolves in every tenant (it falls back to office.com when the
- * OneDrive address is unknown).
+ * The share sheet. Sharing never changes the record: links are view-only. The default is the direct address of the
+ * file (no call at all). Sharing links are created by SharePoint in the user's name (connector action, then the
+ * REST ShareLink call) - when SharePoint refuses, everything that was tried is shown here.
  */
 export function ShareSheet({ id }: { id: string }) {
   const lib = useStore(libraryStore)
-  const od = useStore(oneDriveStore)
-  const settings = useStore(settingsStore)
   const r = lib.items.find((x) => x.id === id)
-  const [type, setType] = useState<LinkType>(r?.cloud?.shareType ?? 'View')
-  const [scope, setScope] = useState<LinkScope>(r?.cloud?.shareScope ?? settings.shareScope)
+  const [kind, setKind] = useState<Kind>('direct')
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const [to, setTo] = useState((r?.attendees ?? []).join('; '))
   const [showQr, setShowQr] = useState(false)
-  const link = r?.cloud?.links?.[`${type}:${scope}`] ?? (r?.cloud?.shareUrl && (r.cloud.shareType ?? 'View') === type && (r.cloud.shareScope ?? settings.shareScope) === scope ? r.cloud.shareUrl : '')
+  const link = !r?.cloud ? '' : kind === 'direct' ? r.cloud.webUrl : r.cloud.links?.[`View:${kind}`] ?? ''
   const qr = useMemo(() => (showQr && link ? makeQr(link) : null), [showQr, link])
   if (!r) return null
   const close = () => openShare(null)
-  const inCloud = !!r.cloud?.fileId && cloudAvailable
-  const canLink = inCloud && !!bound('shareLink')
+  const inCloud = !!r.cloud && r.status === 'cloud'
   const fail = (what: string, e: unknown) => { const m = `${what}: ${errText(e)}`; setError(m); toast(`${what} - details are shown in the share sheet.`, 'err') }
 
-  /** Runs `use` with the link; creates it first when needed. Errors are shown in the sheet, never swallowed. */
+  /** Runs `use` with the link; creates the sharing link first when needed. Errors are shown in the sheet, never swallowed. */
   const withLink = async (what: string, use: (url: string) => Promise<void> | void) => {
     setBusy(what); setError('')
-    try { await use(link || (await getShareLink(r.id, type, scope))) }
-    catch (e) { fail('The sharing link could not be created', e) }
+    try { await use(link || (await getShareLink(r.id, 'View', kind as LinkScope))) }
+    catch (e) { fail('SharePoint did not create the sharing link', e) }
     finally { setBusy('') }
   }
-  const copy = () => withLink('copy', async (url) => { if (await copyText(url)) toast(`${type} link copied - ${scopeLabel(scope).toLowerCase()}`, 'ok'); else setError(`The browser blocked the clipboard. Copy the link by hand: ${url}`) })
-  const inOneDrive = () => {
-    const known = openFileInOneDrive(r)
-    void markShared(r.id, 'opened in OneDrive to share')
-    if (known) toast('OneDrive opened in a new tab. Click "Share" at the top there to invite people, set permissions or an expiry date.', 'info', undefined, 12000)
-  }
+  const copy = () => withLink('copy', async (url) => {
+    if (await copyText(url)) { toast('Link copied', 'ok'); if (kind === 'direct') void markShared(r.id, 'direct link copied') }
+    else setError(`The browser blocked the clipboard. Copy the link by hand: ${url}`)
+  })
   const teams = () => {
-    // Opened inside the click when the link exists already; otherwise the tab is opened first and pointed at Teams once the link is there (pop-up blockers).
     if (link) { window.open(teamsShareUrl(link, r.title), '_blank', 'noopener'); void markShared(r.id, 'Share to Teams opened'); return }
     const tab = window.open('', '_blank')
     void withLink('teams', (url) => {
       const href = teamsShareUrl(url, r.title)
       if (tab && !tab.closed) { try { tab.opener = null } catch { /* ignore */ } tab.location.href = href } else setError(`The browser blocked the Teams window. Open this address yourself: ${href}`)
       void markShared(r.id, 'Share to Teams opened')
-    }).then(() => { if (tab && !tab.closed && tab.location.href === 'about:blank') tab.close() }, () => undefined)
+    }).then(() => { try { if (tab && !tab.closed && tab.location.href === 'about:blank') tab.close() } catch { /* navigated away */ } }, () => undefined)
   }
   const email = () => withLink('mail', async (url) => {
     const subject = `Recording: ${r.title}`
@@ -88,50 +77,36 @@ export function ShareSheet({ id }: { id: string }) {
     }
   })
   const saveQr = async () => { if (!qr) return; const png = await qrPng(qr); if (png) downloadBlob(png, `${safeFileName(r.title)} - QR code.png`); else setError('The QR image could not be created.') }
-  const embedSrc = od.base && r.cloud?.uniqueId ? embedUrl(od.base, r.cloud.uniqueId) : ''
-  const copyEmbed = async () => {
-    if (!embedSrc) return
-    if (await copyText(embedCode(embedSrc, r.title))) { toast('Embed code copied. It plays for people who have access to the file.', 'ok'); audit('shared', r.title, 'embed code copied') }
-    else setError(`The browser blocked the clipboard. Embed code: ${embedCode(embedSrc, r.title)}`)
-  }
+  const k = KINDS.find((x) => x.key === kind)!
 
   return (
     <Modal title={<span className="row gap6"><Icon name="share" />Share “{r.title}”</span>} onClose={close} labelId="share-title">
       <div className="share-sheet" data-testid="share-sheet">
         {!inCloud ? (
-          <div className="note"><Icon name="info" size={15} /><span>{cloudAvailable ? 'This recording is not in OneDrive yet, so there is nothing to link to.' : 'Local mode: there is no cloud copy to link to. Download the file and share it another way.'}
-            {cloudAvailable && r.hasLocal && r.status !== 'uploading' && <> <button className="link" onClick={() => void uploadRecording(r.id)}>Upload now</button></>}</span></div>
+          <div className="note"><Icon name="info" size={15} /><span>{cloudAvailable ? 'This recording is not in SharePoint yet, so there is nothing to link to.' : 'Local mode: there is no SharePoint copy to link to. Download the file and share it another way.'}
+            {cloudAvailable && r.hasLocal && r.status !== 'uploading' && <> <button className="link" onClick={() => void uploadRecording(r.id)}>Save to SharePoint now</button></>}</span></div>
         ) : (
           <>
-            <button className="btn primary xl share-main" data-autofocus onClick={inOneDrive}><Icon name="onedrive" size={20} /><span><b>Share in OneDrive…</b><small>Opens the file in OneDrive - click Share there to invite people</small></span><Icon name="external" size={16} /></button>
-            <p className="hint">OneDrive's own dialog has the people picker, permissions and expiry. {oneDriveFileUrl(r) ? 'It opens in a new tab.' : 'The address of your OneDrive is not known yet, so the OneDrive start page opens instead.'}</p>
-
             <div className="share-sec">
-              <span className="label" id="sl-l">Link</span>
-              <div className="row gap6 wrap">
-                <div className="seg" role="radiogroup" aria-label="Link permission">
-                  {(['View', 'Edit'] as LinkType[]).map((t) => <button key={t} type="button" role="radio" aria-checked={type === t} className={type === t ? 'on' : ''} onClick={() => { setType(t); setError('') }}>Can {t.toLowerCase()}</button>)}
-                </div>
-                <select className="input select sm" aria-label="Who the link works for" value={scope} onChange={(e) => { setScope(e.target.value as LinkScope); setError('') }}>
-                  <option value="Organization">People in my organization</option>
-                  <option value="Anonymous">Anyone with the link</option>
-                </select>
-              </div>
+              <label className="label" htmlFor="share-kind">Who should be able to open it?</label>
+              <select id="share-kind" className="input select" value={kind} data-testid="share-kind" onChange={(e) => { setKind(e.target.value as Kind); setError(''); setShowQr(false) }}>
+                {KINDS.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}
+              </select>
               <div className="link-row">
-                <input className="input mono" readOnly value={link || ''} placeholder={canLink ? 'No link yet - press Copy link' : 'CreateShareLink is not available in this build'} aria-label="Sharing link" data-testid="share-link" onFocus={(e) => e.currentTarget.select()} />
-                <button className="btn" disabled={!canLink || !!busy} onClick={() => void copy()}><Icon name="link" />{busy === 'copy' ? 'Creating…' : 'Copy link'}</button>
+                <input className="input mono" readOnly value={link} placeholder="No link yet - press Copy link" aria-label="Link" data-testid="share-link" onFocus={(e) => e.currentTarget.select()} />
+                <button className="btn primary" data-autofocus disabled={!!busy} onClick={() => void copy()} data-testid="share-copy"><Icon name="link" />{busy === 'copy' ? 'Creating…' : 'Copy link'}</button>
               </div>
-              <span className="hint">{link ? <><b>{type === 'Edit' ? 'Can edit' : 'Can view'}</b> · {scopeLabel(scope)}. </> : null}Links are created by OneDrive in your name; your organization's sharing policy applies. For specific people, use “Share in OneDrive…”.</span>
+              <span className="hint">{k.hint} Links are view-only: sharing never changes the record.</span>
             </div>
 
             <div className="share-grid">
-              <button className="btn" disabled={!canLink || !!busy} onClick={teams}><Icon name="teams" />{busy === 'teams' ? 'Creating link…' : 'Share to Teams'}</button>
-              <button className={`btn${showQr ? ' active' : ''}`} disabled={!canLink || !!busy} aria-expanded={showQr} onClick={() => { if (showQr) setShowQr(false); else void withLink('qr', () => { setShowQr(true); audit('shared', r.title, 'QR code shown') }) }}><Icon name="qr" />{busy === 'qr' ? 'Creating link…' : 'QR code'}</button>
-              <button className="btn" disabled={!embedSrc} title={embedSrc ? 'An <iframe> for SharePoint pages, wikis or intranet sites' : 'Not available: the OneDrive address or the file id is not known for this recording'} onClick={() => void copyEmbed()}><Icon name="code" />Copy embed code</button>
+              <button className="btn" disabled={!!busy} onClick={teams}><Icon name="teams" />{busy === 'teams' ? 'Creating link…' : 'Share to Teams'}</button>
+              <button className={`btn${showQr ? ' active' : ''}`} disabled={!!busy} aria-expanded={showQr} onClick={() => { if (showQr) setShowQr(false); else void withLink('qr', () => { setShowQr(true); audit('shared', r.title, 'QR code shown') }) }}><Icon name="qr" />{busy === 'qr' ? 'Creating link…' : 'QR code'}</button>
+              <a className="btn" href={openInSharePoint(r.cloud!.site, r.cloud!.path)} target="_blank" rel="noreferrer" onClick={() => void markShared(r.id, 'opened in SharePoint to share')} title="SharePoint's own Share dialog: people picker and permissions"><Icon name="site" />Share in SharePoint…</a>
             </div>
             {showQr && link && (
               <div className="qr-box">
-                {qr ? <div className="qr-img" role="img" aria-label="QR code of the sharing link" dangerouslySetInnerHTML={{ __html: qrSvg(qr, 180) }} /> : <p className="note err"><Icon name="alert" size={15} />This link is too long for a QR code - copy the link instead.</p>}
+                {qr ? <div className="qr-img" role="img" aria-label="QR code of the link" dangerouslySetInnerHTML={{ __html: qrSvg(qr, 180) }} /> : <p className="note err"><Icon name="alert" size={15} />This link is too long for a QR code - copy the link instead.</p>}
                 <div className="qr-side"><b>Scan to open</b><p className="hint">Drawn on this device - the link is not sent to any QR service. People still sign in with their work account.</p>
                   {qr && <button className="btn sm" onClick={() => void saveQr()}><Icon name="download" size={14} />Save as PNG</button>}</div>
               </div>
@@ -141,7 +116,7 @@ export function ShareSheet({ id }: { id: string }) {
               <label className="label" htmlFor="share-to">E-mail{r.meeting ? ` - attendees of “${r.meeting}”` : ''}</label>
               <div className="link-row">
                 <input id="share-to" className="input" type="text" inputMode="email" placeholder="name@company.com; …" value={to} onChange={(e) => setTo(e.target.value)} />
-                <button className="btn" disabled={!canLink || !!busy} onClick={() => void email()}><Icon name="mail" />{busy === 'mail' ? 'Sending…' : mailAvailable && to.trim() ? 'Send' : 'Open draft'}</button>
+                <button className="btn" disabled={!!busy} onClick={() => void email()}><Icon name="mail" />{busy === 'mail' ? 'Sending…' : mailAvailable && to.trim() ? 'Send' : 'Open draft'}</button>
               </div>
               <span className="hint">{mailAvailable ? 'Sent from your own mailbox through the Office 365 Outlook connector. Leave the address empty to open a draft instead.' : 'Opens a draft in your mail app (the Outlook connector is not added).'}</span>
             </div>
@@ -159,7 +134,7 @@ export function ShareSheet({ id }: { id: string }) {
 /** Small "Shared" marker for cards and rows. */
 export function SharedBadge({ r }: { r: Recording }) {
   const c = r.cloud
-  if (!c || !(c.shareUrl || c.sharedAt)) return null
-  const scope = c.shareUrl ? ((c.shareScope ?? 'Organization') === 'Organization' ? 'Organization' : 'Anyone') : 'In OneDrive'
-  return <span className="badge shared" title={`Shared${c.sharedAt ? ` on ${new Date(c.sharedAt).toLocaleDateString()}` : ''} - ${c.shareUrl ? `${c.shareType === 'Edit' ? 'edit' : 'view'} link for ${scope === 'Organization' ? 'people in your organization' : 'anyone with the link'}` : 'shared from OneDrive'}`}><Icon name="users" size={12} />Shared · {scope}</span>
+  if (!c?.sharedAt) return null
+  const scope = c.links?.['View:Anonymous'] ? 'Anyone' : c.links?.['View:Organization'] ? 'Organization' : 'Link'
+  return <span className="badge shared" title={`Shared on ${new Date(c.sharedAt).toLocaleDateString()}`}><Icon name="users" size={12} />Shared · {scope}</span>
 }

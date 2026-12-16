@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import type { MeetingInfo } from '../types'
 import { useStore } from '../lib/store'
 import { clearContext, contextStore } from '../lib/ui'
-import { calendarAvailable, todaysMeetings } from '../services/cloud'
+import { calendarAvailable, todaysMeetings } from '../services/sp'
 import { libraryStore } from '../services/library'
 import { Icon } from './Icon'
 

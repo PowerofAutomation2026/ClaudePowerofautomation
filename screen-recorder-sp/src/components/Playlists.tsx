@@ -6,22 +6,19 @@ import { fullName } from '../lib/brand'
 import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { confirmAsk, openRecording, playPlaylist, uiStore } from '../lib/ui'
-import { cloudAvailable } from '../services/cloud'
-import { bound } from '../services/connector'
-import { getRecordingBlob, getShareLink, libraryStore } from '../services/library'
+import { getRecordingBlob, libraryStore } from '../services/library'
 import { createPlaylist, deletePlaylist, moveInPlaylist, playlistStore, playlistText, removeFromPlaylist, renamePlaylist } from '../services/playlists'
 import { Icon } from './Icon'
 import { BlobPlayer, Empty, Modal, Thumb } from './common'
 
 const rowsOf = (p: Playlist, recs: Recording[]) => p.items.map((id) => recs.find((r) => r.id === id)).filter((r): r is Recording => !!r)
 
-/** Collects a sharing link for every item that is in OneDrive; items that cannot be linked are listed by title only. */
+/** The direct link of every item that is in SharePoint; items that are not there are listed by title only. */
 async function linksFor(rows: Recording[]): Promise<{ links: Record<string, string>; failed: string[] }> {
   const links: Record<string, string> = {}; const failed: string[] = []
   for (const r of rows) {
-    if (r.cloud?.shareUrl) { links[r.id] = r.cloud.shareUrl; continue }
-    if (!cloudAvailable || !r.cloud?.fileId || !bound('shareLink')) { failed.push(`${r.title} (not in OneDrive)`); continue }
-    try { links[r.id] = await getShareLink(r.id) } catch (e) { failed.push(`${r.title}: ${String((e as Error)?.message ?? e).slice(0, 160)}`) }
+    if (r.cloud?.webUrl && r.status === 'cloud') links[r.id] = r.cloud.webUrl
+    else failed.push(`${r.title} (not in SharePoint)`)
   }
   return { links, failed }
 }
@@ -81,7 +78,7 @@ export function PlaylistsPanel() {
                 {rows.map((r, i) => (
                   <li key={r.id}>
                     <span className="pl-n num">{i + 1}</span>
-                    <button className="pl-open" onClick={() => playPlaylist(cur.id, i)} aria-label={`Play ${r.title}`}><Thumb r={r} /><span><b>{r.title}</b><small>{fmtDuration(r.durationMs)}{r.cloud?.shareUrl ? ' · shared' : r.cloud ? '' : ' · local only'}</small></span></button>
+                    <button className="pl-open" onClick={() => playPlaylist(cur.id, i)} aria-label={`Play ${r.title}`}><Thumb r={r} /><span><b>{r.title}</b><small>{fmtDuration(r.durationMs)}{r.cloud?.sharedAt ? ' · shared' : r.cloud ? '' : ' · this device only'}</small></span></button>
                     <button className="icon-btn sm" disabled={i === 0} aria-label={`Move ${r.title} up`} onClick={() => moveInPlaylist(cur.id, cur.items.indexOf(r.id), -1)}><Icon name="up" size={14} /></button>
                     <button className="icon-btn sm" disabled={i === rows.length - 1} aria-label={`Move ${r.title} down`} onClick={() => moveInPlaylist(cur.id, cur.items.indexOf(r.id), 1)}><Icon name="down" size={14} /></button>
                     <button className="icon-btn sm" aria-label={`Remove ${r.title} from the playlist`} onClick={() => removeFromPlaylist(cur.id, r.id)}><Icon name="x" size={14} /></button>
@@ -125,7 +122,7 @@ export function PlaylistPlayer() {
           <div className="player-frame">
             {blob ? <BlobPlayer key={r.id} blob={blob} autoPlay onEnded={ended} /> : err
               ? <div className="player-msg"><Icon name="alert" size={26} /><p>{err}</p>{i < rows.length - 1 && <button className="btn sm" onClick={() => goTo(i + 1)}>Skip to the next</button>}</div>
-              : <div className="player-msg"><div className="spinner" /><p>{r.hasLocal ? 'Loading…' : 'Downloading from OneDrive…'}</p></div>}
+              : <div className="player-msg"><div className="spinner" /><p>{r.hasLocal ? 'Loading…' : 'Getting it from SharePoint…'}</p></div>}
           </div>
           <div className="row between wrap gap6">
             <div><b className="plp-title">{r.title}</b><div className="hint">{fmtDuration(r.durationMs)}{r.description ? ` · ${r.description.slice(0, 120)}` : ''}</div></div>

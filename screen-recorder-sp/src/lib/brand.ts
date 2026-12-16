@@ -2,10 +2,10 @@
  * Company branding. Nothing about a company is drawn or hard-coded here: the organisation supplies its own
  * brand-approved files in `src/brand/` (logo.svg | logo.png, logo-mark.svg | logo-mark.png, brand.json). They are
  * compiled INTO the app bundle, so the brand never depends on a request at run time.
- * A user can additionally upload a logo and pick colours in Settings > Branding (kept in their own OneDrive).
+ * A user can additionally pick colours in Settings > Branding.
  */
 import { capturePayload } from './dev'
-import { lsDel, lsGet, lsSet, onScopeChange } from './scope'
+import { onScopeChange } from './scope'
 import { settingsStore } from './settings'
 import { createStore } from './store'
 
@@ -14,7 +14,7 @@ export interface Brand extends BrandColors { orgName: string; appName: string; f
 export interface BrandState { packaged: Brand; logo: string; mark: string; packagedLogo: string; packagedMark: string; uploaded: boolean; loaded: boolean; source: string }
 
 /** Neutral look used when no brand.json is packaged (the original violet / cyan theme stays untouched). */
-const NEUTRAL: Brand = { orgName: '', appName: 'Video Recorder', primary: '', primaryDark: '', accent: '', footerText: '' }
+const NEUTRAL: Brand = { orgName: '', appName: 'Screen Recorder', primary: '', primaryDark: '', accent: '', footerText: '' }
 export const brandStore = createStore<BrandState>({ packaged: NEUTRAL, logo: '', mark: '', packagedLogo: '', packagedMark: '', uploaded: false, loaded: false, source: 'not loaded' })
 
 // ---------------------------------------------------------------- colour maths (sRGB, WCAG 2.x)
@@ -49,8 +49,8 @@ export const brandColors = (): BrandColors | null => {
   return isHex(c.primary) ? { primary: c.primary, primaryDark: isHex(c.primaryDark) ? c.primaryDark : mix(c.primary, '#000000', 0.18), accent: isHex(c.accent) ? c.accent : '#1f2b3d' } : null
 }
 export const orgName = () => brandStore.get().packaged.orgName.trim()
-export const appName = () => brandStore.get().packaged.appName.trim() || 'Video Recorder'
-/** "<orgName> Video Recorder" (or just the app name when no organisation is configured). */
+export const appName = () => brandStore.get().packaged.appName.trim() || 'Screen Recorder'
+/** "<orgName> Screen Recorder" (or just the app name when no organisation is configured). */
 export const fullName = () => [orgName(), appName()].filter(Boolean).join(' ')
 export const initialsOf = (s: string) => (s.match(/[A-Z0-9]/g)?.join('') || s).slice(0, 3).toUpperCase()
 /** What is burned into the video: optional "<orgName> internal" prefix, then the person's name. */
@@ -109,13 +109,9 @@ const BUNDLED_LOGO = bundledImage('logo'), BUNDLED_MARK = bundledImage('logo-mar
 export const logoIsPlaceholder = () => { const l = brandStore.get().logo; try { return l.startsWith('data:image/svg') && /PLACEHOLDER/.test(l.includes(';base64,') ? atob(l.split(',')[1]) : decodeURIComponent(l)) } catch { return false } }
 brandStore.set({ packaged: BUNDLED, logo: BUNDLED_LOGO, mark: BUNDLED_MARK || BUNDLED_LOGO, packagedLogo: BUNDLED_LOGO, packagedMark: BUNDLED_MARK, uploaded: false, loaded: true, source: bundledJson ? 'bundled' : 'none (neutral theme)' })
 
-function refreshLogo() {
-  const up = lsGet<string>('brandLogoData', '')
-  const wanted = !!settingsStore.get().brandLogo && up.startsWith('data:image/')
-  brandStore.set((b) => ({ ...b, uploaded: wanted, logo: wanted ? up : b.packagedLogo, mark: wanted ? up : b.packagedMark || b.packagedLogo }))
-}
+const refreshLogo = () => brandStore.set((b) => ({ ...b, uploaded: false, logo: b.packagedLogo, mark: b.packagedMark || b.packagedLogo }))
 /** Where the brand shown right now comes from (Diagnostics). */
-export const brandSource = () => { const b = brandStore.get(), s = settingsStore.get(); return `${b.source}${b.uploaded ? ' + logo from OneDrive (Settings > Branding)' : ''}${s.brandColors ? ' + colours from Settings' : ''}` }
+export const brandSource = () => { const b = brandStore.get(), s = settingsStore.get(); return `${b.source}${s.brandColors ? ' + colours from Settings' : ''}` }
 const brandUrl = (file: string) => new URL(`brand/${file}`, document.baseURI).href
 const asDataUrl = async (url: string): Promise<string> => {
   const r = await fetch(url, { cache: 'no-cache' })
@@ -151,16 +147,10 @@ export function adoptBrand(b: { packaged: Brand; logo: string; colors: BrandColo
   brandStore.set((s) => ({ ...s, packaged: { ...b.packaged, ...(b.colors ?? {}) }, logo: b.logo || s.logo, mark: b.logo || s.mark, loaded: true, source: 'handed over by the main window' }))
   applyBrand()
 }
-export const MAX_LOGO_BYTES = 400 * 1024
-export const LOGO_TYPES: Record<string, string> = { 'image/svg+xml': 'svg', 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp' }
-/** Remembers an uploaded logo for this user on this device ('' removes it). The OneDrive copy is handled by services/brandcloud. */
-export function setUploadedLogo(dataUrl: string) { if (dataUrl) lsSet('brandLogoData', dataUrl); else lsDel('brandLogoData'); refreshLogo() }
-export const uploadedLogoData = () => lsGet<string>('brandLogoData', '')
-
 let lastKey = ''
 settingsStore.subscribe(() => {
   const s = settingsStore.get()
-  const key = `${s.theme}|${JSON.stringify(s.brandColors)}|${s.brandLogo}`
+  const key = `${s.theme}|${JSON.stringify(s.brandColors)}`
   if (key === lastKey) return
   lastKey = key
   refreshLogo(); applyBrand()

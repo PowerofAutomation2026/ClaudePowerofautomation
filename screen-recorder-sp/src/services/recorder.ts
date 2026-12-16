@@ -1,11 +1,12 @@
 /**
- * Recording engine. Lives outside React so a recording keeps running while you browse the app.
- * It also runs inside the capture pop-out window (see popout.ts / CaptureApp.tsx).
+ * Recording engine - SCREEN RECORDING ONLY. Lives outside React so a recording keeps running while you browse the
+ * app. It also runs inside the capture pop-out window (see popout.ts / CaptureApp.tsx).
  *
- *  - Screen and Screen + camera ALWAYS go through a fixed-size canvas (the preset size, letterboxed) and are encoded
- *    as WebM (VP9, then VP8; MP4 only as the last resort). The encoder therefore never sees the display track itself:
- *    no resolution change when a window is resized, no odd frame sizes, no variable frame rate.
- *  - Camera only: canvas on desktop (MP4 first), the raw stream on phones unless an effect needs the canvas.
+ *  - The shared screen ALWAYS goes through a fixed-size canvas (the preset size, letterboxed) and is encoded as WebM
+ *    (VP9, then VP8; MP4 only as the last resort). The encoder never sees the display track itself: no resolution
+ *    change when a window is resized, no odd frame sizes, no variable frame rate.
+ *  - The same canvas applies the live effects: region capture (crop), zoom & pan, spotlight, pen / highlighter /
+ *    laser, intro and outro cards and the watermark.
  *  - The draw loop is driven by a ticker that keeps running in background / minimised windows: blob Web Worker ->
  *    same-origin worker file (ticker.js) -> WebAudio clock -> page timers, each tried for 500 ms.
  *  - Microphone and system/tab audio are mixed with WebAudio into ONE track.
@@ -14,7 +15,7 @@
  *    cannot verify still goes to Review ("Save anyway" / "Download raw file").
  *  - Every stage writes a `rec:` line to the operation log (Diagnostics).
  */
-import { QUALITY, type Bookmark, type CamFilter, type CamShape, type Corner, type Mode, type TranscriptLine } from '../types'
+import { QUALITY, type Bookmark, type TranscriptLine } from '../types'
 import { stamp } from '../lib/format'
 import { log } from '../lib/oplog'
 import { optionsStore, settingsStore } from '../lib/settings'
@@ -26,7 +27,7 @@ import { speechSupported, startSpeech } from './speech'
 import { joinVideos } from './trim'
 import { fixWebmDuration } from './webm'
 
-export type Phase = 'idle' | 'starting' | 'countdown' | 'recording' | 'paused' | 'stopping' | 'review' | 'popout'
+export type Phase = 'idle' | 'starting' | 'region' | 'armed' | 'countdown' | 'recording' | 'paused' | 'stopping' | 'review' | 'popout'
 export interface RecError { title: string; message: string; iframe: boolean; popout?: boolean }
 export interface RecResult { blob: Blob; mime: string; ext: string; durationMs: number; thumb?: string; width: number; height: number; createdAt: string; bookmarks: Bookmark[]; transcript: TranscriptLine[]; unverified?: boolean; detail?: string }
 export interface RecorderState {
@@ -36,14 +37,15 @@ export interface RecorderState {
   error: RecError | null
   micMuted: boolean
   hasMic: boolean
-  hasCanvas: boolean            // drawing tools are available
+  hasCanvas: boolean            // live tools are available
   monitor: MediaStream | null   // live picture of what is being recorded
   result: RecResult | null
-  mode: Mode
   bookmarks: Bookmark[]
   pipeline: string              // how the current / last recording was captured (Diagnostics)
+  startAt: number               // scheduled start (epoch ms) while phase === 'armed'
+  autoPaused: boolean           // paused by "auto-pause on silence"
 }
-export const recorderStore = createStore<RecorderState>({ phase: 'idle', count: 0, elapsedMs: 0, error: null, micMuted: false, hasMic: false, hasCanvas: false, monitor: null, result: null, mode: 'both', bookmarks: [], pipeline: '' })
+export const recorderStore = createStore<RecorderState>({ phase: 'idle', count: 0, elapsedMs: 0, error: null, micMuted: false, hasMic: false, hasCanvas: false, monitor: null, result: null, bookmarks: [], pipeline: '', startAt: 0, autoPaused: false })
 const set = (p: Partial<RecorderState>) => recorderStore.set((s) => ({ ...s, ...p }))
 
 /** Consent tick for the "Require recording consent" setting (per session, reset after each recording). */
@@ -53,26 +55,34 @@ export const captionStore = createStore<{ interim: string; lines: TranscriptLine
 /** Drawing tools for the composited picture. */
 export type Tool = 'off' | 'pen' | 'highlighter' | 'laser'
 export const annotStore = createStore<{ tool: Tool; color: string; count: number }>({ tool: 'off', color: '#ff4d67', count: 0 })
-/** Set once screen capture turned out to be blocked by the embedding frame: screen modes then use the pop-out window. */
+/** Set once screen capture turned out to be blocked by the embedding frame: recording then uses the pop-out window. */
 export const screenBlockedStore = createStore(false)
 
-export interface DeviceState { cams: MediaDeviceInfo[]; mics: MediaDeviceInfo[] }
-export const devicesStore = createStore<DeviceState>({ cams: [], mics: [] })
-export interface PreviewState { stream: MediaStream | null; error: RecError | null; busy: boolean }
-export const previewStore = createStore<PreviewState>({ stream: null, error: null, busy: false })
+/** Live picture effects. `region` and `zoomAt` are in SOURCE coordinates (0..1 of the shared screen); `spot` is in picture coordinates. */
+export interface Rect { x: number; y: number; w: number; h: number }
+export type Pick = 'off' | 'region' | 'zoom' | 'spot'
+export interface FxState { region: Rect | null; zoom: number; zoomAt: { x: number; y: number }; spot: { on: boolean; shape: 'circle' | 'rect'; x: number; y: number; size: number }; pick: Pick }
+const FX0: FxState = { region: null, zoom: 1, zoomAt: { x: 0.5, y: 0.5 }, spot: { on: false, shape: 'circle', x: 0.5, y: 0.5, size: 0.2 }, pick: 'off' }
+export const fxStore = createStore<FxState>(FX0)
+/** Recording health, refreshed once a second while recording. */
+export interface Health { fps: number; kbps: number; dropped: number; level: 'good' | 'fair' | 'poor' | 'idle' }
+export const healthStore = createStore<Health>({ fps: 0, kbps: 0, dropped: 0, level: 'idle' })
+
+export const devicesStore = createStore<{ mics: MediaDeviceInfo[] }>({ mics: [] })
+export interface PreviewState { error: RecError | null; busy: boolean; live: boolean }
+export const previewStore = createStore<PreviewState>({ error: null, busy: false, live: false })
 
 /** Values the capture pop-out receives from the main app instead of reading them from stores. */
 export const engineOverrides: { watermarkName?: string | null; presenter?: string } = {}
 
-export const MIME_CANDIDATES = ['video/mp4;codecs=avc1', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-/** Display capture is encoded as WebM first: its muxer copes with anything a screen source does. MP4 is the last resort there. */
-export const SCREEN_MIME_CANDIDATES = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4;codecs=avc1']
+/** Display capture is encoded as WebM first: its muxer copes with anything a screen source does. MP4 is the last resort. */
+export const MIME_CANDIDATES = ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4;codecs=avc1']
 const supportsMime = (m: string) => { try { return typeof MediaRecorder !== 'undefined' && MediaRecorder.isTypeSupported(m) } catch { return false } }
 export const pickMime = (): string => MIME_CANDIDATES.find(supportsMime) ?? ''
 
 export const inIframe = (() => { try { return window !== window.top } catch { return true } })()
 /** What the embedding frame's permissions policy says (Chromium only); null = unknown. */
-export function policyAllows(feature: 'camera' | 'microphone' | 'display-capture'): boolean | null {
+export function policyAllows(feature: 'microphone' | 'display-capture'): boolean | null {
   try {
     /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
     const fp = (document as any).featurePolicy ?? (document as any).permissionsPolicy
@@ -80,74 +90,60 @@ export function policyAllows(feature: 'camera' | 'microphone' | 'display-capture
   } catch { return null }
 }
 /** Screen capture exists on desktop browsers only; iOS, Android and the Power Apps mobile webviews do not have it. */
-export const canScreen = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function'
-export const canCamera = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function'
+export const canScreen = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function' && typeof MediaRecorder !== 'undefined'
+export const canMic = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getUserMedia === 'function'
 export const isMobile = (() => {
   try {
     const ua = navigator.userAgent
     return /Android|iPhone|iPad|iPod|Mobile|Windows Phone/i.test(ua) || (/Macintosh/i.test(ua) && navigator.maxTouchPoints > 1)   // iPadOS reports itself as a Mac
   } catch { return false }
 })()
-/** The mode that will really be used: without screen capture everything falls back to the camera. */
-export const effectiveMode = (m: Mode): Mode => (canScreen ? m : 'camera')
 /** True when the Power Apps host frame does not delegate display-capture: screen recording must happen in a pop-out window. */
 export const needsPopout = () => inIframe && canScreen && (policyAllows('display-capture') === false || screenBlockedStore.get())
-export const softFocusSupported = (() => { try { return 'filter' in (document.createElement('canvas').getContext('2d') as CanvasRenderingContext2D) } catch { return false } })()
 export { speechSupported }
 
 // ------------------------------------------------------------------ friendly errors
-type Step = 'screen' | 'camera' | 'microphone'
+type Step = 'screen' | 'microphone'
 function friendly(e: unknown, step: Step): RecError {
   const name = (e as DOMException)?.name ?? ''
   const raw = String((e as Error)?.message ?? e)
-  const feature = step === 'screen' ? 'display-capture' : step
-  const blockedByFrame = inIframe && (policyAllows(feature) === false || /permissions? policy|feature policy|not allowed by the user agent or the platform in the current context/i.test(raw))
+  const blockedByFrame = inIframe && (policyAllows(step === 'screen' ? 'display-capture' : 'microphone') === false || /permissions? policy|feature policy|not allowed by the user agent or the platform in the current context/i.test(raw))
   log(`${step} capture failed: ${name} ${raw}`)
   if (blockedByFrame || (inIframe && name === 'SecurityError')) {
     if (step === 'screen') return { iframe: false, popout: true, title: 'Screen recording needs a pop-out window here',
-      message: 'This app runs inside the Power Apps frame, which allows the camera and microphone but not screen capture. Record the screen in a small pop-out window instead - the recording comes straight back here for review and saving.' }
-    return { iframe: true, title: 'The Power Apps frame is blocking device access',
-      message: `This app is running inside the Power Apps host frame, and that frame does not pass ${step} permission through to embedded apps. Open the app in its own window to record.` }
+      message: 'This app runs inside the Power Apps frame, which does not allow screen capture. Record the screen in a small pop-out window instead - the recording comes straight back here for review and saving.' }
+    return { iframe: true, title: 'The Power Apps frame is blocking the microphone',
+      message: 'This app is running inside the Power Apps host frame, and that frame does not pass microphone permission through. Open the app in its own window, or record without the microphone.' }
   }
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
     if (step === 'screen') return { iframe: false, popout: inIframe, title: 'Screen sharing was not started',
       message: `You closed the share dialog or the browser blocked it. Press Record again and choose a screen, window or tab.${inIframe ? ' If no share dialog appeared at all, the Power Apps host frame is blocking screen capture - use the pop-out window.' : ''}` }
-    return { iframe: inIframe, title: `${step === 'camera' ? 'Camera' : 'Microphone'} permission is blocked`,
-      message: `Click the camera/lock icon at the left of the address bar, set ${step === 'camera' ? 'Camera' : 'Microphone'} to "Allow", then try again.${inIframe ? ' If the browser never asked, the Power Apps host frame may be blocking device access - open the app in its own window.' : ''}` }
+    return { iframe: inIframe, title: 'Microphone permission is blocked',
+      message: `Click the lock icon at the left of the address bar, set Microphone to "Allow", then try again.${inIframe ? ' If the browser never asked, the Power Apps host frame may be blocking it - open the app in its own window.' : ''}` }
   }
   if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
-    return { iframe: false, title: step === 'camera' ? 'No camera found' : step === 'microphone' ? 'No microphone found' : 'Nothing to capture',
-      message: step === 'camera' ? 'Plug in a camera (or enable it in Windows privacy settings), or switch to Screen mode to record without one.' : step === 'microphone' ? 'Plug in a microphone, or turn the microphone off to record without sound.' : 'The browser reported no capturable screen.' }
+    return { iframe: false, title: step === 'microphone' ? 'No microphone found' : 'Nothing to capture', message: step === 'microphone' ? 'Plug in a microphone, or turn the microphone off to record without your voice.' : 'The browser reported no capturable screen.' }
   }
   if (name === 'NotReadableError' || name === 'TrackStartError' || name === 'AbortError') {
-    return { iframe: false, title: `The ${step} is busy`, message: `Another app (Teams, Zoom, Camera…) may be using the ${step}. Close it and try again.` }
+    return { iframe: false, title: `The ${step} is busy`, message: `Another app (Teams, Zoom...) may be using the ${step}. Close it and try again.` }
   }
   if (name === 'NotSupportedError' || name === 'TypeError') {
-    return { iframe: inIframe, title: 'Recording is not supported here', message: `This browser or frame cannot capture the ${step}. Use a current Microsoft Edge or Chrome on a desktop.${raw ? ` (${raw})` : ''}` }
+    return { iframe: inIframe, title: 'Recording is not supported here', message: `This browser or frame cannot capture the ${step}. Use a current Microsoft Edge or Chrome on a computer.${raw ? ` (${raw})` : ''}` }
   }
   return { iframe: inIframe, title: `Could not start the ${step}`, message: raw || 'Unknown error' }
 }
 
-// ------------------------------------------------------------------ devices + setup preview
+// ------------------------------------------------------------------ devices + microphone check on the setup screen
 export async function refreshDevices() {
   try {
     const all = await navigator.mediaDevices.enumerateDevices()
-    devicesStore.set({ cams: all.filter((d) => d.kind === 'videoinput' && d.deviceId), mics: all.filter((d) => d.kind === 'audioinput' && d.deviceId) })
+    devicesStore.set({ mics: all.filter((d) => d.kind === 'audioinput' && d.deviceId) })
   } catch { /* enumerateDevices unavailable */ }
 }
 try { navigator.mediaDevices?.addEventListener?.('devicechange', () => void refreshDevices()) } catch { /* ignore */ }
 
 const stopStream = (s: MediaStream | null | undefined) => s?.getTracks().forEach((t) => { try { t.stop() } catch { /* ignore */ } })
-// Phones choose the camera by facingMode (front / back) and decide the orientation themselves, so no fixed size is forced there.
-const camConstraints = (id: string, w: number, h: number): MediaTrackConstraints => isMobile
-  ? { facingMode: { ideal: optionsStore.get().facing }, frameRate: { ideal: 30 } }
-  : { ...(id ? { deviceId: { exact: id } } : {}), width: { ideal: w }, height: { ideal: h }, frameRate: { ideal: 30 } }
 const micConstraints = (id: string): MediaTrackConstraints => ({ ...(id ? { deviceId: { exact: id } } : {}), echoCancellation: optionsStore.get().echoCancellation, noiseSuppression: optionsStore.get().noiseSuppression })
-
-async function getCam(id: string, w: number, h: number): Promise<MediaStream> {
-  try { return await navigator.mediaDevices.getUserMedia({ video: camConstraints(id, w, h) }) }
-  catch (e) { if (id && (e as DOMException)?.name === 'OverconstrainedError') return navigator.mediaDevices.getUserMedia({ video: camConstraints('', w, h) }); throw e }
-}
 async function getMic(id: string): Promise<MediaStream> {
   try { return await navigator.mediaDevices.getUserMedia({ audio: micConstraints(id) }) }
   catch (e) { if (id && (e as DOMException)?.name === 'OverconstrainedError') return navigator.mediaDevices.getUserMedia({ audio: micConstraints('') }); throw e }
@@ -155,30 +151,23 @@ async function getMic(id: string): Promise<MediaStream> {
 
 let previewMic: MediaStream | null = null
 let previewSeq = 0
-/** Camera picture + mic meter on the setup screen, before anything is recorded. */
+/** Microphone level meter on the setup screen, before anything is recorded. */
 export async function startPreview() {
   const seq = ++previewSeq
   stopPreviewStreams()
-  const o = { ...optionsStore.get(), mode: effectiveMode(optionsStore.get().mode) }
-  if (!canCamera) { previewStore.set({ stream: null, busy: false, error: { iframe: inIframe, title: 'Live camera access is not available here', message: isMobile ? 'This app view does not expose the camera to web pages. Use "Record with device camera" below - it opens your phone\'s own camera and brings the video back here.' : 'This browser or frame does not expose camera and microphone access. Use Microsoft Edge or Chrome over HTTPS, or import a video file.' } }); return }
-  previewStore.set({ stream: null, error: null, busy: true })
-  let stream: MediaStream | null = null
-  let error: RecError | null = null
-  if (o.mode !== 'screen') {
-    try { stream = await getCam(o.cameraId, 1280, 720) } catch (e) { error = friendly(e, 'camera') }
-  }
+  const o = optionsStore.get()
+  if (!o.micOn || !canMic) { previewStore.set({ error: null, busy: false, live: false }); return }
+  previewStore.set({ error: null, busy: true, live: false })
   let mic: MediaStream | null = null
-  if (o.micOn) {
-    try { mic = await getMic(o.micId) } catch (e) { if (!error) error = friendly(e, 'microphone') }
-  }
-  if (seq !== previewSeq || recorderStore.get().phase !== 'idle') { stopStream(stream); stopStream(mic); return }
+  let error: RecError | null = null
+  try { mic = await getMic(o.micId) } catch (e) { error = friendly(e, 'microphone') }
+  if (seq !== previewSeq || recorderStore.get().phase !== 'idle') { stopStream(mic); return }
   previewMic = mic
   if (mic) attachMeter(mic)
-  previewStore.set({ stream, error, busy: false })
+  previewStore.set({ error, busy: false, live: !!mic })
   void refreshDevices()
 }
 function stopPreviewStreams() {
-  stopStream(previewStore.get().stream)
   stopStream(previewMic)
   previewMic = null
   if (!session) detachMeter()
@@ -186,7 +175,7 @@ function stopPreviewStreams() {
 export function stopPreview() {
   previewSeq++
   stopPreviewStreams()
-  previewStore.set({ stream: null, error: null, busy: false })
+  previewStore.set({ error: null, busy: false, live: false })
 }
 
 // ------------------------------------------------------------------ mic level meter (WebAudio)
@@ -279,29 +268,26 @@ function makeTicker(fps: number, onTick: () => void): Ticker {
 
 // ------------------------------------------------------------------ session
 interface Stroke { tool: 'pen' | 'highlighter'; color: string; pts: number[] }   // pts: x0,y0,x1,y1… normalised 0..1
-interface Plan { canvas: boolean; mime: string }
+interface Plan { mime: string }
 interface Part { blob: Blob; mime: string }
 interface Card { title: string; presenter: string; org: string; app: string; footer: string; primary: string; primaryDark: string; accent: string; logo: HTMLImageElement | null }
 interface Session {
-  mode: Mode
   host: Window | null       // window that owns the display capture (pop-out), or null for this window
   screen: MediaStream | null
-  cam: MediaStream | null
   mic: MediaStream | null
   audioCtx: AudioContext | null
   audioTrack: MediaStreamTrack | null
   micGain: GainNode | null
   canvas: HTMLCanvasElement | null
   canvasTrack: MediaStreamTrack | null
-  soft: { a: HTMLCanvasElement; b: HTMLCanvasElement } | null
   screenEl: HTMLVideoElement | null
-  camEl: HTMLVideoElement | null
   output: MediaStream | null
   recorder: MediaRecorder | null
   plans: Plan[]
   attempt: number
   chunks: Blob[]
   bytes: number
+  total: number          // bytes produced by all recorders of this recording (health meter)
   mime: string
   ticker: Ticker | null
   watch: number
@@ -319,7 +305,6 @@ interface Session {
   transcript: TranscriptLine[]
   stopSpeech: (() => void) | null
   watermark: string | null
-  softFocus: boolean
   bps: number
   parts: Part[]              // finished pieces of this recording (more than one only when a recorder had to be replaced)
   restarts: number
@@ -329,9 +314,12 @@ interface Session {
   intro: boolean
   outro: boolean
   outroStart: number         // performance.now() when the outro card started (0 = not yet)
-  camShape: CamShape
-  camFilter: CamFilter
-  camBorder: string
+  view: Rect                 // part of the source that is on the picture right now (eased towards region + zoom)
+  dest: Rect                 // where that part sits on the picture (letterboxing), 0..1
+  proceed: ((go: boolean) => void) | null    // resolves the "choose the area" / "scheduled start" wait
+  autoPause: boolean
+  quietSince: number         // performance.now() since when the microphone has been silent (0 = somebody speaks)
+  health: { at: number; frames: number; bytes: number; dropped: number }
 }
 let session: Session | null = null
 
@@ -351,25 +339,8 @@ const firstFrame = (v: HTMLVideoElement, ms: number) => new Promise<boolean>((re
   void v.play().catch(() => undefined)
 })
 
-type Src = HTMLVideoElement | HTMLCanvasElement
-const dims = (v: Src) => (v instanceof HTMLVideoElement ? [v.videoWidth, v.videoHeight] : [v.width, v.height])
-function drawCover(ctx: CanvasRenderingContext2D, v: Src, x: number, y: number, w: number, h: number, mirror = false) {
-  const [vw, vh] = dims(v)
-  if (!vw || !vh) return
-  const scale = Math.max(w / vw, h / vh)
-  const sw = w / scale, sh = h / scale
-  const sx = (vw - sw) / 2, sy = (vh - sh) / 2
-  if (mirror) { ctx.save(); ctx.translate(x + w, y); ctx.scale(-1, 1); ctx.drawImage(v, sx, sy, sw, sh, 0, 0, w, h); ctx.restore() }
-  else ctx.drawImage(v, sx, sy, sw, sh, x, y, w, h)
-}
-function drawContain(ctx: CanvasRenderingContext2D, v: HTMLVideoElement, X: number, Y: number, W: number, H: number) {
-  const vw = v.videoWidth, vh = v.videoHeight
-  if (!vw || !vh) return
-  const scale = Math.min(W / vw, H / vh)
-  const w = vw * scale, h = vh * scale
-  ctx.drawImage(v, X + (W - w) / 2, Y + (H - h) / 2, w, h)
-}
-export const CAM_FILTERS: Record<CamFilter, string> = { none: 'none', warm: 'sepia(0.3) saturate(1.4) brightness(1.04)', bw: 'grayscale(1) contrast(1.1)', contrast: 'contrast(1.35) saturate(1.2)' }
+const FULL: Rect = { x: 0, y: 0, w: 1, h: 1 }
+const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v))
 const INTRO_MS = 3000, OUTRO_MS = 3000
 const ease = (t: number) => 1 - Math.pow(1 - Math.max(0, Math.min(1, t)), 3)
 /** Branded title card (intro / outro), drawn over the live picture. `t` runs 0..1 over the card's three seconds. */
@@ -436,69 +407,63 @@ function loadCardLogo(url: string): Promise<HTMLImageElement | null> {
   })
 }
 
-/** "Soft focus": the centre of the camera picture stays sharp, the edges are blurred. No person segmentation involved. */
-function softFrame(s: Session, v: HTMLVideoElement): Src {
-  if (!s.softFocus || !softFocusSupported || !v.videoWidth) return v
-  const w = Math.min(640, v.videoWidth), h = Math.round((w * v.videoHeight) / v.videoWidth)
-  const soft = (s.soft ??= { a: document.createElement('canvas'), b: document.createElement('canvas') })
-  for (const c of [soft.a, soft.b]) if (c.width !== w || c.height !== h) { c.width = w; c.height = h }
-  const a = soft.a.getContext('2d')!, b = soft.b.getContext('2d')!
-  a.filter = `blur(${Math.max(4, Math.round(w / 55))}px)`
-  a.drawImage(v, 0, 0, w, h)
-  a.filter = 'none'
-  b.globalCompositeOperation = 'source-over'
-  b.clearRect(0, 0, w, h)
-  b.drawImage(v, 0, 0, w, h)
-  b.globalCompositeOperation = 'destination-in'
-  const g = b.createRadialGradient(w / 2, h * 0.46, Math.min(w, h) * 0.24, w / 2, h * 0.46, Math.min(w, h) * 0.56)
-  g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)')
-  b.fillStyle = g
-  b.fillRect(0, 0, w, h)
-  a.drawImage(soft.b, 0, 0)
-  return soft.a
+/** The part of the shared screen that should be on the picture: the chosen region, narrowed by the zoom. */
+function targetView(fx: FxState, choosing: boolean): Rect {
+  if (choosing) return FULL
+  const base = fx.region ?? FULL
+  const z = clamp(fx.zoom, 1, 4)
+  const w = base.w / z, h = base.h / z
+  return { x: clamp(fx.zoomAt.x - w / 2, base.x, base.x + base.w - w), y: clamp(fx.zoomAt.y - h / 2, base.y, base.y + base.h - h), w, h }
 }
 
 function draw(s: Session) {
   const c = s.canvas
   const ctx = c?.getContext('2d')
   if (!c || !ctx) return
-  const corner: Corner = optionsStore.get().corner
   const W = c.width, H = c.height
+  const fx = fxStore.get()
+  const choosing = recorderStore.get().phase === 'region'
   s.frames++
   ctx.fillStyle = '#0b0d14'
   ctx.fillRect(0, 0, W, H)
-  const side = s.mode === 'both' && s.camShape === 'side' && !!s.camEl?.videoWidth
-  const camW = side ? Math.round(W * 0.27) : 0
-  const filter = CAM_FILTERS[s.camFilter] ?? 'none'
-  const cam = (x: number, y: number, w: number, h: number, mirror: boolean) => {
-    if (filter !== 'none') ctx.filter = filter
-    drawCover(ctx, softFrame(s, s.camEl!), x, y, w, h, mirror)
-    if (filter !== 'none') ctx.filter = 'none'
+  // 1. the shared screen: crop (region capture), zoom & pan - eased so the picture glides instead of jumping
+  const v = s.screenEl
+  if (v && v.videoWidth && v.videoHeight) {
+    const t = targetView(fx, choosing), k = 0.2
+    const cur = s.view
+    s.view = Math.abs(cur.w - t.w) + Math.abs(cur.h - t.h) + Math.abs(cur.x - t.x) + Math.abs(cur.y - t.y) < 0.002 ? t : { x: cur.x + (t.x - cur.x) * k, y: cur.y + (t.y - cur.y) * k, w: cur.w + (t.w - cur.w) * k, h: cur.h + (t.h - cur.h) * k }
+    const sx = s.view.x * v.videoWidth, sy = s.view.y * v.videoHeight, sw = Math.max(2, s.view.w * v.videoWidth), sh = Math.max(2, s.view.h * v.videoHeight)
+    const scale = Math.min(W / sw, H / sh)
+    const dw = sw * scale, dh = sh * scale, dx = (W - dw) / 2, dy = (H - dh) / 2
+    ctx.drawImage(v, sx, sy, sw, sh, dx, dy, dw, dh)
+    s.dest = { x: dx / W, y: dy / H, w: dw / W, h: dh / H }
+    if (choosing) {
+      // "Choose the area": the whole screen stays visible, everything outside the chosen rectangle is dimmed.
+      const r = fx.region ?? FULL
+      const rx = dx + r.x * dw, ry = dy + r.y * dh, rw = r.w * dw, rh = r.h * dh
+      ctx.save()
+      ctx.fillStyle = 'rgba(6,10,18,.62)'
+      ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.rect(rx, ry, rw, rh); ctx.fill('evenodd')
+      ctx.strokeStyle = s.card?.primary ?? '#ef7622'; ctx.lineWidth = Math.max(3, H * 0.005); ctx.setLineDash([H * 0.02, H * 0.012]); ctx.strokeRect(rx, ry, rw, rh)
+      ctx.restore()
+      return
+    }
   }
-  if (s.screenEl) drawContain(ctx, s.screenEl, 0, 0, W - camW, H)
-  else if (s.camEl) cam(0, 0, W, H, false)
-  if (side) {
-    cam(W - camW, 0, camW, H, true)
-    ctx.fillStyle = s.camBorder
-    ctx.fillRect(W - camW - Math.max(3, H * 0.006), 0, Math.max(3, H * 0.006), H)
-  } else if (s.mode === 'both' && s.camEl && s.camEl.videoWidth) {
-    const round = s.camShape === 'rounded'
-    const dh = Math.round(H * 0.27), dw = round ? Math.round(dh * 1.34) : dh, m = Math.round(H * 0.04)
-    const x = corner === 'tl' || corner === 'bl' ? m : W - m - dw
-    const y = corner === 'tl' || corner === 'tr' ? m : H - m - dh
-    const shape = (inset: number) => { ctx.beginPath(); if (round) ctx.roundRect(x + inset, y + inset, dw - inset * 2, dh - inset * 2, dh * 0.16); else ctx.arc(x + dw / 2, y + dh / 2, dh / 2 - inset, 0, Math.PI * 2) }
+  // 2. spotlight: everything except the movable shape is dimmed
+  if (fx.spot.on) {
+    const cx = fx.spot.x * W, cy = fx.spot.y * H, r = clamp(fx.spot.size, 0.06, 0.6) * H
     ctx.save()
-    ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = dh * 0.12; ctx.shadowOffsetY = dh * 0.03
-    shape(0); ctx.fillStyle = '#111'; ctx.fill()
+    ctx.fillStyle = 'rgba(4,8,16,.66)'
+    ctx.beginPath(); ctx.rect(0, 0, W, H)
+    if (fx.spot.shape === 'rect') ctx.roundRect(cx - r * 1.6, cy - r, r * 3.2, r * 2, r * 0.12); else { ctx.moveTo(cx + r, cy); ctx.arc(cx, cy, r, 0, Math.PI * 2) }
+    ctx.fill('evenodd')
+    ctx.strokeStyle = 'rgba(255,255,255,.75)'; ctx.lineWidth = Math.max(2, H * 0.003)
+    ctx.beginPath()
+    if (fx.spot.shape === 'rect') ctx.roundRect(cx - r * 1.6, cy - r, r * 3.2, r * 2, r * 0.12); else ctx.arc(cx, cy, r, 0, Math.PI * 2)
+    ctx.stroke()
     ctx.restore()
-    ctx.save()
-    shape(0); ctx.clip()
-    cam(x, y, dw, dh, true)
-    ctx.restore()
-    shape(1.5)
-    ctx.lineWidth = Math.max(3, H * 0.006); ctx.strokeStyle = s.camBorder; ctx.stroke()
   }
-  // pen / highlighter strokes
+  // 3. pen / highlighter strokes
   if (s.strokes.length) {
     ctx.save()
     ctx.lineCap = 'round'; ctx.lineJoin = 'round'
@@ -515,7 +480,7 @@ function draw(s: Session) {
     }
     ctx.restore()
   }
-  // laser pointer: a short fading trail, nothing stays on the picture
+  // 4. laser pointer: a short fading trail, nothing stays on the picture
   if (s.laser.length) {
     const now = performance.now()
     while (s.laser.length && now - s.laser[0].t > 900) s.laser.shift()
@@ -534,12 +499,14 @@ function draw(s: Session) {
     if (p) { ctx.globalAlpha = Math.max(0, 1 - (now - p.t) / 900); ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(p.x * W, p.y * H, Math.max(4, H * 0.008), 0, Math.PI * 2); ctx.fill() }
     ctx.restore()
   }
+  // 5. intro / outro cards
   if (s.card && s.recorder) {
     const ms = elapsed(s)
     if (s.outroStart) drawCard(ctx, W, H, s.card, 'outro', (performance.now() - s.outroStart) / OUTRO_MS)
     else if (s.intro && ms < INTRO_MS) { drawCard(ctx, W, H, s.card, 'intro', ms / INTRO_MS); return }
     if (s.outroStart) return
   }
+  // 6. watermark
   if (s.watermark) {
     const text = `${s.watermark} · ${stamp(new Date())}`
     const fs = Math.max(13, Math.round(H * 0.022))
@@ -547,21 +514,50 @@ function draw(s: Session) {
     ctx.textBaseline = 'middle'
     const tw = ctx.measureText(text).width
     const padX = fs * 0.7, bh = fs * 1.9, m = Math.round(H * 0.025)
-    const right = s.mode === 'both' && corner === 'bl'
-    const bx = right ? W - m - tw - padX * 2 : m
-    const by = H - m - bh
     ctx.fillStyle = 'rgba(0,0,0,.45)'
-    ctx.beginPath(); ctx.roundRect(bx, by, tw + padX * 2, bh, bh / 2); ctx.fill()
+    ctx.beginPath(); ctx.roundRect(m, H - m - bh, tw + padX * 2, bh, bh / 2); ctx.fill()
     ctx.fillStyle = 'rgba(255,255,255,.88)'
-    ctx.fillText(text, bx + padX, by + bh / 2 + 1)
+    ctx.fillText(text, m + padX, H - m - bh / 2 + 1)
   }
 }
 
+// ---- live effects (pointer positions are picture coordinates 0..1, i.e. what the preview shows) ----
+/** Picture point -> point on the shared screen. */
+function toSource(x: number, y: number): { x: number; y: number } {
+  const s = session
+  if (!s) return { x, y }
+  return { x: clamp(s.view.x + ((x - s.dest.x) / (s.dest.w || 1)) * s.view.w, 0, 1), y: clamp(s.view.y + ((y - s.dest.y) / (s.dest.h || 1)) * s.view.h, 0, 1) }
+}
+/** Region capture: record only this rectangle (dragged over the preview). null = the whole screen again. */
+export function setRegion(r: Rect | null) {
+  if (!r) { fxStore.set((f) => ({ ...f, region: null, pick: f.pick === 'region' ? 'off' : f.pick })); log('rec: region capture off (whole screen)'); return }
+  const a = toSource(r.x, r.y), b = toSource(r.x + r.w, r.y + r.h)
+  const reg = { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) }
+  if (reg.w < 0.05 || reg.h < 0.05) return
+  fxStore.set((f) => ({ ...f, region: reg, zoom: 1, pick: recorderStore.get().phase === 'region' ? 'region' : 'off' }))
+  log(`rec: region capture ${Math.round(reg.w * 100)}% x ${Math.round(reg.h * 100)}% of the screen at ${Math.round(reg.x * 100)}%,${Math.round(reg.y * 100)}%`)
+}
+/** Zoom to `scale` (1 = off) around a point of the preview; without a point the current centre is kept. */
+export function zoomTo(scale: number, x?: number, y?: number) {
+  const at = x === undefined || y === undefined ? null : toSource(x, y)
+  fxStore.set((f) => ({ ...f, zoom: clamp(scale, 1, 4), zoomAt: at ?? f.zoomAt }))
+}
+/** Pan while zoomed: move the centre by a fraction of the visible part. */
+export function panBy(dx: number, dy: number) {
+  const s = session
+  if (!s) return
+  fxStore.set((f) => ({ ...f, zoomAt: { x: clamp(f.zoomAt.x + dx * s.view.w, 0, 1), y: clamp(f.zoomAt.y + dy * s.view.h, 0, 1) } }))
+}
+export function setSpot(p: Partial<FxState['spot']>) { fxStore.set((f) => ({ ...f, spot: { ...f.spot, ...p } })) }
+export function setPick(pick: Pick) { fxStore.set((f) => ({ ...f, pick })); if (pick !== 'off') annotStore.set((a) => ({ ...a, tool: 'off' })) }
+/** "Choose the area" / scheduled start: go on with the recording now. */
+export function proceedRecording() { session?.proceed?.(true) }
+
 function grabThumb(s: Session): string | undefined {
   try {
-    const src: HTMLCanvasElement | HTMLVideoElement | null = s.canvas ?? s.screenEl ?? s.camEl
+    const src = s.canvas
     if (!src) return undefined
-    const [sw, sh] = dims(src)
+    const sw = src.width, sh = src.height
     if (!sw || !sh) return undefined
     const c = document.createElement('canvas')
     c.width = 320; c.height = Math.round((320 * sh) / sw)
@@ -575,12 +571,15 @@ function teardown(s: Session) {
   clearTimeout(s.watch)
   s.ticker?.stop()
   s.stopSpeech?.(); s.stopSpeech = null
-  stopStream(s.output); stopStream(s.screen); stopStream(s.cam); stopStream(s.mic)
+  stopStream(s.output); stopStream(s.screen); stopStream(s.mic)
   try { s.canvasTrack?.stop() } catch { /* ignore */ }
-  for (const v of [s.screenEl, s.camEl]) if (v) { v.pause(); v.srcObject = null }
+  if (s.screenEl) { s.screenEl.pause(); s.screenEl.srcObject = null }
+  s.proceed?.(false)
   detachMeter()
   if (s.audioCtx) void s.audioCtx.close().catch(() => undefined)
   annotStore.set((a) => ({ ...a, tool: 'off', count: 0 }))
+  fxStore.set(FX0)
+  healthStore.set((h) => ({ ...h, level: 'idle' }))
   if (session === s) session = null
 }
 
@@ -597,7 +596,7 @@ function ensureCanvas(s: Session, w: number, h: number) {
   s.width = c.width; s.height = c.height
   draw(s)
   s.canvasTrack = c.captureStream(30).getVideoTracks()[0]
-  try { s.canvasTrack.contentHint = s.mode === 'camera' ? 'motion' : 'detail' } catch { /* optional */ }
+  try { s.canvasTrack.contentHint = 'detail' } catch { /* optional */ }
   set({ hasCanvas: true })
   log(`rec: canvas compositor ${c.width}x${c.height} @30fps`)
 }
@@ -613,18 +612,17 @@ function beginRecorder(s: Session, attempt: number) {
   const plan = s.plans[attempt]
   s.attempt = attempt
   const q = QUALITY[optionsStore.get().quality]
-  if (plan.canvas) ensureCanvas(s, q.w, q.h)
-  const raw = (s.screen ?? s.cam)!.getVideoTracks()[0]
-  const videoTrack = plan.canvas ? s.canvasTrack! : raw
+  ensureCanvas(s, q.w, q.h)
+  const videoTrack = s.canvasTrack!
   s.output = new MediaStream(s.audioTrack ? [videoTrack, s.audioTrack] : [videoTrack])
   const rec = new MediaRecorder(s.output, { ...(plan.mime ? { mimeType: plan.mime } : {}), videoBitsPerSecond: s.bps, audioBitsPerSecond: 128_000 })
   s.recorder = rec
   s.chunks = []; s.bytes = 0
   const part = s.parts.length + 1
   s.mime = rec.mimeType || plan.mime || 'video/webm'
-  const pipeline = `${plan.canvas ? 'canvas composite' : 'direct stream'}, ${s.mime}${s.audioTrack ? ', audio' : ', no audio'}${s.host ? ', display capture owned by the pop-out window' : ''}${part > 1 ? `, part ${part}` : ''}`
+  const pipeline = `canvas composite, ${s.mime}${s.audioTrack ? ', audio' : ', no audio'}${s.host ? ', display capture owned by the pop-out window' : ''}${part > 1 ? `, part ${part}` : ''}`
   set({ monitor: new MediaStream([videoTrack]), pipeline })
-  rec.ondataavailable = (ev) => { if (s.recorder === rec && ev.data && ev.data.size) { if (!s.bytes) log(`rec: first data chunk (${ev.data.size} bytes)`); s.chunks.push(ev.data); s.bytes += ev.data.size } }
+  rec.ondataavailable = (ev) => { if (s.recorder === rec && ev.data && ev.data.size) { if (!s.bytes) log(`rec: first data chunk (${ev.data.size} bytes)`); s.chunks.push(ev.data); s.bytes += ev.data.size; s.total += ev.data.size } }
   const next = (why: string) => {
     if (s.recorder !== rec || s.bytes > 0 || s.finalized) return false
     if (attempt + 1 >= s.plans.length) { log(`rec: ${why} - no further pipeline to try`); return false }
@@ -675,59 +673,52 @@ function beginRecorder(s: Session, attempt: number) {
   }, 3200)
 }
 
-export interface StartOptions { host?: Window }
+export interface StartOptions { host?: Window; startAt?: number }
 /** Starts a recording with the current options. Must be called from a user gesture (click / key press). */
 export async function startRecording(start: StartOptions = {}): Promise<void> {
   const ph = recorderStore.get().phase
   if ((ph !== 'idle' && !(ph === 'popout' && start.host)) || session) return
-  const o = { ...optionsStore.get(), mode: effectiveMode(optionsStore.get().mode) }
+  const o = optionsStore.get()
   const st = settingsStore.get()
   if (st.requireConsent && !consentStore.get()) { toast('Tick the recording-consent box first.', 'info'); return }
-  if (!canCamera || typeof MediaRecorder === 'undefined') {
-    set({ error: { iframe: inIframe, title: 'Live recording is not supported here', message: isMobile ? 'This app view cannot record directly. Use "Record with device camera" or "Import video" instead - the video goes through the same review, save and upload steps.' : 'This browser does not offer MediaRecorder / media capture. Use a current Microsoft Edge or Chrome over HTTPS, or import a video file.' } })
+  if (!canScreen) {
+    set({ error: { iframe: false, title: 'Screen recording needs a computer', message: 'This device or browser cannot share its screen. Open the app in Microsoft Edge or Chrome on a Windows PC or a Mac to record. Your library and the player work here.' } })
     return
   }
   const q = QUALITY[o.quality]
   stopPreview()
   const watermark = engineOverrides.watermarkName !== undefined ? engineOverrides.watermarkName : st.watermark ? watermarkText(displayUser().name) : null
   const s: Session = {
-    mode: o.mode, host: start.host ?? null, screen: null, cam: null, mic: null, audioCtx: null, audioTrack: null, micGain: null, canvas: null, canvasTrack: null, soft: null, screenEl: null, camEl: null,
-    output: null, recorder: null, plans: [], attempt: 0, chunks: [], bytes: 0, mime: '', ticker: null, watch: 0, acc: 0, segStart: 0, cancelled: false, finalized: false, width: q.w, height: q.h, ticks: 0, frames: 0,
-    strokes: [], bookmarks: [], transcript: [], stopSpeech: null, watermark, softFocus: o.softFocus && o.mode !== 'screen' && softFocusSupported, bps: q.bps,
+    host: start.host ?? null, screen: null, mic: null, audioCtx: null, audioTrack: null, micGain: null, canvas: null, canvasTrack: null, screenEl: null,
+    output: null, recorder: null, plans: [], attempt: 0, chunks: [], bytes: 0, total: 0, mime: '', ticker: null, watch: 0, acc: 0, segStart: 0, cancelled: false, finalized: false, width: q.w, height: q.h, ticks: 0, frames: 0,
+    strokes: [], bookmarks: [], transcript: [], stopSpeech: null, watermark, bps: q.bps,
     parts: [], restarts: 0, stopRequested: false, laser: [], card: null, intro: o.introCard, outro: o.outroCard, outroStart: 0,
-    camShape: o.camShape, camFilter: o.mode === 'screen' ? 'none' : o.camFilter, camBorder: o.camBorder ? brandColors()?.primary ?? '#ef7622' : 'rgba(255,255,255,.92)',
+    view: FULL, dest: FULL, proceed: null, autoPause: o.autoPause && o.micOn, quietSince: 0, health: { at: 0, frames: 0, bytes: 0, dropped: 0 },
   }
   session = s
   captionStore.set({ interim: '', lines: [] })
-  set({ phase: 'starting', error: null, result: null, elapsedMs: 0, count: 0, mode: o.mode, micMuted: false, hasMic: false, hasCanvas: false, bookmarks: [], pipeline: '' })
-  log(`rec: start requested - mode ${o.mode}, ${q.w}x${q.h}, mic ${o.micOn ? `on (noise suppression ${o.noiseSuppression ? 'on' : 'off'}, echo cancellation ${o.echoCancellation ? 'on' : 'off'})` : 'off'}, system audio ${o.systemAudio ? 'on' : 'off'}, watermark ${watermark ? 'on' : 'off'}, iframe ${inIframe}, display-capture policy ${String(policyAllows('display-capture'))}${start.host ? ', capture via pop-out window' : ''}`)
+  fxStore.set(FX0)
+  healthStore.set({ fps: 0, kbps: 0, dropped: 0, level: 'idle' })
+  set({ phase: 'starting', error: null, result: null, elapsedMs: 0, count: 0, micMuted: false, hasMic: false, hasCanvas: false, bookmarks: [], pipeline: '', startAt: 0, autoPaused: false })
+  log(`rec: start requested - screen, ${q.w}x${q.h}, mic ${o.micOn ? `on (noise suppression ${o.noiseSuppression ? 'on' : 'off'}, echo cancellation ${o.echoCancellation ? 'on' : 'off'})` : 'off'}, system audio ${o.systemAudio ? 'on' : 'off'}, watermark ${watermark ? 'on' : 'off'}, region ${o.region ? 'chosen first' : 'whole screen'}, auto-pause ${s.autoPause ? 'on' : 'off'}${start.startAt ? `, scheduled for ${new Date(start.startAt).toLocaleTimeString()}` : ''}, iframe ${inIframe}, display-capture policy ${String(policyAllows('display-capture'))}${start.host ? ', capture via pop-out window' : ''}`)
 
   // 1. capture
-  let step: Step = 'screen'
   try {
-    if (o.mode !== 'camera') {
-      const md = (start.host ?? window).navigator.mediaDevices
-      if (!md?.getDisplayMedia) throw new DOMException('Screen capture is not available in this browser', 'NotSupportedError')
-      s.screen = await md.getDisplayMedia({ video: { width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: 30 } }, audio: o.systemAudio })
-      const t = s.screen.getVideoTracks()[0]
-      try { if (t) t.contentHint = 'detail' } catch { /* optional */ }
-      const ts = t?.getSettings() ?? {}
-      /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
-      log(`rec: display capture granted - ${(ts as any).displaySurface ?? 'surface'} ${ts.width}x${ts.height}, track ${t?.readyState}, system audio ${s.screen.getAudioTracks().length ? 'yes' : 'no'}`)
-    }
-    if (o.mode !== 'screen') {
-      step = 'camera'
-      s.cam = o.mode === 'both' ? await getCam(o.cameraId, 640, 480) : await getCam(o.cameraId, q.w, q.h)
-      const ts = s.cam.getVideoTracks()[0]?.getSettings() ?? {}
-      log(`rec: camera granted - ${ts.width}x${ts.height}`)
-    }
+    const md = (start.host ?? window).navigator.mediaDevices
+    if (!md?.getDisplayMedia) throw new DOMException('Screen capture is not available in this browser', 'NotSupportedError')
+    s.screen = await md.getDisplayMedia({ video: { width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: 30 } }, audio: o.systemAudio })
+    const t = s.screen.getVideoTracks()[0]
+    try { if (t) t.contentHint = 'detail' } catch { /* optional */ }
+    const ts = t?.getSettings() ?? {}
+    /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
+    log(`rec: display capture granted - ${(ts as any).displaySurface ?? 'surface'} ${ts.width}x${ts.height}, track ${t?.readyState}, system audio ${s.screen.getAudioTracks().length ? 'yes' : 'no'}`)
   } catch (e) {
     if (s.cancelled) { teardown(s); return }
-    const err = friendly(e, step)
-    if (step === 'screen' && err.popout && policyAllows('display-capture') !== true && /polic|disallowed|not allowed by the user agent/i.test(String((e as Error)?.message))) screenBlockedStore.set(true)
+    const err = friendly(e, 'screen')
+    if (err.popout && policyAllows('display-capture') !== true && /polic|disallowed|not allowed by the user agent/i.test(String((e as Error)?.message))) screenBlockedStore.set(true)
     fail(s, err); return
   }
-  if (o.micOn) {
+  if (o.micOn && canMic) {
     try { s.mic = await getMic(o.micId); log('rec: microphone granted') }
     catch (e) { const f = friendly(e, 'microphone'); toast(`Recording without microphone - ${f.title.toLowerCase()}. ${f.message}`, 'err') }
   }
@@ -736,7 +727,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
 
   try {
     // 2. audio: mic (+ meter, + live mute) and system/tab audio mixed into one track
-    const sysAudio = s.screen?.getAudioTracks().length ? s.screen : null
+    const sysAudio = s.screen.getAudioTracks().length ? s.screen : null
     if (s.mic || sysAudio) {
       const ac = (s.audioCtx = new AudioContext())
       if (ac.state === 'suspended') await ac.resume().catch(() => undefined)
@@ -751,73 +742,83 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
       s.audioTrack = dest.stream.getAudioTracks()[0] ?? null
       log(`rec: audio mix ready (${[s.mic ? 'microphone' : '', sysAudio ? 'system audio' : ''].filter(Boolean).join(' + ')}, context ${ac.state})`)
     }
+    if (!s.mic) s.autoPause = false
 
-    // 3. video sources: wait until they really deliver frames before anything is recorded
-    if (s.screen) s.screenEl = videoEl(s.screen)
-    if (s.cam) s.camEl = videoEl(s.cam)
-    for (const [name, v] of [['screen', s.screenEl], ['camera', s.camEl]] as const) {
-      if (!v) continue
-      const ok = await firstFrame(v, 4000)
-      log(`rec: ${name} source ${ok ? `delivers frames (${v.videoWidth}x${v.videoHeight})` : 'has NOT delivered a frame after 4 s'}`)
-    }
+    // 3. the screen: wait until it really delivers frames before anything is recorded
+    s.screenEl = videoEl(s.screen)
+    const ok = await firstFrame(s.screenEl, 4000)
+    log(`rec: screen source ${ok ? `delivers frames (${s.screenEl.videoWidth}x${s.screenEl.videoHeight})` : 'has NOT delivered a frame after 4 s'}`)
     if (s.cancelled || session !== s) return
 
-    // Display capture never reaches the encoder directly: it is always drawn onto the fixed-size canvas and encoded as WebM.
-    const display = o.mode !== 'camera'
-    const cards = s.intro || s.outro
-    if (cards) {
-      const bc = brandColors(), b = brandStore.get()
-      s.card = {
-        title: o.cardTitle.trim() || 'Recording', presenter: engineOverrides.presenter ?? displayUser().name, org: orgName(), app: appName(), footer: b.packaged.footerText,
-        primary: bc?.primary ?? '#ef7622', primaryDark: bc?.primaryDark ?? '#c85a0e', accent: bc?.accent ?? '#1f2b3d', logo: await loadCardLogo(b.logo),
-      }
+    const bc = brandColors(), b = brandStore.get()
+    s.card = {
+      title: o.cardTitle.trim() || 'Recording', presenter: engineOverrides.presenter ?? displayUser().name, org: orgName(), app: appName(), footer: b.packaged.footerText,
+      primary: bc?.primary ?? '#ef7622', primaryDark: bc?.primaryDark ?? '#c85a0e', accent: bc?.accent ?? '#1f2b3d', logo: s.intro || s.outro ? await loadCardLogo(b.logo) : null,
     }
-    const needCanvas = display || !!watermark || s.softFocus || cards || s.camFilter !== 'none' || (o.mode === 'camera' && !isMobile)
-    const mimes = (display ? SCREEN_MIME_CANDIDATES : MIME_CANDIDATES).filter(supportsMime)
-    const pref = mimes[0] ?? ''
-    const alt = mimes.filter((m) => m !== pref && (display ? true : /webm/.test(m))).slice(0, 2)
-    s.plans = [...(needCanvas ? [] : [{ canvas: false, mime: pref }]), { canvas: true, mime: pref }, ...alt.map((mime) => ({ canvas: true, mime }))]
-    if (needCanvas) {
-      let w = q.w, h = q.h
-      if (o.mode === 'camera' && s.camEl?.videoWidth) {
-        // Follow the camera's real shape (portrait on a phone held upright) instead of forcing 16:9.
-        const v = s.camEl
-        const k = Math.min(1, Math.max(q.w, q.h) / Math.max(v.videoWidth, v.videoHeight))
-        w = v.videoWidth * k; h = v.videoHeight * k
-      }
-      ensureCanvas(s, w, h)
-    } else {
-      const set_ = (s.screen ?? s.cam)!.getVideoTracks()[0].getSettings()
-      s.width = set_.width ?? q.w; s.height = set_.height ?? q.h
-    }
+    // Display capture never reaches the encoder directly: it is always drawn onto the fixed-size canvas.
+    s.plans = MIME_CANDIDATES.filter(supportsMime).slice(0, 3).map((mime) => ({ mime }))
+    if (!s.plans.length) s.plans = [{ mime: '' }]
+    ensureCanvas(s, q.w, q.h)
 
-    // The user pressed "Stop sharing" in the browser bar, closed the pop-out, or the camera was unplugged.
-    const onEnded = (what: string) => () => {
+    // The user pressed "Stop sharing" in the browser bar or closed the pop-out.
+    s.screen.getVideoTracks()[0]?.addEventListener('ended', () => {
       if (session !== s) return
-      log(`rec: ${what} track ended`)
+      log('rec: Screen sharing track ended')
       const p = recorderStore.get().phase
-      if (p === 'recording' || p === 'paused') { toast(`${what} ended - recording stopped and kept.`, 'info'); void stopRecording() }
-      else if (p === 'starting' || p === 'countdown') cancelRecording()
-    }
-    s.screen?.getVideoTracks()[0]?.addEventListener('ended', onEnded('Screen sharing'))
-    s.cam?.getVideoTracks()[0]?.addEventListener('ended', onEnded('The camera'))
+      if (p === 'recording' || p === 'paused') { toast('Screen sharing ended - recording stopped and kept.', 'info'); void stopRecording() }
+      else if (p === 'starting' || p === 'countdown' || p === 'region' || p === 'armed') cancelRecording()
+    })
 
-    // 4. one ticker drives compositing, the timer, the auto-stop and the thumbnail - also in background tabs
+    // 4. one ticker drives compositing, the timer, the health meter, auto-pause, the auto-stop and the thumbnail - also in background tabs
     s.ticker = makeTicker(30, () => {
       if (session !== s) return
-      if (s.canvas) draw(s)
+      draw(s)
       if (++s.ticks % 6 !== 0) return
       const p = recorderStore.get().phase
       if (p !== 'recording' && p !== 'paused') return
-      const ms = elapsed(s)
+      const ms = elapsed(s), now = performance.now()
       set({ elapsedMs: ms })
-      if (!s.thumb && ms > 900) s.thumb = grabThumb(s)
+      if (!s.thumb && ms > (s.intro ? INTRO_MS + 600 : 900)) s.thumb = grabThumb(s)
+      // health: frames drawn and bytes produced over the last second
+      if (p === 'recording' && now - s.health.at >= 1000) {
+        const dt = (now - s.health.at) / 1000
+        if (s.health.at) {
+          const fps = (s.frames - s.health.frames) / dt, kbps = ((s.total - s.health.bytes) * 8) / dt / 1000
+          s.health.dropped += Math.max(0, Math.round(30 * dt - (s.frames - s.health.frames)))
+          healthStore.set({ fps: Math.round(fps), kbps: Math.round(kbps), dropped: s.health.dropped, level: fps >= 24 && (kbps > 40 || ms < 4000) ? 'good' : fps >= 14 ? 'fair' : 'poor' })
+        }
+        s.health.at = now; s.health.frames = s.frames; s.health.bytes = s.total
+      }
+      // auto-pause on silence: pause after 4 s without a voice, resume as soon as somebody speaks again
+      if (s.autoPause && !recorderStore.get().micMuted && !s.outroStart && ms > (s.intro ? INTRO_MS : 0) + 1500) {
+        const lvl = getMicLevel()
+        if (p === 'recording') {
+          if (lvl > 0.05) s.quietSince = 0
+          else if (!s.quietSince) s.quietSince = now
+          else if (now - s.quietSince > 4000) { s.quietSince = 0; togglePause(true); log('rec: auto-paused (silence)') }
+        } else if (recorderStore.get().autoPaused && lvl > 0.09) { togglePause(true); log('rec: auto-resumed (voice)') }
+      }
       const max = settingsStore.get().maxMinutes
       if (max > 0 && ms >= max * 60_000 && p === 'recording') { toast(`Maximum length of ${max} min reached - recording stopped.`, 'info'); void stopRecording() }
     })
-    set({ monitor: new MediaStream([s.canvasTrack ?? (s.screen ?? s.cam)!.getVideoTracks()[0]]), hasMic: !!s.mic })
+    set({ monitor: new MediaStream([s.canvasTrack!]), hasMic: !!s.mic })
 
-    // 5. countdown
+    // 5. optional waits: choose the area first, scheduled start, countdown
+    const wait = (phase: 'region' | 'armed', until = 0) => new Promise<boolean>((resolve) => {
+      let timer = 0
+      s.proceed = (go) => { clearInterval(timer); s.proceed = null; resolve(go) }
+      set({ phase, startAt: until })
+      if (until) timer = window.setInterval(() => { if (Date.now() >= until) s.proceed?.(true); else set({ count: Math.ceil((until - Date.now()) / 1000) }) }, 250)
+    })
+    if (o.region) {
+      fxStore.set((f) => ({ ...f, pick: 'region' }))
+      if (!(await wait('region')) || s.cancelled || session !== s) return
+      fxStore.set((f) => ({ ...f, pick: 'off' }))
+    }
+    if (start.startAt && start.startAt > Date.now() + 1500) {
+      set({ count: Math.ceil((start.startAt - Date.now()) / 1000) })
+      if (!(await wait('armed', start.startAt)) || s.cancelled || session !== s) return
+    }
     if (st.countdown) {
       for (let n = 3; n >= 1; n--) {
         set({ phase: 'countdown', count: n })
@@ -830,7 +831,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
     beginRecorder(s, 0)
     s.segStart = performance.now()
     log(`rec: recording (ticker: ${s.ticker.kind()})`)
-    set({ phase: 'recording', count: 0 })
+    set({ phase: 'recording', count: 0, startAt: 0 })
     if (o.captions && speechSupported && s.mic) {
       let warned = false
       s.stopSpeech = startSpeech(
@@ -863,7 +864,7 @@ async function finalize(s: Session) {
   const bytes = parts.reduce((n, p) => n + p.blob.size, 0)
   const width = s.width, height = s.height, thumb = s.thumb, bps = s.bps
   const vt = s.output?.getVideoTracks()[0]
-  const diag = `pipeline ${s.attempt + 1}/${s.plans.length} (${recorderStore.get().pipeline}), ${parts.length} part${parts.length === 1 ? '' : 's'}, ${bytes} bytes, ${s.canvas ? `${s.frames} frames drawn, ` : ''}ticker ${s.ticker?.kind() ?? 'n/a'}, video track ${vt ? `${vt.readyState}${vt.muted ? ' muted' : ''}` : 'missing'}, window ${document.hidden ? 'hidden' : 'visible'}, measured ${durationMs} ms`
+  const diag = `pipeline ${s.attempt + 1}/${s.plans.length} (${recorderStore.get().pipeline}), ${parts.length} part${parts.length === 1 ? '' : 's'}, ${bytes} bytes, ${s.frames} frames drawn, ticker ${s.ticker?.kind() ?? 'n/a'}, video track ${vt ? `${vt.readyState}${vt.muted ? ' muted' : ''}` : 'missing'}, window ${document.hidden ? 'hidden' : 'visible'}, measured ${durationMs} ms`
   const bookmarks = s.bookmarks.slice().sort((a, b) => a.t - b.t), transcript = s.transcript.slice()
   teardown(s)
   consentStore.set(false)
@@ -871,7 +872,7 @@ async function finalize(s: Session) {
   if (s.cancelled) { log('rec: cancelled - nothing kept'); back(null); return }
   log(`rec: stopped - ${diag}`)
   if (!bytes) {
-    back({ iframe: false, title: 'Nothing was recorded', message: `The recorder produced no data, so nothing was saved. Reason: ${vt && vt.readyState === 'ended' && durationMs < 1500 ? 'the shared screen or camera ended right after it started' : vt?.muted ? 'the shared source delivered no frames (it may be minimised or protected)' : 'the browser encoder returned no video'}. Try again${s.mode !== 'camera' ? ', pick "Entire screen" or another window' : ''}. Technical details: ${diag}.` })
+    back({ iframe: false, title: 'Nothing was recorded', message: `The recorder produced no data, so nothing was saved. Reason: ${vt && vt.readyState === 'ended' && durationMs < 1500 ? 'the shared screen ended right after it started' : vt?.muted ? 'the shared source delivered no frames (it may be minimised or protected)' : 'the browser encoder returned no video'}. Try again and pick "Entire screen" or another window. Technical details: ${diag}.` })
     return
   }
   let blob = parts[0].blob, base = blob.type || 'video/webm', finalMs = durationMs
@@ -911,20 +912,21 @@ export async function reverifyResult(): Promise<boolean> {
   return true
 }
 
-export function togglePause() {
+export function togglePause(auto = false) {
   const s = session
   const ph = recorderStore.get().phase
   if (!s?.recorder) return
   if (ph === 'recording') {
     s.recorder.pause()
     s.acc += performance.now() - s.segStart; s.segStart = 0
-    set({ phase: 'paused', elapsedMs: s.acc })
-    log('rec: paused')
+    set({ phase: 'paused', elapsedMs: s.acc, autoPaused: auto })
+    if (!auto) log('rec: paused')
   } else if (ph === 'paused') {
     s.recorder.resume()
     s.segStart = performance.now()
-    set({ phase: 'recording' })
-    log('rec: resumed')
+    s.quietSince = 0
+    set({ phase: 'recording', autoPaused: false })
+    if (!auto) log('rec: resumed')
   }
 }
 
@@ -964,7 +966,7 @@ export function cancelRecording() {
   if (ph === 'recording' || ph === 'paused') { try { s.recorder?.stop() } catch { void finalize(s) } return }
   log('rec: cancelled before recording started')
   teardown(s)
-  set({ phase: 'idle', monitor: null, count: 0, elapsedMs: 0, hasCanvas: false })
+  set({ phase: 'idle', monitor: null, count: 0, elapsedMs: 0, hasCanvas: false, startAt: 0 })
 }
 
 export function toggleMic() {
@@ -1000,7 +1002,7 @@ export function laserMove(x: number, y: number) {
 }
 export function strokeStart(x: number, y: number) {
   const s = session; const a = annotStore.get()
-  if (!s?.canvas || a.tool === 'off') return
+  if (!s?.canvas || a.tool === 'off' || fxStore.get().pick !== 'off') return
   if (a.tool === 'laser') { laserMove(x, y); return }
   s.strokes.push({ tool: a.tool, color: a.color, pts: [x, y] })
   annotStore.set({ ...a, count: s.strokes.length })
@@ -1010,9 +1012,6 @@ export function undoStroke() { const s = session; if (!s) return; s.strokes.pop(
 export function clearStrokes() { const s = session; if (!s) return; s.strokes = []; annotStore.set((a) => ({ ...a, count: 0 })) }
 /** Size of the recorded picture (for mapping pointer positions). */
 export const pictureSize = () => (session ? { w: session.width, h: session.height } : { w: 16, h: 9 })
-
-// ------------------------------------------------------------------ import / device camera fallback
-const EXT_MIME: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska', '3gp': 'video/3gpp', avi: 'video/x-msvideo' }
 
 /** Reads duration, size and a thumbnail (from a seeked frame) of a video file. Never throws: unknown values stay 0 / undefined. */
 export async function probeVideo(blob: Blob, metaMs = 10_000): Promise<{ durationMs: number; width: number; height: number; thumb?: string }> {
@@ -1045,23 +1044,22 @@ export async function probeVideo(blob: Blob, metaMs = 10_000): Promise<{ duratio
   finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url) }
 }
 
-/** A video picked with "Import video" or shot with the phone's own camera app: same review / save / upload flow as a recording. */
-export async function importVideo(file: File, source: 'import' | 'device camera'): Promise<void> {
+
+const EXT_MIME: Record<string, string> = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm', mkv: 'video/x-matroska' }
+/** Fallback only: a screen recording made with the system tool (or downloaded from the pop-out window) goes through the same review and save steps. */
+export async function importVideo(file: File): Promise<void> {
   if (recorderStore.get().phase !== 'idle') { toast('Finish the current recording first.', 'info'); return }
-  const st = settingsStore.get()
-  if (source === 'device camera' && st.requireConsent && !consentStore.get()) { toast('Tick the recording-consent box first.', 'info'); return }
   const ext = (/\.([a-z0-9]{2,4})$/i.exec(file.name)?.[1] ?? '').toLowerCase()
   const mime = (file.type || EXT_MIME[ext] || '').split(';')[0].trim()
   if (!/^video\//.test(mime)) { toast('That file is not a video.', 'err'); return }
   if (!file.size) { toast('That video is empty (0 bytes) - nothing to import.', 'err'); return }
   stopPreview()
-  set({ phase: 'stopping', error: null, result: null, monitor: null, elapsedMs: 0, mode: 'camera' })
+  set({ phase: 'stopping', error: null, result: null, monitor: null, elapsedMs: 0 })
   const info = await probeVideo(file)
-  if (!info.width && !info.durationMs) log(`${source}: the browser cannot decode this file - importing it anyway (playback may not work here)`)
   const blob = file.type === mime ? file : file.slice(0, file.size, mime)
-  log(`${source}: ${file.name || 'video'}, ${file.size} bytes, ${mime}, ${Math.round(info.durationMs / 1000)} s, ${info.width}x${info.height}`)
+  log(`import: ${file.name || 'video'}, ${file.size} bytes, ${mime}, ${Math.round(info.durationMs / 1000)} s, ${info.width}x${info.height}`)
   consentStore.set(false)
-  set({ phase: 'review', elapsedMs: info.durationMs, result: { blob, mime, ext: ext && EXT_MIME[ext] ? ext : /mp4/.test(mime) ? 'mp4' : /quicktime/.test(mime) ? 'mov' : /webm/.test(mime) ? 'webm' : 'mp4', durationMs: info.durationMs, thumb: info.thumb, width: info.width, height: info.height, bookmarks: [], transcript: [], createdAt: new Date(file.lastModified && source === 'import' ? Math.min(file.lastModified, Date.now()) : Date.now()).toISOString() } })
+  set({ phase: 'review', elapsedMs: info.durationMs, pipeline: 'imported file', result: { blob, mime, ext: ext && EXT_MIME[ext] ? ext : /mp4/.test(mime) ? 'mp4' : 'webm', durationMs: info.durationMs, thumb: info.thumb, width: info.width, height: info.height, bookmarks: [], transcript: [], createdAt: new Date().toISOString() } })
 }
 
 /** A finished recording handed over by the capture pop-out window. */
@@ -1085,7 +1083,7 @@ window.addEventListener('beforeunload', (e) => {
   if (ph === 'recording' || ph === 'paused' || ph === 'review') { e.preventDefault(); e.returnValue = '' }
 })
 
-/** Opens the app outside the Power Apps host frame (a top-level window is allowed to use camera, microphone and screen capture). */
+/** Opens the app outside the Power Apps host frame (a top-level window is allowed to use the microphone and screen capture). */
 export function openStandalone() {
   const w = window.open(window.location.href, '_blank', 'noopener')
   if (!w) toast('The browser blocked the new window. Allow pop-ups for this site and try again.', 'err')

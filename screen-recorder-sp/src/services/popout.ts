@@ -1,17 +1,17 @@
 /**
  * Screen capture through a pop-out window.
  *
- * The Power Apps player embeds code apps in an iframe that delegates camera and microphone but NOT
+ * The Power Apps player embeds code apps in an iframe that does NOT delegate
  * `display-capture`, so getDisplayMedia() can never work inside the app frame. A top-level window is not bound by
  * the frame's permissions policy, so the screen is captured there:
  *
- *  A. "app" pop-out: the app's own URL is opened with `#vrcapture=<options>`; it renders only the capture UI
+ *  A. "app" pop-out: the app's own URL is opened with `#srcapture=<options>`; it renders only the capture UI
  *     (CaptureApp.tsx), runs the full recorder and posts the finished Blob back (postMessage, nonce-checked,
  *     and the receiver checks `event.source === popup`).
  *  B. "hosted" pop-out: if A does not report ready within 8 s (the app URL may not load outside the player), an
  *     about:blank window is used instead. It is same-origin with this frame, so this frame builds its small UI,
  *     asks ITS navigator for the display stream on the user's click there, and records here as usual.
- *  C. Nothing can be opened: record with the system tool and use "Import video".
+ *  C. Nothing can be opened: record with the system tool and use "Import a file" (Record > More options).
  */
 import { captureHash, type CapturePayload } from '../lib/dev'
 import { fmtDuration } from '../lib/format'
@@ -22,7 +22,7 @@ import { createStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { brandColors, brandStore, fullName, onColor, watermarkText } from '../lib/brand'
 import { displayUser } from './identity'
-import { acceptResult, cancelRecording, consentStore, effectiveMode, recorderStore, setRecorder, startRecording, stopRecording, togglePause, type RecResult } from './recorder'
+import { acceptResult, cancelRecording, consentStore, recorderStore, setRecorder, startRecording, stopRecording, togglePause, type RecResult } from './recorder'
 
 export type PopStage = 'idle' | 'opening' | 'waiting' | 'recording' | 'blocked' | 'needclick'
 export interface PopState { stage: PopStage; strategy: '' | 'A' | 'B'; phase: string; elapsedMs: number; message: string; last: string }
@@ -30,7 +30,7 @@ export const popoutStore = createStore<PopState>({ stage: 'idle', strategy: '', 
 const set = (p: Partial<PopState>) => popoutStore.set((s) => ({ ...s, ...p }))
 
 export const rememberedStrategy = () => lsGet<string>('captureStrategy', '')
-const FEATURES = 'popup=yes,width=520,height=660'
+const FEATURES = 'popup=yes,width=860,height=760'
 const HANDSHAKE_MS = 8000
 
 let popup: Window | null = null
@@ -64,7 +64,7 @@ function onMessage(e: MessageEvent) {
     set({ stage: 'waiting', strategy: 'A' })
     try { const b = brandStore.get(); popup.postMessage({ vr: nonce, type: 'hello', brand: { packaged: b.packaged, logo: b.uploaded || b.source !== 'bundled' ? b.logo : '', colors: brandColors() } }, '*') } catch { /* ignore */ }
   } else if (d.type === 'state') {
-    const active = d.phase === 'recording' || d.phase === 'paused' || d.phase === 'countdown' || d.phase === 'starting' || d.phase === 'stopping'
+    const active = ['recording', 'paused', 'countdown', 'starting', 'stopping', 'region', 'armed'].includes(String(d.phase))
     set({ stage: active ? 'recording' : 'waiting', phase: String(d.phase), elapsedMs: Number(d.elapsedMs) || 0 })
     setRecorder({ elapsedMs: Number(d.elapsedMs) || 0 })
   } else if (d.type === 'result' && d.blob instanceof Blob) {
@@ -88,32 +88,33 @@ function onMessage(e: MessageEvent) {
         acceptResult(r, `pop-out window (strategy A): ${String(d.pipeline ?? '')}`)
       } catch (err) {
         log(`popout: could not take over the recording - ${String(err)}`)
-        toast('The recording could not be handed over from the pop-out window. Use Download in the pop-out, then Import video.', 'err')
+        toast('The recording could not be handed over from the pop-out window. Use Download in the pop-out, then Record > More options > Import a file.', 'err')
         reset()
       }
     })()
   }
 }
 
+let scheduledAt = 0
 function payload(): CapturePayload {
   const o = optionsStore.get(), s = settingsStore.get()
-  const mode = effectiveMode(o.mode)
   return {
-    nonce, mode: mode === 'both' ? 'both' : 'screen', micOn: o.micOn, micId: o.micId, cameraId: o.cameraId, systemAudio: o.systemAudio, corner: o.corner, quality: o.quality,
-    watermark: s.watermark ? watermarkText(displayUser().name) : null, countdown: s.countdown, maxMinutes: s.maxMinutes, captions: o.captions, softFocus: o.softFocus, theme: s.theme,
-    camShape: o.camShape, camBorder: o.camBorder, camFilter: o.camFilter, noiseSuppression: o.noiseSuppression, echoCancellation: o.echoCancellation,
-    introCard: o.introCard, outroCard: o.outroCard, cardTitle: o.cardTitle.slice(0, 80), presenter: displayUser().name,
+    nonce, micOn: o.micOn, micId: o.micId, systemAudio: o.systemAudio, quality: o.quality,
+    watermark: s.watermark ? watermarkText(displayUser().name) : null, countdown: s.countdown, maxMinutes: s.maxMinutes, captions: o.captions, autoPause: o.autoPause, region: o.region, theme: s.theme,
+    noiseSuppression: o.noiseSuppression, echoCancellation: o.echoCancellation,
+    introCard: o.introCard, outroCard: o.outroCard, cardTitle: o.cardTitle.slice(0, 80), presenter: displayUser().name, startAt: scheduledAt || undefined,
   }
 }
 
 /** Opens the capture pop-out. Must be called from a click. */
-export function startPopout() {
+export function startPopout(startAt = 0) {
+  scheduledAt = startAt
   if (settingsStore.get().requireConsent && !consentStore.get()) { toast('Tick the recording-consent box first.', 'info'); return }
   if (popup && !isClosed(popup)) { focusPopout(); return }
   nonce = newNonce(); ready = false; gotResult = false
   const hosted = rememberedStrategy() === 'B'
   let w: Window | null = null
-  try { w = window.open(hosted ? 'about:blank' : window.location.href.split('#')[0] + captureHash(payload()), 'vr-capture', FEATURES) } catch (e) { log(`popout: window.open threw ${String(e)}`) }
+  try { w = window.open(hosted ? 'about:blank' : window.location.href.split('#')[0] + captureHash(payload()), 'sr-capture', FEATURES) } catch (e) { log(`popout: window.open threw ${String(e)}`) }
   if (!w) {
     log('popout: the browser blocked the pop-out window')
     set({ stage: 'blocked', strategy: '', message: `The browser blocked the pop-out window. Allow pop-ups for ${window.location.hostname || 'this site'} (and apps.powerapps.com) - click the blocked pop-up icon at the right end of the address bar, choose "Always allow", then press the button again.` })
@@ -186,7 +187,7 @@ async function hostCapture(w: Window) {
   const md = (() => { try { return w.navigator.mediaDevices } catch { return null } })()
   if (!md?.getDisplayMedia) {
     try { w.close() } catch { /* ignore */ }
-    reset('blocked', 'This browser does not offer screen capture in a pop-out window either. Record with your system tool (Windows: Win+Alt+R or the Snipping Tool) and use "Import video".')
+    reset('blocked', 'This browser does not offer screen capture in a pop-out window either. Record with your system tool (Windows: Win+Alt+R or the Snipping Tool) and use Record > More options > Import a file.')
     return
   }
   popup = w
@@ -214,7 +215,7 @@ async function hostCapture(w: Window) {
   doc.body.append(box)
   set({ stage: 'waiting', strategy: 'B' })
 
-  start.addEventListener('click', () => { status.textContent = 'Choose what to share...'; void startRecording({ host: w }) })
+  start.addEventListener('click', () => { status.textContent = 'Choose what to share...'; void startRecording({ host: w, startAt: scheduledAt || undefined }) })
   pause.addEventListener('click', () => togglePause())
   stop.addEventListener('click', () => void stopRecording())
   const render = () => {
@@ -226,9 +227,9 @@ async function hostCapture(w: Window) {
       timer.style.display = active || r.phase === 'countdown' ? '' : 'none'
       timer.textContent = r.phase === 'countdown' ? String(r.count) : fmtDuration(r.elapsedMs)
       pause.textContent = r.phase === 'paused' ? 'Resume' : 'Pause'
-      status.textContent = r.phase === 'recording' ? 'Recording - you can minimise this window, but keep it open.' : r.phase === 'paused' ? 'Paused' : r.phase === 'stopping' ? 'Finishing...' : r.phase === 'starting' ? 'Choose what to share...' : r.error ? `${r.error.title}. ${r.error.message}` : ''
+      status.textContent = r.phase === 'recording' ? 'Recording - you can minimise this window, but keep it open.' : r.phase === 'paused' ? 'Paused' : r.phase === 'stopping' ? 'Finishing...' : r.phase === 'region' ? 'Go back to the main window and choose the area to record.' : r.phase === 'armed' ? `Starts automatically in ${r.count} s.` : r.phase === 'starting' ? 'Choose what to share...' : r.error ? `${r.error.title}. ${r.error.message}` : ''
     } catch { /* window gone */ }
-    if (active || r.phase === 'starting' || r.phase === 'countdown' || r.phase === 'stopping') set({ stage: 'recording', phase: r.phase, elapsedMs: r.elapsedMs })
+    if (active || r.phase === 'starting' || r.phase === 'countdown' || r.phase === 'stopping' || r.phase === 'region' || r.phase === 'armed') set({ stage: 'recording', phase: r.phase, elapsedMs: r.elapsedMs })
     else if (r.phase === 'review') {
       lsSet('captureStrategy', 'B')
       const p = popup
@@ -243,7 +244,7 @@ async function hostCapture(w: Window) {
     const ph = recorderStore.get().phase
     if (ph === 'recording' || ph === 'paused') { log('popout: the capture window was closed - stopping and keeping the recording'); clearInterval(watch); void stopRecording(); return }
     if (ph === 'stopping' || ph === 'review') return
-    if (ph === 'starting' || ph === 'countdown') cancelRecording()
+    if (ph === 'starting' || ph === 'countdown' || ph === 'region' || ph === 'armed') cancelRecording()
     toast('The capture window was closed - nothing was recorded.', 'info')
     reset()
   }, 500)
