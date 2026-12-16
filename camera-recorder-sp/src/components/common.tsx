@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import type { Recording, Status } from '../types'
 import { fmtDuration } from '../lib/format'
+import { blobToDataUrl, DATA_URL_MAX, mediaPolicy } from '../lib/media'
+import { log } from '../lib/oplog'
 import { useStore } from '../lib/store'
 import { dismissToast, toastStore } from '../lib/toast'
 import { confirmStore } from '../lib/ui'
@@ -132,12 +134,17 @@ export function Thumb({ r, big }: { r: Pick<Recording, 'thumb' | 'durationMs' | 
 }
 
 /** <video> for a Blob. MediaRecorder WebM files carry no duration; seeking far ahead once makes the browser compute it. */
-export function BlobPlayer({ blob, autoPlay, videoRef, onTime, onEnded }: { blob: Blob; autoPlay?: boolean; videoRef?: { current: HTMLVideoElement | null }; onTime?: (sec: number) => void; onEnded?: () => void }) {
-  const [url, setUrl] = useState('')
+/**
+ * Plays a Blob. The video gets a blob: URL; when the element cannot load that (a page policy that blocks blob:
+ * media), the same bytes are handed over as a data: URL. If that fails as well, `onFail` is told why.
+ */
+export function BlobPlayer({ blob, autoPlay, videoRef, onTime, onEnded, onFail }: { blob: Blob; autoPlay?: boolean; videoRef?: { current: HTMLVideoElement | null }; onTime?: (sec: number) => void; onEnded?: () => void; onFail?: (why: string) => void }) {
+  const [src, setSrc] = useState<{ url: string; via: 'blob' | 'data' } | null>(null)
   useEffect(() => {
-    const u = URL.createObjectURL(blob)
-    setUrl(u)
-    return () => URL.revokeObjectURL(u)
+    let live = true, made = ''
+    if (mediaPolicy.get().blobBlocked && blob.size <= DATA_URL_MAX) void blobToDataUrl(blob).then((u) => { if (live) setSrc({ url: u, via: 'data' }) }, () => { if (live) { made = URL.createObjectURL(blob); setSrc({ url: made, via: 'blob' }) } })
+    else { made = URL.createObjectURL(blob); setSrc({ url: made, via: 'blob' }) }
+    return () => { live = false; if (made) URL.revokeObjectURL(made) }
   }, [blob])
   const ref = useRef<HTMLVideoElement | null>(null)
   const fixing = useRef(false)
@@ -149,8 +156,23 @@ export function BlobPlayer({ blob, autoPlay, videoRef, onTime, onEnded }: { blob
     v.addEventListener('timeupdate', back)
     v.currentTime = 1e7
   }
-  if (!url) return <div className="player skeleton" />
-  return <video ref={(v) => { ref.current = v; if (videoRef) videoRef.current = v }} className="player" src={url} controls playsInline autoPlay={autoPlay} onLoadedMetadata={fixDuration}
+  const failed = () => {
+    const v = ref.current, code = v?.error?.code ?? 0
+    const why = `${['unknown error', 'aborted', 'network error', 'the browser cannot decode this file', 'the source is not supported or was blocked by the page'][code] ?? 'error'}${v?.error?.message ? ` (${v.error.message})` : ''}`
+    if (src?.via === 'blob' && blob.size <= DATA_URL_MAX) {
+      log(`playback: the player could not load the blob: URL (${why}; ${blob.size} bytes, ${blob.type || 'no type'}) - retrying with a data: URL`)
+      void blobToDataUrl(blob).then((u) => setSrc({ url: u, via: 'data' }), () => onFail?.(why))
+      return
+    }
+    log(`playback: the player could not play the video (${src?.via}: URL, ${why}; ${blob.size} bytes, ${blob.type || 'no type'})`)
+    onFail?.(why)
+  }
+  const loaded = () => {
+    if (src?.via === 'data' && !mediaPolicy.get().blobBlocked) { mediaPolicy.set({ blobBlocked: true, detail: 'blob: media did not load but a data: URL did - videos are handed to the player as data: URLs' }); log('playback: playing from a data: URL (blob: media is blocked on this page)') }
+    fixDuration()
+  }
+  if (!src) return <div className="player skeleton" />
+  return <video key={src.via} ref={(v) => { ref.current = v; if (videoRef) videoRef.current = v }} className="player" src={src.url} controls playsInline autoPlay={autoPlay} onLoadedMetadata={loaded} onError={failed} data-via={src.via}
     onEnded={() => { if (!fixing.current) onEnded?.() }}
     onTimeUpdate={(e) => { if (!fixing.current) onTime?.(e.currentTarget.currentTime) }} aria-label="Recording playback" />
 }

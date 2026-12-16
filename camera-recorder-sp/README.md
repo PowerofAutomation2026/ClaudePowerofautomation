@@ -6,7 +6,7 @@
 
 **Record with your camera - on a computer or a phone. Save once. It stays. No Azure app registration.**
 
-![Version](https://img.shields.io/badge/version-1.0.0-EF7622?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-1.0.1-EF7622?style=for-the-badge)
 ![Power Apps](https://img.shields.io/badge/Power%20Apps-Code%20App-1F2B3D?style=for-the-badge&logo=powerapps&logoColor=white)
 ![Storage](https://img.shields.io/badge/Storage-SharePoint-EF7622?style=for-the-badge)
 ![Records](https://img.shields.io/badge/Records-Write%20Once-1F2B3D?style=for-the-badge)
@@ -231,6 +231,7 @@ Not verified in a real tenant from here: `pac code push --solutionName`, and how
 | **"Nothing was recorded - please try again"** | The recorder got no data at all (camera covered, taken by another app, or stopped). This is the only message that can appear after Stop; the details are in Diagnostics. |
 | **Wizard: "could not create the library"** | Creating a library needs site-owner rights. Ask the owner to create a document library named *Camera Recordings*, then choose **Use an existing library**. |
 | **Nothing found automatically** | Auto-discovery only sees sites the connector lists (followed and frequent sites) and only libraries with the marker file. Use the wizard and paste the site address. |
+| **Watch does not play a saved recording** | Fixed in 1.0.1. The player now hands the video over as a `data:` URL when the host page blocks `blob:` media (Content Security Policy `media-src`), and reads the file from SharePoint three ways (by path, by id, HTTP `$value`). If it still cannot play, the player says why and offers **Watch in SharePoint** (opens the file in SharePoint's own viewer), **Try again** and **Download**. Diagnostics > *Video player source* and the log lines starting with `playback:` show what happened. An administrator can also allow `blob:` under *media-src* in the Power Platform admin center (environment > Settings > Privacy + Security > Content security policy). |
 | **"Saved on this device, not in SharePoint yet"** | The upload failed or the file is over the size limit (Settings). Open the recording and press **Try again**; the local copy is kept until the upload is verified. |
 | **Integrity mismatch** | The file in SharePoint is not the file that was saved. Print the certificate, keep the audit log and involve Records Management. |
 | **Retention label not shown** | The label must be published to the site and the user needs rights to apply it. Diagnostics shows the SharePoint answer. Apply labels by Purview policy instead. |
@@ -259,7 +260,7 @@ operation names `pac code add-data-source` generates for SharePoint. Diagnostics
 ```bash
 npm install
 npm run dev          # http://localhost:5173 - "Local mode", recordings stay in the browser
-npm test             # build + unit tests (guard, SHA-256, paths) + upload proof with the real SDK executor
+npm test             # build + unit tests (guard, SHA-256, paths) + upload and download proof with the real SDK executor
 ```
 
 Dev-only switches (compiled out of production builds):
@@ -268,6 +269,7 @@ Dev-only switches (compiled out of production builds):
 |---|---|
 | `?fakecloud=1` | An in-memory fake SharePoint in the Vite dev server (sites Compliance, Engineering, TeamAlpha). |
 | `?fakecloud=noowner` / `strictfolders` / `nolabel` / `nohttp` | No owner rights / folders must exist / label refused / no "Send an HTTP request" action. |
+| `?fakecloud=infer` / `respinfo` | File content comes back as `video/mp4` / `video/webm` instead of `application/octet-stream`; `respinfo` also declares response types in the schema (the case the SDK refuses unless the app removes them). |
 | `?user=alice` | Pretend to be another signed-in user. |
 
 ```
@@ -280,6 +282,14 @@ src/lib/spguard.ts          the REST allow-list and forbidden operations
 src/config/storage.json     storage preset written by the deploy script
 tests/                      unit.mjs, upload-proof.mjs
 ```
+
+Release 1.0.1 (playback fix): **Watch** in the library plays the video. Most probable cause in the field: the Power
+Apps host page does not allow `blob:` URLs for media, so a `<video>` fed with a blob URL shows nothing (the same reason
+the earlier "could not check this recording" notice appeared after Stop). The player, the silent check, the trimmer and
+the GIF export now fall back to a `data:` URL. Also: three ways to read a file from SharePoint, every response shape of
+the SDK decoded (`tests/download-proof.mjs` runs the real SDK executor), declared response types removed from the
+read operations in memory, MIME type taken from the file header, a loading state, a clear error with **Watch in
+SharePoint**, and `playback:` lines in Diagnostics. Not confirmed on a tenant from here.
 
 Release 1.0.0 (camera edition of Screen Recorder 2.1.0): camera recording replaces screen recording; full phone and
 tablet support; no warning after Stop; own environment variables (`vr_CameraRecorderSiteUrl`, `vr_CameraRecorderLibrary`,

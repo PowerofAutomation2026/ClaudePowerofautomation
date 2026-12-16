@@ -15,6 +15,7 @@
  *    cannot check still goes to the normal save screen - the check is silent and only logged.
  *  - Every stage writes a `rec:` line to the operation log (Diagnostics).
  */
+import { loadVideo } from '../lib/media'
 import { CAM_FILTERS, QUALITY, type Bookmark, type CamFilter, type TranscriptLine } from '../types'
 import { stamp } from '../lib/format'
 import { log } from '../lib/oplog'
@@ -1001,15 +1002,14 @@ export const pictureSize = () => (session ? { w: session.width, h: session.heigh
 
 /** Reads duration, size and a thumbnail (from a seeked frame) of a video file. Never throws: unknown values stay 0 / undefined. */
 export async function probeVideo(blob: Blob, metaMs = 10_000): Promise<{ durationMs: number; width: number; height: number; thumb?: string }> {
-  const url = URL.createObjectURL(blob)
   const v = document.createElement('video')
   v.muted = true; v.playsInline = true; v.autoplay = false; v.preload = 'auto'
+  let release = () => { /* nothing loaded yet */ }
   const once = (ev: string, ms: number) => new Promise<boolean>((r) => { const t = setTimeout(() => r(false), ms); v.addEventListener(ev, () => { clearTimeout(t); r(true) }, { once: true }); v.addEventListener('error', () => { clearTimeout(t); r(false) }, { once: true }) })
   try {
-    const meta = once('loadedmetadata', metaMs)
-    v.src = url
-    v.load()
-    if (!(await meta)) return { durationMs: 0, width: 0, height: 0 }
+    const loaded = await loadVideo(v, blob, metaMs)      // blob: URL, or a data: URL where the page policy blocks blob: media
+    release = loaded.release
+    if (!loaded.ok) return { durationMs: 0, width: 0, height: 0 }
     if (!Number.isFinite(v.duration)) { const s = once('seeked', 5000); v.currentTime = 1e101; await s }   // MediaRecorder WebM: duration is only known after a far seek
     const duration = Number.isFinite(v.duration) ? v.duration : v.currentTime || 0
     const seeked = once('seeked', 6000)
@@ -1027,7 +1027,7 @@ export async function probeVideo(blob: Blob, metaMs = 10_000): Promise<{ duratio
     }
     return { durationMs: Math.round(duration * 1000), width: v.videoWidth, height: v.videoHeight, thumb }
   } catch { return { durationMs: 0, width: 0, height: 0 } }
-  finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url) }
+  finally { release() }
 }
 
 

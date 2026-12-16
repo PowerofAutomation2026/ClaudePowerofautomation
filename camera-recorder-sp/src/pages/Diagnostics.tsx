@@ -2,12 +2,13 @@ import { useEffect, useRef, useState } from 'react'
 import { copyText } from '../lib/format'
 import { getLog, logVersion, subscribeLog } from '../lib/oplog'
 import { settingsStore } from '../lib/settings'
+import { mediaPolicy } from '../lib/media'
 import { useStore } from '../lib/store'
 import { dvTables, ENV_VARS, orgStore } from '../services/orgconfig'
 import { toast } from '../lib/toast'
 import { useSyncExternalStore } from 'react'
 import { cloudAvailable, lastUploadCheck, restAvailable, restLog } from '../services/sp'
-import { calledOps, connectorProblem, dataSourceNames, hasConnectors, opBindings, rawSchema, spBroken, spSummary, uploadMechanism } from '../services/connector'
+import { calledOps, connectorProblem, dataSourceNames, hasConnectors, opBindings, rawSchema, spBroken, spSummary, downloadMechanism, uploadMechanism } from '../services/connector'
 import { cloudStateInfo, userDir } from '../services/cloudstate'
 import { libraryStore, refreshLibrary, userStore } from '../services/library'
 import { locationStore, presetLibrary, presetSite, retentionLabel } from '../services/location'
@@ -31,6 +32,7 @@ export function Diagnostics() {
   const user = useStore(userStore)
   const dev = useStore(devicesStore)
   const brand = useStore(brandStore)
+  const media = useStore(mediaPolicy)
   const loc = useStore(locationStore)
   const rec = useStore(recorderStore)
   const s = useStore(settingsStore)
@@ -65,6 +67,8 @@ export function Diagnostics() {
     ['Write-once guard', `the app can only call: ${[...calledOps].join(', ') || 'nothing yet'}; delete / update / move operations are refused before they reach the connector`],
     ['SharePoint REST (HttpRequest)', restAvailable ? `available - ${restLog.length} call${restLog.length === 1 ? '' : 's'} so far` : 'NOT available: creating a library, retention labels and REST sharing links cannot be used'],
     ['Upload mechanism', uploadMechanism()],
+    ['Download mechanism', downloadMechanism()],
+    ['Video player source', media.detail],
     ['Last upload check', lastCheckText()],
     ['Settings / audit in SharePoint', cloudAvailable ? `${cloudStateInfo.settings} / ${cloudStateInfo.audit}` : 'n/a (Local mode)'],
     ['Data sources', dataSourceNames.join(', ') || 'none'],

@@ -19,6 +19,8 @@ function fakeCloud(): Plugin {
   let files = new Map<string, F>()        // lower "site|path" -> file
   let folders = new Set<string>()         // lower "site|path"
   let seq = 1, libSeq = 1
+  let failRead: RegExp | null = null
+  let readMode = ''                       // '' | 'onlyhttp' | 'notype' (set with __readmode, after a file was saved)
   const mails: unknown[] = [], calls: string[] = [], violations: string[] = []
   // fake Dataverse: environment-variable definitions and values (`&dv=admin|user|norole`)
   let dvDefs: { environmentvariabledefinitionid: string; schemaname: string; defaultvalue: string }[] = []
@@ -48,7 +50,7 @@ function fakeCloud(): Plugin {
   const key = (site: string, path: string) => `${site}|${norm(path)}`.toLowerCase()
   const addLib = (s: SiteT, title: string): Lib => { const l = { title, id: `0000${libSeq++}-aaaa-bbbb-cccc-00000000${String(libSeq).padStart(4, '0')}`, path: `/${title === 'Documents' ? 'Shared Documents' : title}` }; s.libs.push(l); folders.add(key(s.url, l.path)); return l }
   const reset = () => {
-    files = new Map(); folders = new Set(); seq = 1; libSeq = 1; mails.length = 0; calls.length = 0; violations.length = 0
+    files = new Map(); folders = new Set(); seq = 1; libSeq = 1; failRead = null; readMode = ''; mails.length = 0; calls.length = 0; violations.length = 0
     dvDefs = []; dvVals = []; dvSeq = 1; dvWrites.length = 0
     sites = [
       { url: `${HOST}/sites/Compliance`, title: 'Compliance Hub', owner: true, libs: [] },
@@ -79,6 +81,23 @@ function fakeCloud(): Plugin {
     files.set(k, f); return f
   }
   const unq = (x: string) => decodeURIComponent(x).replace(/''/g, "'")
+  /**
+   * File content as it leaves the connector: the bytes plus a Content-Type. inferContentType=false gives
+   * application/octet-stream; `infer` / `respinfo` answer with the real type (video/mp4, video/webm) whatever was
+   * asked. __readmode: `onlyhttp` lets only "Send an HTTP request" deliver; `notype` sends no Content-Type on the by-path read.
+   * fakecloud.ts turns that into what the SDK's executeAsync would return for it.
+   */
+  const TYPES: Record<string, string> = { mp4: 'video/mp4', webm: 'video/webm', json: 'application/json', png: 'image/png', jpg: 'image/jpeg' }
+  const content = (f: F, variant: string, infer: unknown, way: 'path' | 'id' | 'http') => {
+    if (failRead && failRead.test(f.path)) return fail(502, 'BadGateway: the fake SharePoint was told to fail this read')
+    const video = /\.(mp4|webm)$/i.test(f.path)
+    if (readMode === 'onlyhttp' && way !== 'http' && video) return fail(502, 'BadGateway')
+    if (readMode === 'notype' && way === 'path' && video) return { success: true, binary: true, data: f.b64, ctype: '' }
+    const real = TYPES[(f.path.split('.').pop() ?? '').toLowerCase()] ?? 'application/octet-stream'
+    const asked = infer === true || String(infer) === 'true'
+    const ctype = video && (variant === 'infer' || variant === 'respinfo') ? real : asked ? real : 'application/octet-stream'
+    return { success: true, binary: true, data: f.b64, ctype }
+  }
 
   function restCall(s: SiteT, variant: string, user: string, p: { method?: string; uri?: string; headers?: Record<string, string>; body?: string }): unknown {
     const method = String(p.method ?? '').toUpperCase(), uri = String(p.uri ?? ''), bare = uri.split('?')[0]
@@ -125,6 +144,10 @@ function fakeCloud(): Plugin {
       const { fs, ds } = children(s, rel)
       return ok({ Name: rel.split('/').pop(), Folders: ds.map((d) => ({ Name: d })), Files: fs.map((f) => ({ Name: f.path.split('/').pop(), Length: String(size(f)), TimeLastModified: f.modified })) })
     }
+    if ((m = /^_api\/web\/GetFileByServerRelativePath\(decodedurl='([^']*)'\)\/\$value$/i.exec(bare)) && method === 'GET') {
+      const f = files.get(key(s.url, fromSr(m[1])))
+      return f ? content(f, variant, false, 'http') : fail(404, 'File Not Found.')
+    }
     if ((m = /^_api\/web\/GetFileByServerRelativePath\(decodedurl='([^']*)'\)$/i.exec(bare)) && method === 'GET') {
       const f = files.get(key(s.url, fromSr(m[1])))
       return f ? ok({ Name: f.path.split('/').pop(), Length: String(size(f)), TimeLastModified: f.modified, ListItemAllFields: { Id: f.itemId } }) : fail(404, 'File Not Found.')
@@ -160,8 +183,8 @@ function fakeCloud(): Plugin {
         mkdirs(s, dir)
         return ok(meta(put(s, path, p.body, user)))
       }
-      case 'GetFileContentByPath': { const f = files.get(key(s.url, p.path)); return f ? { success: true, binary: true, data: f.b64 } : fail(404, 'File not found') }
-      case 'GetFileContent': { const f = [...files.values()].find((x) => x.site === s.url && fileId(x) === String(p.id)); return f ? { success: true, binary: true, data: f.b64 } : fail(404, 'File not found') }
+      case 'GetFileContentByPath': { const f = files.get(key(s.url, p.path)); return f ? content(f, variant, p.inferContentType, 'path') : fail(404, 'File not found') }
+      case 'GetFileContent': { const f = [...files.values()].find((x) => x.site === s.url && fileId(x) === String(p.id)); return f ? content(f, variant, p.inferContentType, 'id') : fail(404, 'File not found') }
       case 'GetFileMetadataByPath': { const f = files.get(key(s.url, p.path)); return f ? ok(meta(f)) : fail(404, 'File not found') }
       case 'GetFolderMetadataByPath': { const d = norm(p.path); return folders.has(key(s.url, d)) ? ok({ Id: encodeURIComponent(d), Name: d.split('/').pop(), Path: d, IsFolder: true }) : fail(404, 'Folder not found') }
       case 'ListFolder': {
@@ -218,6 +241,8 @@ function fakeCloud(): Plugin {
               const b = Buffer.from(f.b64, 'base64'); b[Math.min(b.length - 1, 64)] ^= 0xff; f.b64 = b.toString('base64')
               return send({ success: true })
             }
+            if (j.op === '__readmode') { readMode = String(j.mode ?? ''); return send({ success: true }) }
+            if (j.op === '__failread') { failRead = j.match ? new RegExp(String(j.match), 'i') : null; return send({ success: true }) }   // reads of matching files fail
             if (j.op === '__read') { const f = files.get(key(String(j.site), String(j.path))); return send(f ? { success: true, text: Buffer.from(f.b64, 'base64').toString('utf8') } : { success: false }) }
             // `wire` = what the SDK would put on the wire: raw bytes, or the JSON text of the value (stored verbatim).
             if (j.wire) (j.parameters ??= {}).body = j.wire.bytesB64 !== undefined ? String(j.wire.bytesB64) : Buffer.from(String(j.wire.text ?? ''), 'utf8').toString('base64')

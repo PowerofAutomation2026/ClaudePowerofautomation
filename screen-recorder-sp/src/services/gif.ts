@@ -1,5 +1,6 @@
 /** Animated GIF of a short part of a recording, encoded in the browser (gifenc, MIT). Nothing is uploaded. */
 import { GIFEncoder, applyPalette, quantize } from 'gifenc'
+import { loadVideo } from '../lib/media'
 import { log } from '../lib/oplog'
 
 const once = (v: HTMLVideoElement, ev: string, ms: number) => new Promise<boolean>((r) => {
@@ -12,13 +13,13 @@ export interface GifJob { promise: Promise<Blob>; cancel: () => void }
 export function exportGif(blob: Blob, startMs: number, lengthMs: number, onProgress: (p: number) => void, fps = 8, maxW = 480): GifJob {
   let cancelled = false
   const promise = (async () => {
-    const url = URL.createObjectURL(blob)
     const v = document.createElement('video')
     v.muted = true; v.playsInline = true; v.preload = 'auto'
+    let release = () => { /* nothing loaded yet */ }
     try {
-      const meta = once(v, 'loadedmetadata', 10_000)
-      v.src = url
-      if (!(await meta) || !v.videoWidth) throw new Error('The recording could not be opened')
+      const loaded = await loadVideo(v, blob, 10_000)
+      release = loaded.release
+      if (!loaded.ok || !v.videoWidth) throw new Error('The recording could not be opened')
       if (!Number.isFinite(v.duration)) { const s = once(v, 'seeked', 5000); v.currentTime = 1e101; await s }
       const total = Number.isFinite(v.duration) ? v.duration * 1000 : startMs + lengthMs
       const from = Math.max(0, Math.min(startMs, Math.max(0, total - 500)))
@@ -45,7 +46,7 @@ export function exportGif(blob: Blob, startMs: number, lengthMs: number, onProgr
       const out = new Blob([gif.bytes() as Uint8Array<ArrayBuffer>], { type: 'image/gif' })
       log(`gif: ${Math.round(from)}-${Math.round(from + len)} ms, ${frames} frames ${w}x${h} -> ${out.size} bytes`)
       return out
-    } finally { v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url) }
+    } finally { release() }
   })()
   return { promise, cancel: () => { cancelled = true } }
 }

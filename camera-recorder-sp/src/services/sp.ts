@@ -16,7 +16,8 @@
 import { checkRest, isHelperName } from '../lib/spguard'
 import { log } from '../lib/oplog'
 import { normPath, restQuote, serverRelative, sitePath } from '../lib/spUrl'
-import { bound, call, ConnectorError, hasConnectors, need } from './connector'
+import { b64ToBytes, toBytes } from './decode'
+import { bound, call, ConnectorError, hasConnectors, need, rawOp } from './connector'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -44,37 +45,7 @@ export function blobToBase64(blob: Blob): Promise<string> {
     fr.readAsDataURL(blob)
   })
 }
-const B64 = /^[A-Za-z0-9+/\r\n]+={0,2}\s*$/
-const looksBase64 = (s: string) => s.length >= 4 && B64.test(s.slice(0, 4096)) && (s.length < 4096 || /^[A-Za-z0-9+/=\r\n]*$/.test(s.slice(-64)))
-function b64ToBytes(b64: string): Uint8Array<ArrayBuffer> {
-  const bin = atob(b64.replace(/\s+/g, ''))
-  const out = new Uint8Array(bin.length)
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i)
-  return out
-}
-function latin1ToBytes(s: string): Uint8Array<ArrayBuffer> {
-  const out = new Uint8Array(s.length)
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i) & 0xff
-  return out
-}
-/** Whatever GetFileContent hands back -> bytes (Uint8Array, binary string, base64, data URI, {"$content"}, ArrayBuffer, Blob). */
-export async function toBytes(data: any): Promise<Uint8Array<ArrayBuffer>> {
-  if (data == null) throw new Error('The connector returned no file content')
-  if (data instanceof Blob) return new Uint8Array(await data.arrayBuffer())
-  if (data instanceof ArrayBuffer) return new Uint8Array(data)
-  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer)
-  if (typeof data === 'object') {
-    const c = data.$content ?? data['$content'] ?? data.body?.$content ?? data.content ?? data.Content
-    if (typeof c === 'string') return b64ToBytes(c)
-    if (c != null) return toBytes(c)
-    return new TextEncoder().encode(JSON.stringify(data))      // JSON content types arrive already parsed
-  }
-  let s = String(data)
-  if (s.length > 1 && s[0] === '"' && s[s.length - 1] === '"') s = s.slice(1, -1)
-  if (s.startsWith('data:')) return b64ToBytes(s.slice(s.indexOf(',') + 1))
-  if (looksBase64(s)) { try { return b64ToBytes(s) } catch { /* not base64 after all */ } }
-  return latin1ToBytes(s)
-}
+export { describeShape, toBytes } from './decode'
 export const toBlob = async (data: any, mime: string): Promise<Blob> => new Blob([await toBytes(data)], { type: mime })
 export async function toJson<T>(data: any): Promise<T> {
   if (data && typeof data === 'object' && !(data instanceof Blob) && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data) && data.$content === undefined) return data as T
@@ -253,6 +224,31 @@ export async function readByPath(site: string, rel: string): Promise<unknown | n
     const m = entry(await call(meta, { params: { dataset: site, path, queryParametersSingleEncoded: true } }))
     return m.id ? await call(byId, { params: { dataset: site, id: m.id, inferContentType: false }, timeoutMs: UPLOAD_TIMEOUT }) : null
   } catch (e) { if (is404(e)) return null; throw e }
+}
+
+/**
+ * Every way this app can read the bytes of a file, most direct first. Each returns what the connector handed back
+ * (decode with toBytes); the player tries them in order until one yields a video.
+ */
+export interface Reader { via: string; run: () => Promise<unknown> }
+export function contentReaders(site: string, rel: string): Reader[] {
+  const path = normPath(rel)
+  const out: Reader[] = []
+  const byPath = bound('getContentByPath'), byId = bound('getContent'), meta = bound('metaByPath'), http = bound('httpRequest')
+  if (byPath) out.push({ via: 'GetFileContentByPath', run: () => call(byPath, { params: { dataset: site, path, inferContentType: false, queryParametersSingleEncoded: true }, timeoutMs: UPLOAD_TIMEOUT }) })
+  if (byId && meta) out.push({ via: 'GetFileContent (by id)', run: async () => {
+    const m = entry(await call(meta, { params: { dataset: site, path, queryParametersSingleEncoded: true } }))
+    if (!m.id) throw new Error('SharePoint returned no id for this file')
+    return call(byId, { params: { dataset: site, id: m.id, inferContentType: false }, timeoutMs: UPLOAD_TIMEOUT })
+  } })
+  if (http) out.push({ via: 'Send an HTTP request ($value)', run: () => {
+    const uri = `${fileRef(site, path)}/$value`, headers = { accept: '*/*' }
+    const refused = checkRest({ method: 'GET', uri, headers })
+    if (refused) throw new ConnectorError(`Refused before sending: GET ${uri} - ${refused}.`)
+    restLog.push(`GET ${uri}`)
+    return call(rawOp(http), { params: { dataset: site }, body: { method: 'GET', uri, headers }, timeoutMs: UPLOAD_TIMEOUT })
+  } })
+  return out
 }
 
 export interface Listing { files: FileEntry[]; folders: string[]; exists: boolean; via: string }

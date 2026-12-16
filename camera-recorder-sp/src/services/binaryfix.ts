@@ -48,3 +48,33 @@ export function ensureBinaryBody(info: Record<string, any>, ds: string, op: stri
 
 export const describeFix = (f: BinaryFix) =>
   `${f.ds}.${f.op}: ${f.patched ? `schema said {${f.was}} - patched in memory to format: "binary"` : 'schema already declares format: "binary"'}`
+
+/**
+ * Makes the SDK hand FILE CONTENT back unparsed.
+ *
+ * runtimeClient/runtimeDataClient.js, _executeRequest (1.6.1) decides by the response Content-Type:
+ *     application/json          -> JSON.parse
+ *     image/...                 -> base64 string
+ *     application/octet-stream  -> Uint8Array
+ *     anything else             -> a string with one character per byte, BUT when the operation's schema has
+ *                                  `responseInfo[<status>]` the SDK runs JSON.parse on that string first and
+ *                                  answers { success: false, error: 'InvalidResponse' } for a video
+ *     no Content-Type header    -> { success: true, data: undefined }
+ * So a file that comes back as video/mp4 or video/webm cannot be read through an operation that declares a
+ * response type. Removing `responseInfo` from the content-reading operations of the in-memory schema (the SDK
+ * reads the same objects) turns that case into the plain byte string, which sp.toBytes() decodes.
+ */
+export function ensureRawResponse(info: Record<string, any>, ds: string, op: string): { ds: string; op: string; patched: boolean } | null {
+  const api = info?.[ds]?.apis?.[op]
+  if (!api || typeof api !== 'object') return null
+  if (api.responseInfo === undefined) return { ds, op, patched: false }
+  delete api.responseInfo
+  return { ds, op, patched: true }
+}
+/** A copy of `info[ds].apis[op]` under another name, without a declared response type (used to read file bytes). */
+export function cloneRawOperation(info: Record<string, any>, ds: string, op: string, as: string): boolean {
+  const api = info?.[ds]?.apis?.[op]
+  if (!api || typeof api !== 'object' || Array.isArray(info[ds].apis)) return false
+  if (!info[ds].apis[as]) { const c = JSON.parse(JSON.stringify(api)); delete c.responseInfo; info[ds].apis[as] = c }
+  return true
+}

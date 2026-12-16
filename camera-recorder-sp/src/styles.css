@@ -1417,3 +1417,6 @@ details.more .record-for { padding: 10px 12px; }
 .stage.card { padding: 0; }
 .stage.card, [data-brand] .stage.card, [data-brand][data-theme='light'] .stage.card { background: #0b0e18; }
 .stage.review video { object-fit: contain; }
+
+.player-msg .player-why { font-size: 12.5px; opacity: 0.85; overflow-wrap: anywhere; }
+.player-msg .btn:not(.primary) { background: rgba(255, 255, 255, 0.1); border-color: rgba(255, 255, 255, 0.22); color: #fff; }

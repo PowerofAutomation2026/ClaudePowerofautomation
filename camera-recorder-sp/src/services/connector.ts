@@ -27,7 +27,7 @@ import { getClient } from '@microsoft/power-apps/data'
 import { fakeCloud } from '../lib/dev'
 import { log } from '../lib/oplog'
 import { FORBIDDEN_OPERATION } from '../lib/spguard'
-import { describeFix, ensureBinaryBody, type BinaryFix } from './binaryfix'
+import { cloneRawOperation, describeFix, ensureBinaryBody, ensureRawResponse, type BinaryFix } from './binaryfix'
 import { createStore, useStore } from '../lib/store'
 import { fakeConnections, fakeExecute, fakeInfo } from './fakecloud'
 
@@ -85,6 +85,8 @@ const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, '')
 const bare = (p: string) => p.split('?')[0].replace(/\/+$/, '')
 const pick = (...cands: (Op | undefined)[]) => cands.find(Boolean) ?? null
 
+/** Name suffix of the copies of an operation that hand file bytes back unparsed (see binaryfix.ts). */
+export const RAW_SUFFIX = '__bytes'
 let opsCache: Op[] | null = null
 function allOps(): Op[] {
   if (opsCache) return opsCache
@@ -94,7 +96,7 @@ function allOps(): Op[] {
     // `apis` is normally an object keyed by operation id; an array of { name | operationId, path, method } is accepted too.
     const entries: [string, any][] = Array.isArray(apis) ? apis.map((d: any, i: number) => [String(d?.operationId ?? d?.name ?? d?.id ?? `op${i}`), d]) : Object.entries<any>(apis ?? {})
     for (const [op, def] of entries) {
-      if (!def || typeof def !== 'object') continue
+      if (!def || typeof def !== 'object' || op.endsWith(RAW_SUFFIX)) continue
       const path = String(def.path ?? def.url ?? '')
       const params = (Array.isArray(def.parameters) ? def.parameters : []) as Op['params']
       let pathNames = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]).filter((n) => !SYNTHETIC.has(n.toLowerCase()))
@@ -291,6 +293,29 @@ if (!skipBinaryFix) {
   }
   opsCache = null     // parameter lists may have been created
 }
+/**
+ * File downloads: the content-reading operations must not declare a response type, or the SDK refuses a video that
+ * comes back as video/mp4 / video/webm ("InvalidResponse") - see binaryfix.ts. "Send an HTTP request" gets a copy
+ * without a response type that is only used to read file bytes.
+ */
+export const rawReads: string[] = []
+for (const key of spCandidates) {
+  const apis = dataSourcesInfo[key]?.apis
+  if (!apis || typeof apis !== 'object' || Array.isArray(apis)) continue
+  for (const [name, def] of Object.entries<any>(apis)) {
+    if (name.endsWith(RAW_SUFFIX)) continue
+    const p = bare(String(def?.path ?? '')), n = norm(name)
+    if (/\/GetFileContentByPath$/i.test(p) || /\/files\/\{[^}]+\}\/content$/i.test(p) || /^getfilecontent(bypath)?(v\d+)?$/.test(n)) {
+      if (ensureRawResponse(dataSourcesInfo, key, name)?.patched) rawReads.push(`${key}.${name}`)
+    } else if (/httprequest$/.test(n) && String(def?.method ?? '').toUpperCase() === 'POST') cloneRawOperation(dataSourcesInfo, key, name, name + RAW_SUFFIX)
+  }
+}
+if (rawReads.length) log(`download: removed the declared response type from ${rawReads.join(', ')} so that file bytes come back unparsed`)
+/** The copy of `o` that returns bytes unparsed (the operation itself when there is no copy). */
+export const rawOp = (o: Op): Op => (dataSourcesInfo[o.ds]?.apis?.[o.op + RAW_SUFFIX] ? { ...o, op: o.op + RAW_SUFFIX } : o)
+/** One line for Diagnostics: how file content comes back from the connector. */
+export const downloadMechanism = (): string => (!hasConnectors ? 'n/a (Local mode)'
+  : `GetFileContentByPath, then GetFileContent by id, then "Send an HTTP request" ($value); every response shape is decoded (bytes, byte string, base64, {$content})${rawReads.length ? `; declared response type removed from ${rawReads.join(', ')}` : ''}`)
 /** One line for Diagnostics: how file bodies reach the connector. */
 export function uploadMechanism(): string {
   if (!hasConnectors) return 'n/a (Local mode)'
@@ -360,7 +385,7 @@ export async function call(o: Op, args: CallArgs = {}): Promise<any> {
   let res: any
   try {
     const exec = import.meta.env.DEV && fakeCloud
-      ? fakeExecute(fakeCloud, o.op, params, o.params.find((p) => p.in === 'body'), o.ds)
+      ? fakeExecute(fakeCloud, o.op, params, o.params.find((p) => p.in === 'body'), o.ds, dataSourcesInfo[o.ds]?.apis?.[o.op]?.responseInfo)
       : (sdk().executeAsync({ connectorOperation: { tableName: o.ds, operationName: o.op, parameters: params } } as any) as Promise<any>)
     res = await withTimeout(exec, timeoutMs, o.op)
   } catch (e) {

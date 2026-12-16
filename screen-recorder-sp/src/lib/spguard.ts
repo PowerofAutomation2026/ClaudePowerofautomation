@@ -26,7 +26,7 @@ const ALLOWED_POST: RegExp[] = [
   /^_api\/web\/lists\/getbytitle\('[^']*'\)\/items\(\d+\)\/SetComplianceTag$/i,
   /^_api\/web\/lists\/getbytitle\('[^']*'\)\/items\(\d+\)\/ShareLink$/i,
 ]
-const FORBIDDEN = /(recycle|deleteobject|\/delete\b|moveto|copyto|checkout|checkin|\/breakroleinheritance|undocheckout|validateupdatelistitem|\$value)/i
+const FORBIDDEN = /(recycle|deleteobject|\/delete\b|moveto|copyto|checkout|checkin|\/breakroleinheritance|undocheckout|validateupdatelistitem)/i
 
 /** Returns null when the call is allowed, otherwise the reason it is refused. */
 export function checkRest(c: RestCall): string | null {
@@ -36,6 +36,8 @@ export function checkRest(c: RestCall): string | null {
   if (!/^_api\//i.test(uri)) return 'only _api/ addresses of the chosen site are called'
   for (const k of Object.keys(c.headers ?? {})) if (/^(x-http-method|if-match)$/i.test(k)) return `the header ${k} is never sent (it would turn the call into an update or delete)`
   if (FORBIDDEN.test(bare)) return 'this address changes or removes existing content'
+  // .../$value is the content of a file: reading it (GET) is how a recording is played; any other verb would overwrite it
+  if (/\$value/i.test(bare) && method !== 'GET') return 'this address changes or removes existing content'
   if (method === 'GET') return null
   if (method !== 'POST') return `${method || 'this method'} is never used - the app only reads and adds`
   return ALLOWED_POST.some((r) => r.test(bare)) ? null : 'this POST address is not on the write-once allow-list'

@@ -2,6 +2,7 @@
  * Trim before saving. Browsers cannot cut a recording losslessly without a muxer library, so the selected range is
  * played back once and re-encoded (canvas + WebAudio + MediaRecorder). That takes as long as the kept part lasts.
  */
+import { loadVideo } from '../lib/media'
 import { log } from '../lib/oplog'
 import { MIME_CANDIDATES } from './recorder'
 
@@ -11,13 +12,11 @@ const once = (v: HTMLVideoElement, ev: string, ms: number) => new Promise<boolea
   v.addEventListener('error', () => { clearTimeout(t); r(false) }, { once: true })
 })
 async function open(blob: Blob, muted: boolean): Promise<{ v: HTMLVideoElement; close: () => void } | null> {
-  const url = URL.createObjectURL(blob)
   const v = document.createElement('video')
   v.muted = muted; v.playsInline = true; v.preload = 'auto'
-  const close = () => { try { v.pause() } catch { /* ignore */ } v.removeAttribute('src'); v.load(); URL.revokeObjectURL(url) }
-  const meta = once(v, 'loadedmetadata', 10_000)
-  v.src = url
-  if (!(await meta)) { close(); return null }
+  const loaded = await loadVideo(v, blob, 10_000)
+  const close = loaded.release
+  if (!loaded.ok) { close(); return null }
   if (!Number.isFinite(v.duration)) { const s = once(v, 'seeked', 5000); v.currentTime = 1e101; await s }
   return { v, close }
 }

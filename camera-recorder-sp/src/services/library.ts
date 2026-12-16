@@ -19,9 +19,10 @@ import { audit } from '../lib/audit'
 import { db } from '../lib/db'
 import { fmtSize } from '../lib/format'
 import { sha256Hex, shortHash } from '../lib/hash'
+import { hexHead, sniffVideo, typedVideo } from '../lib/media'
 import { log } from '../lib/oplog'
 import { settingsStore } from '../lib/settings'
-import { directUrl, recordFolder, userFolder } from '../lib/spUrl'
+import { directUrl, openInSharePoint, recordFolder, userFolder } from '../lib/spUrl'
 import { createStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { hydrateCloudState, userDir } from './cloudstate'
@@ -415,22 +416,58 @@ export async function toggleFavorite(id: string): Promise<void> {
 }
 
 const blobCache = new Map<string, Blob>()
-/** The video bytes: copy on this device, else memory cache, else read from SharePoint on demand. */
-export async function getRecordingBlob(id: string): Promise<Blob> {
+/** Playback could not get the video. `spUrl` opens the file in SharePoint, whose own viewer plays it. */
+export class PlaybackError extends Error {
+  spUrl: string
+  constructor(message: string, spUrl = '') { super(message); this.spUrl = spUrl }
+}
+/** Address that opens a saved recording in SharePoint's web viewer ('' for a recording that is only on this device). */
+export const sharePointUrl = (id: string): string => { const r = find(id); return r?.cloud ? openInSharePoint(r.cloud.site, r.cloud.path) : '' }
+/**
+ * The video bytes: copy on this device, else memory cache, else read from SharePoint on demand - by path, then by
+ * id, then through "Send an HTTP request". A result that is not a video (wrong size, no MP4 / WebM header) is not
+ * accepted; the next way is tried. Every step is written to the operation log (Diagnostics). Never fails silently.
+ */
+export async function getRecordingBlob(id: string, onStep?: (text: string) => void): Promise<Blob> {
   const r = find(id)
-  if (!r) throw new Error('Recording not found')
+  if (!r) throw new PlaybackError('Recording not found')
   const local = await db.getBlob(id).catch(() => undefined)
-  if (local?.size) return local
+  if (local?.size) { log(`playback: ${id} from the copy on this device (${local.size} bytes, ${local.type || 'no type'})`); return typedVideo(local, r.mime) }
   const hit = blobCache.get(id)
   if (hit) return hit
-  if (!r.cloud || !sp.cloudAvailable) throw new Error('This recording has no copy on this device and SharePoint is not reachable.')
-  const raw = await sp.readByPath(r.cloud.site, r.cloud.path)
-  if (raw == null) throw new Error('The file is no longer in the SharePoint library.')
-  const blob = await sp.toBlob(raw, r.mime)
-  if (!blob.size) throw new Error('SharePoint returned an empty file for this recording.')
+  const spUrl = sharePointUrl(id)
+  if (!r.cloud || !sp.cloudAvailable) throw new PlaybackError('This recording has no copy on this device and SharePoint is not reachable.', spUrl)
+  const readers = sp.contentReaders(r.cloud.site, r.cloud.path)
+  if (!readers.length) throw new PlaybackError('No operation to read files from SharePoint is available in this app (GetFileContentByPath).', spUrl)
+  const problems: string[] = []
+  let blob: Blob | null = null
+  for (const [i, rd] of readers.entries()) {
+    onStep?.(i ? `Loading video from SharePoint… (way ${i + 1} of ${readers.length})` : 'Loading video from SharePoint…')
+    const t0 = Date.now()
+    try {
+      const raw = await rd.run()
+      const shape = sp.describeShape(raw)
+      if (raw == null) throw new Error('the connector returned no content (no Content-Type on the response)')
+      const bytes = await sp.toBytes(raw)
+      const kind = sniffVideo(bytes), head = hexHead(bytes)
+      const sizeOk = !r.size || bytes.length === r.size
+      log(`playback: ${rd.via} -> ${shape}, ${bytes.length} bytes${r.size ? ` (record: ${r.size})` : ''}, first bytes ${head || '-'}, ${kind || 'not an MP4 / WebM header'}, ${Date.now() - t0} ms`)
+      if (!bytes.length) throw new Error('SharePoint returned an empty file')
+      if (!kind && !sizeOk) throw new Error(`the answer is not the video (${bytes.length} bytes instead of ${r.size}, first bytes ${head})`)
+      if (!sizeOk) log(`playback: size differs from the record (${bytes.length} / ${r.size}) - playing it; the integrity check decides`)
+      blob = new Blob([bytes], { type: kind || r.mime.split(';')[0].trim() || 'video/webm' })
+      break
+    } catch (e) {
+      const m = errText(e).slice(0, 260)
+      problems.push(`${rd.via}: ${m}`)
+      log(`playback: ${rd.via} FAILED after ${Date.now() - t0} ms - ${m}`)
+    }
+  }
+  if (!blob) throw new PlaybackError(`The video could not be loaded from SharePoint. ${problems.join(' | ')}`.slice(0, 600), spUrl)
   blobCache.set(id, blob)
   if (blobCache.size > 4) blobCache.delete(blobCache.keys().next().value as string)
-  if (settingsStore.get().keepLocal) void db.putBlob(id, blob).then(() => mark(id, { hasLocal: true })).catch(() => undefined)
+  // kept on this device so that it plays at once next time (Settings > "Keep a copy on this device")
+  if (settingsStore.get().keepLocal) void db.putBlob(id, blob).then(() => mark(id, { hasLocal: true })).then(() => log(`playback: ${id} cached on this device`)).catch((e) => log(`playback: could not cache ${id} on this device - ${errText(e).slice(0, 120)}`))
   return blob
 }
 

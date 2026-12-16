@@ -11,7 +11,7 @@ import { SharedBadge } from './ShareSheet'
 import { exportGif, type GifJob } from '../services/gif'
 import { cloudAvailable } from '../services/sp'
 import { isMobile } from '../services/recorder'
-import { addNote as appendNote, getRecordingBlob, libraryStore, toggleFavorite, uploadRecording, verifyIntegrity, type Integrity } from '../services/library'
+import { addNote as appendNote, getRecordingBlob, libraryStore, PlaybackError, sharePointUrl, toggleFavorite, uploadRecording, verifyIntegrity, type Integrity } from '../services/library'
 import { Icon } from './Icon'
 import { BlobPlayer, Modal, StatusBadge, Thumb } from './common'
 
@@ -24,6 +24,9 @@ export function PlayerModal({ id }: { id: string }) {
   const r = lib.items.find((x) => x.id === id)
   const [blob, setBlob] = useState<Blob | null>(null)
   const [loadErr, setLoadErr] = useState('')
+  const [step, setStep] = useState('')
+  const [playErr, setPlayErr] = useState('')
+  const [attempt, setAttempt] = useState(0)
   const [integrity, setIntegrity] = useState<{ state: Integrity | 'checking'; actual: string }>({ state: 'checking', actual: '' })
   const [busy, setBusy] = useState('')
   const [speed, setSpeed] = useState(1)
@@ -39,15 +42,15 @@ export function PlayerModal({ id }: { id: string }) {
 
   useEffect(() => {
     let live = true
-    setBlob(null); setLoadErr(''); setIntegrity({ state: 'checking', actual: '' })
-    getRecordingBlob(id).then((b) => {
+    setBlob(null); setLoadErr(''); setPlayErr(''); setStep(''); setIntegrity({ state: 'checking', actual: '' })
+    getRecordingBlob(id, (t) => { if (live) setStep(t) }).then((b) => {
       if (!live) return
       setBlob(b)
       // Re-hash what is about to be played and compare it with the SHA-256 sealed into the record.
       void verifyIntegrity(id, b).then((v) => { if (live) setIntegrity(v) }, () => { if (live) setIntegrity({ state: 'unknown', actual: '' }) })
-    }, (e) => { if (live) setLoadErr(errText(e)) })
+    }, (e) => { if (live) setIntegrity({ state: 'unknown', actual: '' }); if (live) setLoadErr((e instanceof PlaybackError ? e.message : errText(e)) || 'The video could not be loaded.') })
     return () => { live = false }
-  }, [id])
+  }, [id, attempt])
   useEffect(() => { if (!r) openRecording(null) }, [r])
   useEffect(() => { if (video.current) video.current.playbackRate = speed }, [speed, blob])
 
@@ -75,6 +78,7 @@ export function PlayerModal({ id }: { id: string }) {
   if (!r) return null
 
   const close = () => openRecording(null)
+  const spLink = sharePointUrl(id)
   const download = async () => {
     setBusy('download')
     try {
@@ -126,9 +130,21 @@ export function PlayerModal({ id }: { id: string }) {
       <div className="player-layout">
         <div className="player-col">
           <div className="player-frame" ref={frame}>
-            {blob ? <BlobPlayer blob={blob} videoRef={video} onTime={(t) => setPos(t * 1000)} /> : loadErr
-              ? <div className="player-msg"><Icon name="alert" size={26} /><p>{loadErr}</p></div>
-              : <div className="player-msg"><div className="spinner" /><p>{r.hasLocal ? 'Loading…' : 'Getting it from SharePoint…'}</p></div>}
+            {blob && !playErr ? <BlobPlayer blob={blob} autoPlay videoRef={video} onTime={(t) => setPos(t * 1000)} onFail={setPlayErr} /> : loadErr || playErr
+              ? (
+                <div className="player-msg" role="alert" data-testid="player-error">
+                  <Icon name="alert" size={26} />
+                  <p><b>{playErr ? 'This browser view could not play the video here.' : 'The video could not be loaded here.'}</b></p>
+                  <p className="player-why">{playErr ? `The file is fine in SharePoint (${fmtSize(blob?.size ?? r.size)}). Reason: ${playErr}.` : loadErr}</p>
+                  <div className="row gap6 center wrap">
+                    {spLink && <button className="btn primary" data-testid="watch-in-sp" data-url={spLink} onClick={() => window.open(spLink, '_blank', 'noopener')}><Icon name="external" size={15} />Watch in SharePoint</button>}
+                    <button className="btn" data-testid="player-retry" onClick={() => setAttempt((n) => n + 1)}><Icon name="refresh" size={15} />Try again</button>
+                    {blob && <button className="btn" onClick={() => void download()}><Icon name="download" size={15} />Download</button>}
+                  </div>
+                  <p className="player-why">Details are in Diagnostics (operation log, lines starting with "playback:").</p>
+                </div>
+              )
+              : <div className="player-msg" data-testid="player-loading"><div className="spinner" /><p>{step || (r.hasLocal ? 'Loading…' : 'Loading video from SharePoint…')}</p></div>}
           </div>
           {blob && (
             <div className="player-bar">

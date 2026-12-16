@@ -201,5 +201,18 @@ await t('org setup: the only table writes go to the two environment-variable tab
   for (const n of ['vr_ScreenRecorderSiteUrl', 'vr_ScreenRecorderLibrary', 'vr_ScreenRecorderRetentionLabel']) assert.ok(o.includes(n), n)
   assert.ok(!/siteUrl"\s*:\s*"https/.test(src('config/storage.json')), 'no site is baked into the package')
 })
+// ---------------------------------------------------------------- playback (1.0.1)
+await t('guard: the content of a file may be READ through REST ($value), never written', () => {
+  const V = "_api/web/GetFileByServerRelativePath(decodedurl='/sites/C/Screen Recordings/u/rec-1.mp4')/$value"
+  assert.equal(G.checkRest({ method: 'GET', uri: V, headers: { accept: '*/*' } }), null)
+  for (const m of ['POST', 'PUT', 'PATCH', 'DELETE', 'MERGE']) assert.ok(G.checkRest({ method: m, uri: V }), m)
+  assert.ok(G.checkRest({ method: 'GET', uri: V, headers: { 'X-HTTP-Method': 'PUT' } }))
+})
+await t('playback: three ways to read, data: URL fallback, Watch in SharePoint, nothing silent', () => {
+  assert.ok(/GetFileContentByPath[\s\S]*GetFileContent \(by id\)[\s\S]*Send an HTTP request \(\$value\)/.test(src('services/sp.ts')))
+  assert.ok(/blobToDataUrl/.test(src('components/common.tsx')) && /onError=\{failed\}/.test(src('components/common.tsx')))
+  assert.ok(/watch-in-sp/.test(src('components/PlayerModal.tsx')) && /Loading video from SharePoint/.test(src('services/library.ts')))
+  assert.ok(/ensureRawResponse/.test(src('services/connector.ts')))
+})
 console.log(`\nPASS - ${n} unit tests`)
 console.log('suggestions for the sample talk:', JSON.stringify(sug))

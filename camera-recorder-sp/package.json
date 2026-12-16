@@ -1,15 +1,16 @@
 {
   "name": "camera-recorder-sp",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
-    "test": "npm run build && node tests/unit.mjs && node tests/upload-proof.mjs",
+    "test": "npm run build && node tests/unit.mjs && node tests/upload-proof.mjs && node tests/download-proof.mjs",
     "test:unit": "node tests/unit.mjs",
-    "test:upload": "node tests/upload-proof.mjs"
+    "test:upload": "node tests/upload-proof.mjs",
+    "test:download": "node tests/download-proof.mjs"
   },
   "dependencies": {
     "@microsoft/power-apps": "^1.6.1",

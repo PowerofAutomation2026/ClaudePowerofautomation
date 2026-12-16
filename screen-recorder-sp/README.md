@@ -6,7 +6,7 @@
 
 **Record the screen. Save once. It stays. No Azure app registration.**
 
-![Version](https://img.shields.io/badge/version-2.1.0-EF7622?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-2.1.1-EF7622?style=for-the-badge)
 ![Power Apps](https://img.shields.io/badge/Power%20Apps-Code%20App-1F2B3D?style=for-the-badge&logo=powerapps&logoColor=white)
 ![Storage](https://img.shields.io/badge/Storage-SharePoint-EF7622?style=for-the-badge)
 ![Records](https://img.shields.io/badge/Records-Write%20Once-1F2B3D?style=for-the-badge)
@@ -225,6 +225,7 @@ Not verified in a real tenant from here: `pac code push --solutionName`, and how
 | **"Screen recording opens in a pop-out window"** | Expected inside Power Apps. Allow pop-ups for `apps.powerapps.com` if the window is blocked. |
 | **Wizard: "could not create the library"** | Creating a library needs site-owner rights. Ask the owner to create a document library named *Screen Recordings*, then choose **Use an existing library**. |
 | **Nothing found automatically** | Auto-discovery only sees sites the connector lists (followed and frequent sites) and only libraries with the marker file. Use the wizard and paste the site address. |
+| **Watch does not play a saved recording** | Fixed in 2.1.1. The player now hands the video over as a `data:` URL when the host page blocks `blob:` media (Content Security Policy `media-src`), and reads the file from SharePoint three ways (by path, by id, HTTP `$value`). If it still cannot play, the player says why and offers **Watch in SharePoint** (opens the file in SharePoint's own viewer), **Try again** and **Download**. Diagnostics > *Video player source* and the log lines starting with `playback:` show what happened. An administrator can also allow `blob:` under *media-src* in the Power Platform admin center (environment > Settings > Privacy + Security > Content security policy). |
 | **"Saved on this device, not in SharePoint yet"** | The upload failed or the file is over the size limit (Settings). Open the recording and press **Try again**; the local copy is kept until the upload is verified. |
 | **Integrity mismatch** | The file in SharePoint is not the file that was saved. Print the certificate, keep the audit log and involve Records Management. |
 | **Retention label not shown** | The label must be published to the site and the user needs rights to apply it. Diagnostics shows the SharePoint answer. Apply labels by Purview policy instead. |
@@ -275,6 +276,14 @@ src/lib/spguard.ts          the REST allow-list and forbidden operations
 src/config/storage.json     storage preset written by the deploy script
 tests/                      unit.mjs, upload-proof.mjs
 ```
+
+Release 2.1.1 (playback fix): **Watch** in the library plays the video. Most probable cause in the field: the Power
+Apps host page does not allow `blob:` URLs for media, so a `<video>` fed with a blob URL shows nothing (the same reason
+the "could not check this recording" notice appears after Stop). The player, the playability check, the trimmer and
+the GIF export now fall back to a `data:` URL. Also: three ways to read a file from SharePoint, every response shape of
+the SDK decoded (`tests/download-proof.mjs` runs the real SDK executor), declared response types removed from the
+read operations in memory, MIME type taken from the file header, a loading state, a clear error with **Watch in
+SharePoint**, and `playback:` lines in Diagnostics. Not confirmed on a tenant from here.
 
 Release 2.1.0: the storage site is an environment setting (Dataverse environment variables) entered once by an
 administrator and used for all users; solution export / import; the deploy script no longer bakes a site, stops when

@@ -39,6 +39,8 @@ export function fakeInfo(variant: string): Record<string, any> {
     PatchFileItem: { path: `${P}/tables/{table}/items/{id}/patchfileitem`, method: 'PATCH', parameters: [conn, ds, pth('table'), id, obj('item')] },
   }
   if (variant === 'nohttp') delete apis.HttpRequest
+  // `respinfo`: the generated schema declares response types - the SDK then refuses a video/mp4 answer (connector.ts removes them for reads)
+  if (variant === 'respinfo') for (const n of ['GetFileContentByPath', 'GetFileContent', 'HttpRequest']) apis[n].responseInfo = { 200: { type: n === 'HttpRequest' ? 'object' : 'string', format: 'binary' }, default: { type: 'object' } }
   // ---- shapes a real `add-data-source` may produce (see connector.ts) ----
   let spEntry: Record<string, any> = { sharepointonline: { apis } }
   if (variant === 'noapis') spEntry = { sharepointonline: { tableId: '', version: '', apis: {} } }                      // connector entry without actions
@@ -82,7 +84,8 @@ export const setFakeUser = (u: string) => { fakeUser = u }
  * The body is put "on the wire" exactly like the SDK's connector executor does it: raw bytes only when the body
  * parameter says `format: 'binary'` and the value is a base64 string, otherwise JSON.stringify(value) as text.
  */
-export async function fakeExecute(variant: string, op: string, parameters: Record<string, unknown>, bodyParam?: { name: string; format?: string }, ds = ''): Promise<any> {
+export async function fakeExecute(variant: string, op: string, parameters: Record<string, unknown>, bodyParam?: { name: string; format?: string }, ds = '', responseInfo?: Record<string, { type?: string }>): Promise<any> {
+  op = op.replace(/__bytes$/, '')
   // like the SDK: a data-source name the host has no connection for fails before anything is sent
   if (ds && !/office365/i.test(ds) && ds !== fakeHostKey(variant)) return { success: false, error: { code: 'CONNECTION_REFERENCE_NOT_FOUND', message: `Connection reference not found: ${ds}` } }
   // the 'altshape' schema uses other operation ids and calls the site parameter datasetName
@@ -96,10 +99,15 @@ export async function fakeExecute(variant: string, op: string, parameters: Recor
   }
   const res = await fetch('/__fakecloud', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ user: fakeUser, variant, op, parameters, wire }) })
   const j = await res.json()
-  if (j.success && j.binary) {     // the SDK hands application/octet-stream back as a Uint8Array
-    const s = atob(j.data); const u = new Uint8Array(s.length)
-    for (let i = 0; i < s.length; i++) u[i] = s.charCodeAt(i)
-    return { success: true, data: u }
+  if (j.success && j.binary) {
+    // What @microsoft/power-apps 1.6.1 (runtimeDataClient._executeRequest) returns for these bytes, by Content-Type:
+    const bin = atob(j.data), ctype = String(j.ctype ?? 'application/octet-stream')
+    if (!ctype) return { success: true, data: undefined }                                            // no Content-Type header
+    if (ctype.includes('application/json')) { try { return { success: true, data: JSON.parse(new TextDecoder().decode(Uint8Array.from(bin, (c) => c.charCodeAt(0)))) } } catch { return { success: false, error: { message: 'InvalidResponse' } } } }
+    if (ctype.includes('image/')) return { success: true, data: j.data }                              // base64 string
+    if (ctype.includes('application/octet-stream')) return { success: true, data: Uint8Array.from(bin, (c) => c.charCodeAt(0)) }
+    if (responseInfo?.[200]) { try { return { success: true, data: JSON.parse(bin) } } catch { return { success: false, data: undefined, error: { message: 'Invalid response' } } } }   // declared response type: JSON.parse of the bytes
+    return { success: true, data: bin }                                                                 // any other type: one character per byte
   }
   return j
 }
