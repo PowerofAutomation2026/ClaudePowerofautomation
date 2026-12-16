@@ -11,8 +11,7 @@ import { connectorProblem, spState, spSummary, useSpBroken } from './services/co
 import { locationStore } from './services/location'
 import { applyUser, resolveUser } from './services/identity'
 import { displayUser, initLibrary, libraryStore, refreshLibrary, userStore } from './services/library'
-import { popoutCommand, popoutStore, startPopout } from './services/popout'
-import { addBookmark, canScreen, needsPopout, recorderStore, startRecording, stopRecording, togglePause } from './services/recorder'
+import { addBookmark, recorderStore, startRecording, stopRecording, togglePause } from './services/recorder'
 import { toast } from './lib/toast'
 import { Confetti, RELEASE, Tour, WhatsNew } from './components/Delight'
 import { BrandLogo, BrandName } from './components/Brand'
@@ -35,7 +34,7 @@ import { SettingsPage } from './pages/Settings'
 
 const NAV: { key: Page; label: string; icon: IconName; sub: string }[] = [
   { key: 'dashboard', label: 'Dashboard', icon: 'home', sub: 'Your recordings at a glance' },
-  { key: 'record', label: 'Record', icon: 'record', sub: 'Your screen, saved to SharePoint' },
+  { key: 'record', label: 'Record', icon: 'record', sub: 'Your camera, saved to SharePoint' },
   { key: 'library', label: 'Library', icon: 'library', sub: 'Find, play, share and verify recordings' },
   { key: 'settings', label: 'Settings', icon: 'settings', sub: 'Storage & security' },
   { key: 'diagnostics', label: 'Diagnostics', icon: 'pulse', sub: 'Connectors, devices and logs' },
@@ -54,8 +53,7 @@ const SHORTCUTS: [string, string][] = [
 const toggleTheme = () => settingsStore.set((s) => ({ ...s, theme: s.theme === 'dark' ? 'light' : 'dark' }))
 function recordKey() {
   const ph = recorderStore.get().phase
-  if (ph === 'idle') { go('record'); dismissSaved(); if (!canScreen) return; if (needsPopout()) startPopout(); else void startRecording() }
-  else if (ph === 'popout') { go('record'); if (popoutStore.get().phase === 'recording' || popoutStore.get().phase === 'paused') popoutCommand('stop') }
+  if (ph === 'idle') { go('record'); dismissSaved(); void startRecording() }
   else if (ph === 'recording' || ph === 'paused') void stopRecording()
   else go('record')
 }
@@ -116,7 +114,6 @@ export default function App() {
   const rec = useStore(recorderStore)
   const settings = useStore(settingsStore)
   const user = useStore(userStore)
-  const pop = useStore(popoutStore)
   const brand = useStore(brandStore)
   const loc = useStore(locationStore)
   const [later, setLater] = useState(false)
@@ -140,7 +137,7 @@ export default function App() {
       const k = e.key
       if (k === '?') { e.preventDefault(); uiStore.set((s) => ({ ...s, shortcuts: true })) }
       else if (k === 'r' || k === 'R') { e.preventDefault(); recordKey() }
-      else if (k === 'p' || k === 'P') { const ph = recorderStore.get().phase; if (ph === 'recording' || ph === 'paused') { e.preventDefault(); togglePause() } else if (ph === 'popout') popoutCommand('pause') }
+      else if (k === 'p' || k === 'P') { const ph = recorderStore.get().phase; if (ph === 'recording' || ph === 'paused') { e.preventDefault(); togglePause() } }
       else if (k === 'b' || k === 'B') { if (addBookmark() >= 0) { e.preventDefault(); toast('Bookmark added', 'ok', undefined, 1500) } }
       else if (/^[1-5]$/.test(k)) { e.preventDefault(); go(NAV[Number(k) - 1].key) }
     }
@@ -161,7 +158,7 @@ export default function App() {
   useEffect(() => { if (orgPending && org.admin === true && !orgLater) openOrgSetup(true) }, [orgPending, org.admin, orgLater])
   const pendingScreen = orgPending && !orgLater && !ui.orgSetup && org.admin !== true
   const recheckOrg = async () => { setOrgBusy(true); try { const o = await loadOrgConfig(true, user.id, true); if (o.status === 'configured') { toast('Setup is finished - recordings are saved to SharePoint now.', 'ok'); setOrgLater(true) } else toast('Not set up yet. Ask your Power Platform administrator to open the app once.', 'info'); await initLibrary() } finally { setOrgBusy(false) } }
-  const [orgNote, setOrgNote] = useState(() => { try { return localStorage.getItem('sr.orgNote') !== '1' } catch { return true } })
+  const [orgNote, setOrgNote] = useState(() => { try { return localStorage.getItem('cr.orgNote') !== '1' } catch { return true } })
   const needWizard = cloudAvailable && !spBroken && org.status !== 'unconfigured' && org.status !== 'checking' && user.resolved && !lib.loading && (loc.status === 'needed' || loc.status === 'error')
   const wizard = needWizard && !later
   // The wizard stays open on its last step ("All set") although the location is ready by then.
@@ -170,8 +167,7 @@ export default function App() {
   const calm = user.resolved && !lib.loading && rec.phase === 'idle' && !ui.openId && !wizard && !wizOpen && !ui.orgSetup && !pendingScreen
   const newsDue = calm && settings.seenVersion !== RELEASE && ui.page === 'dashboard'
   const closeNews = (tour: boolean) => { settingsStore.set((s) => ({ ...s, seenVersion: RELEASE, ...(tour ? { tourVersion: '' } : {}) })); uiStore.set((s) => ({ ...s, whatsNew: false })); if (tour) go('dashboard') }
-  const popLive = rec.phase === 'popout' && pop.stage === 'recording'
-  const live = rec.phase === 'recording' || rec.phase === 'paused' || rec.phase === 'countdown' || rec.phase === 'starting' || rec.phase === 'region' || rec.phase === 'armed' || popLive
+  const live = rec.phase === 'recording' || rec.phase === 'paused' || rec.phase === 'countdown' || rec.phase === 'starting' || rec.phase === 'armed'
   const uploading = lib.items.some((r) => r.status === 'uploading')
   const modeLabel = spBroken ? 'SharePoint not usable' : lib.mode === 'cloud' ? (lib.syncing || uploading ? 'Saving…' : 'SharePoint') : lib.mode === 'setup' ? (org.status === 'unconfigured' ? 'Setup not finished' : 'Choose where to save') : lib.mode === 'offline' ? 'Offline' : lib.mode === 'error' ? 'SharePoint problem' : 'Local mode'
   const modeTitle = spBroken ? 'SharePoint is not usable in this app yet - recordings are kept on this device. See the notice below.' : lib.mode === 'cloud' ? `Recordings are saved to ${loc.loc ? `${loc.loc.siteTitle || loc.loc.site} > ${loc.loc.library}` : 'SharePoint'} as permanent records.${lib.lastSync ? ` Last synced ${fmtDate(lib.lastSync)}.` : ''}`
@@ -218,7 +214,7 @@ export default function App() {
           <div className="top-right">
             {live && (
               <button className={`rec-indicator${rec.phase === 'paused' ? ' paused' : ''}`} onClick={() => go('record')} aria-label="Recording in progress - open the recorder">
-                <span className="rec-dot" />{rec.phase === 'paused' || (popLive && pop.phase === 'paused') ? 'Paused' : rec.phase === 'recording' || popLive ? 'Recording' : 'Starting'}<b>{fmtDuration(popLive ? pop.elapsedMs : rec.elapsedMs)}</b>
+                <span className="rec-dot" />{rec.phase === 'paused' ? 'Paused' : rec.phase === 'recording' ? 'Recording' : 'Starting'}<b>{fmtDuration(rec.elapsedMs)}</b>
               </button>
             )}
             <button className={`pill mode-${lib.mode} as-btn`} title={modeTitle} aria-label={`Storage: ${modeLabel}. ${modeTitle} Open settings`} onClick={() => (orgPending ? (org.admin === true ? openOrgSetup(true) : setOrgLater(false)) : needWizard ? setLater(false) : go('settings'))} data-sync={modeLabel} data-testid="mode-pill">
@@ -241,7 +237,7 @@ export default function App() {
               <b>Central setup is not available in this deployment</b>
               <p>The organisation-wide setting could not be read ({org.detail}). Each person chooses where recordings are saved instead. To set the site once for everyone, run <code>Deploy.cmd</code> again - it adds the Dataverse environment-variable tables to the app.</p>
             </div>
-            <div className="sp-banner-actions"><button className="btn sm" data-testid="org-banner-hide" onClick={() => { setOrgNote(false); try { localStorage.setItem('sr.orgNote', '1') } catch { /* ignore */ } }}>Hide</button></div>
+            <div className="sp-banner-actions"><button className="btn sm" data-testid="org-banner-hide" onClick={() => { setOrgNote(false); try { localStorage.setItem('cr.orgNote', '1') } catch { /* ignore */ } }}>Hide</button></div>
           </div>
         )}
         {spBroken && (

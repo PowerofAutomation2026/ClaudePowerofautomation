@@ -183,7 +183,7 @@ function fakeCloud(): Plugin {
     }
   }
   return {
-    name: 'screen-recorder-fake-sharepoint',
+    name: 'camera-recorder-fake-sharepoint',
     apply: 'serve',
     configureServer(server) {
       server.middlewares.use('/__fakecloud', (req, res) => {
@@ -200,9 +200,9 @@ function fakeCloud(): Plugin {
             const j = JSON.parse(body)
             if (j.dv) return send(dvCall(j))
             if (j.op === '__dvseed') {    // as the solution import would leave it: definitions, optionally with values or a default
-              for (const [n, v] of [['vr_ScreenRecorderSiteUrl', j.site], ['vr_ScreenRecorderLibrary', j.library], ['vr_ScreenRecorderRetentionLabel', j.label]] as [string, string | undefined][]) {
+              for (const [n, v] of [['vr_CameraRecorderSiteUrl', j.site], ['vr_CameraRecorderLibrary', j.library], ['vr_CameraRecorderRetentionLabel', j.label]] as [string, string | undefined][]) {
                 const id = dvId()
-                dvDefs.push({ environmentvariabledefinitionid: id, schemaname: n, defaultvalue: j.asDefault && v ? String(v) : n === 'vr_ScreenRecorderLibrary' ? 'Screen Recordings' : '' })
+                dvDefs.push({ environmentvariabledefinitionid: id, schemaname: n, defaultvalue: j.asDefault && v ? String(v) : n === 'vr_CameraRecorderLibrary' ? 'Camera Recordings' : '' })
                 if (v && !j.asDefault) dvVals.push({ environmentvariablevalueid: dvId(), value: String(v), _environmentvariabledefinitionid_value: id })
               }
               return send({ success: true })
@@ -210,7 +210,7 @@ function fakeCloud(): Plugin {
             // ---- test helpers (not connector operations) ----
             if (j.op === '__seed') {      // a library, optionally with the marker file, as an administrator would prepare it
               const s = siteOf(j.site)!; const l = s.libs.find((x) => x.title === j.title) ?? addLib(s, String(j.title))
-              if (j.marker) put(s, `${l.path}/_screenrecorder.json`, Buffer.from(JSON.stringify({ schema: 'screen-recorder-library/1', library: l.title, createdBy: 'admin@contoso.example' })).toString('base64'), 'admin')
+              if (j.marker) put(s, `${l.path}/_camerarecorder.json`, Buffer.from(JSON.stringify({ schema: 'camera-recorder-library/1', library: l.title, createdBy: 'admin@contoso.example' })).toString('base64'), 'admin')
               return send({ success: true, data: l })
             }
             if (j.op === '__tamper') {    // flips one byte of a stored file (to test the integrity check)
@@ -237,7 +237,7 @@ function brandTitle(): Plugin {
     transformIndexHtml(html) {
       try {
         const b = JSON.parse(readFileSync(new URL('./src/brand/brand.json', import.meta.url), 'utf8').replace(/^\uFEFF/, '')) as { orgName?: string; appName?: string }
-        const name = [b.orgName, b.appName || 'Screen Recorder'].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ').replace(/[<>&]/g, '')
+        const name = [b.orgName, b.appName || 'Camera Recorder'].map((x) => String(x ?? '').trim()).filter(Boolean).join(' ').replace(/[<>&]/g, '')
         return html.replace(/<title>[^<]*<\/title>/, `<title>${name}</title>`)
       } catch { return html }
     },

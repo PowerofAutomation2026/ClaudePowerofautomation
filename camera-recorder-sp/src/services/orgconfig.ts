@@ -1,8 +1,8 @@
 /**
  * ONE storage setting for the whole organisation, kept in Dataverse as environment variables - nothing is hard-coded:
- *   vr_ScreenRecorderSiteUrl          SharePoint site that holds the recordings
- *   vr_ScreenRecorderLibrary          document library (default "Screen Recordings")
- *   vr_ScreenRecorderRetentionLabel   optional Purview retention label
+ *   vr_CameraRecorderSiteUrl          SharePoint site that holds the recordings
+ *   vr_CameraRecorderLibrary          document library (default "Camera Recordings")
+ *   vr_CameraRecorderRetentionLabel   optional Purview retention label
  * They travel with the solution: the import dialog of the Power Platform asks for the values, or an administrator
  * enters the site once in this app (Admin setup). Everybody else only reads them and is never asked.
  *
@@ -18,13 +18,13 @@ import { createStore } from '../lib/store'
 import { schemaInfo, sdkClient } from './connector'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
-export const ENV_VARS = { site: 'vr_ScreenRecorderSiteUrl', library: 'vr_ScreenRecorderLibrary', label: 'vr_ScreenRecorderRetentionLabel' } as const
+export const ENV_VARS = { site: 'vr_CameraRecorderSiteUrl', library: 'vr_CameraRecorderLibrary', label: 'vr_CameraRecorderRetentionLabel' } as const
 const DISPLAY: Record<string, [string, string]> = {
-  [ENV_VARS.site]: ['Screen Recorder - SharePoint site', 'Address of the SharePoint site where Screen Recorder saves recordings for everyone.'],
-  [ENV_VARS.library]: ['Screen Recorder - library', 'Document library on that site. Default: Screen Recordings.'],
-  [ENV_VARS.label]: ['Screen Recorder - retention label', 'Optional Purview retention label applied to each recording.'],
+  [ENV_VARS.site]: ['Camera Recorder - SharePoint site', 'Address of the SharePoint site where Camera Recorder saves recordings for everyone.'],
+  [ENV_VARS.library]: ['Camera Recorder - library', 'Document library on that site. Default: Camera Recordings.'],
+  [ENV_VARS.label]: ['Camera Recorder - retention label', 'Optional Purview retention label applied to each recording.'],
 }
-export const DEFAULT_LIBRARY = 'Screen Recordings'
+export const DEFAULT_LIBRARY = 'Camera Recordings'
 export interface OrgConfig { site: string; library: string; label: string }
 export interface OrgState {
   status: 'off' | 'checking' | 'configured' | 'unconfigured' | 'unavailable'   // off = no SharePoint in this app; unavailable = no central store -> everyone chooses for themselves

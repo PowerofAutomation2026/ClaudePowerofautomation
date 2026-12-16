@@ -77,8 +77,10 @@ export function LiveStage({ children, waitText = 'Answer the browser prompt…' 
   const o = useStore(optionsStore)
   const recording = rec.phase === 'recording', paused = rec.phase === 'paused', active = recording || paused
   const lastLine = cap.interim || cap.lines[cap.lines.length - 1]?.text
+  const ms = rec.monitor?.getVideoTracks()[0]?.getSettings()
+  const portrait = !!ms?.width && !!ms.height && ms.height > ms.width
   return (
-    <div className={`stage card live${recording ? ' is-rec' : ''}`}>
+    <div className={`stage card live${recording ? ' is-rec' : ''}${portrait ? ' portrait' : ''}`}>
       {rec.monitor ? <StreamView stream={rec.monitor} className="stage-video contain" /> : rec.phase === 'stopping' ? null : (
         <div className="stage-placeholder"><div className="spinner" /><h3>Starting your camera…</h3><p>{waitText}</p></div>
       )}

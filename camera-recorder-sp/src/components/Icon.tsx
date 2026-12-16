@@ -22,6 +22,7 @@ const P: Record<string, ReactNode> = {
   down: <path d="m6 9.500 6 6 6-6" />,
   skip: <><path d="m5 5 9 7-9 7z" fill="currentColor" stroke="none" /><path d="M18.500 5v14" /></>,
   pulse: <path d="M3 12h4l2.5-7 5 14 2.5-7h4" />,
+  camera: <><rect x="2.5" y="6" width="13.5" height="12" rx="2.5" /><path d="m16 10.500 5.500-3v9l-5.500-3" /></>,
   screen: <><rect x="2.5" y="4" width="19" height="13" rx="2.5" /><path d="M8 20.500h8M12 17v3.5" /></>,
   pip: <><rect x="2.5" y="4" width="19" height="14" rx="2.5" /><rect x="12" y="10.500" width="7" height="5" rx="1" fill="currentColor" stroke="none" /><path d="M8 21h8" /></>,
   mic: <><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.500a6.5 6.5 0 0 0 13 0M12 18v3" /></>,

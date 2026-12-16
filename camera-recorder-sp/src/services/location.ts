@@ -5,8 +5,8 @@
  *      administrator in the app or in the solution import dialog; while it is empty nobody chooses for themselves,
  *   1. a packaged preset (src/config/storage.json - development and older deployments),
  *   2. what this user chose before (remembered on the device),
- *   3. auto-discovery: among the sites the connection offers, a library called "Screen Recordings" (or the preset
- *      library name) that holds the marker file `_screenrecorder.json` - used when exactly one is found,
+ *   3. auto-discovery: among the sites the connection offers, a library called "Camera Recordings" (or the preset
+ *      library name) that holds the marker file `_camerarecorder.json` - used when exactly one is found,
  *   4. the three-step wizard (components/StorageWizard.tsx).
  * The marker file makes a chosen library discoverable for colleagues and for the same user on another device.
  */
@@ -23,9 +23,9 @@ import { loadOrgConfig, orgStore, saveOrgConfig } from './orgconfig'
 export interface Location { site: string; siteTitle: string; library: string; libraryPath: string; libraryId: string; source: 'preset' | 'found' | 'chosen' }
 export interface LocationState { status: 'local' | 'checking' | 'ready' | 'needed' | 'error'; loc: Location | null; detail: string; error: string; found: Location[] }
 
-export const MARKER = '_screenrecorder.json'
+export const MARKER = '_camerarecorder.json'
 export const presetSite = cleanSiteUrl(String((storage as { siteUrl?: string }).siteUrl ?? ''))
-export const presetLibrary = cleanLibraryName(String((storage as { libraryName?: string }).libraryName ?? '')) || 'Screen Recordings'
+export const presetLibrary = cleanLibraryName(String((storage as { libraryName?: string }).libraryName ?? '')) || 'Camera Recordings'
 const packagedLabel = String((storage as { retentionLabel?: string }).retentionLabel ?? '').trim().slice(0, 120)
 /** Retention label to apply after each upload: the organisation-wide setting, else the packaged preset. */
 export const retentionLabel = (): string => (orgStore.get().status === 'configured' ? orgStore.get().cfg?.label : '') || packagedLabel
@@ -50,7 +50,7 @@ async function readMarker(site: string, libraryPath: string): Promise<{ library?
 async function ensureMarker(loc: Location, who: string): Promise<void> {
   try {
     if (await readMarker(loc.site, loc.libraryPath)) return
-    await sp.writeHelper(loc.site, loc.libraryPath, MARKER, JSON.stringify({ schema: 'screen-recorder-library/1', app: 'Screen Recorder', library: loc.library, libraryPath: loc.libraryPath, createdBy: who, createdAt: new Date().toISOString(), note: 'Marks this library as the place where the Screen Recorder app saves recordings. Recordings are write-once records: the app never changes or deletes them.' }, null, 1))
+    await sp.writeHelper(loc.site, loc.libraryPath, MARKER, JSON.stringify({ schema: 'camera-recorder-library/1', app: 'Camera Recorder', library: loc.library, libraryPath: loc.libraryPath, createdBy: who, createdAt: new Date().toISOString(), note: 'Marks this library as the place where the Camera Recorder app saves recordings. Recordings are write-once records: the app never changes or deletes them.' }, null, 1))
     log(`storage: marker ${MARKER} written to ${loc.libraryPath}`)
   } catch (e) { log(`storage: the marker file could not be written (${errText(e).slice(0, 140)}) - the library still works`) }
 }
@@ -124,7 +124,7 @@ export async function chooseOrgLocation(site: sp.Site, lib: sp.Library, label: s
   const loc: Location = { site: site.url, siteTitle: site.title, library: lib.title, libraryPath: lib.path, libraryId: lib.id, source: 'preset' }
   // test write: the marker file (also makes the library recognisable)
   if (!(await readMarker(loc.site, loc.libraryPath))) {
-    try { await sp.writeHelper(loc.site, loc.libraryPath, MARKER, JSON.stringify({ schema: 'screen-recorder-library/1', app: 'Screen Recorder', library: loc.library, libraryPath: loc.libraryPath, createdBy: who, createdAt: new Date().toISOString(), note: 'Marks this library as the place where Screen Recorder saves recordings.' })) }
+    try { await sp.writeHelper(loc.site, loc.libraryPath, MARKER, JSON.stringify({ schema: 'camera-recorder-library/1', app: 'Camera Recorder', library: loc.library, libraryPath: loc.libraryPath, createdBy: who, createdAt: new Date().toISOString(), note: 'Marks this library as the place where Camera Recorder saves recordings.' })) }
     catch (e) { throw new Error(`The test file could not be written to "${loc.library}", so recordings could not be saved there either: ${errText(e)}`) }
   }
   const commit = await saveOrgConfig({ site: loc.site, library: loc.library, label })

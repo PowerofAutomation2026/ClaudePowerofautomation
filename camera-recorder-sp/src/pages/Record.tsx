@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState, type ChangeEvent } from 'react'
-import { CATEGORIES, QUALITY, type Category, type QualityKey, type Recording } from '../types'
+import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from 'react'
+import { CAM_FILTERS, CAM_FILTER_LABEL, CATEGORIES, QUALITY, type CamFilter, type Category, type QualityKey, type Recording } from '../types'
 import { parseRequestInput } from '../lib/dev'
 import { copyText, downloadBlob, fmtDuration, fmtSize, newId, safeFileName, stamp } from '../lib/format'
 import { shortHash } from '../lib/hash'
@@ -13,17 +13,16 @@ import { watermarkText } from '../lib/brand'
 import { clearContext, confirmAsk, contextStore, go, openCertificate, openRecording, openRequest, openShare } from '../lib/ui'
 import { displayUser, libraryStore, saveNewRecording, uploadRecording, userStore } from '../services/library'
 import { locationStore, retentionLabel } from '../services/location'
-import { cancelPopout, dismissPopout, focusPopout, popoutCommand, popoutStore, startPopout } from '../services/popout'
 import { cloudAvailable } from '../services/sp'
 import { spBroken, useSpBroken } from '../services/connector'
 import { frameStrip, trimVideo, type TrimJob } from '../services/trim'
 import {
-  addBookmark, cancelRecording, canMic, canScreen, captionStore, clearRecError, clearResult, consentNudge, consentStore, lastNudgeAt, devicesStore, editBookmark, getMicLevel, importVideo, isMobile,
-  needsPopout, openStandalone, previewStore, recorderStore, refreshDevices, replaceResult, reverifyResult, screenBlockedStore, speechSupported, startPreview, startRecording, stopPreview, stopRecording,
+  addBookmark, cancelRecording, canCamera, canMic, captionStore, clearRecError, clearResult, consentNudge, consentStore, lastNudgeAt, devicesStore, editBookmark, getMicLevel, importVideo, isMobile,
+  nudgeConsent, openStandalone, previewStore, recorderStore, replaceResult, softFocusSupported, speechSupported, startPreview, startRecording, stopPreview, stopRecording, switchCamera,
   toggleMic, togglePause, type RecError, type RecResult,
 } from '../services/recorder'
 import { Icon } from '../components/Icon'
-import { BlobPlayer, Switch } from '../components/common'
+import { BlobPlayer, StreamView, Switch } from '../components/common'
 import { celebrate } from '../components/Delight'
 import { HealthMeter, LiveStage, LiveTools } from '../components/LiveStage'
 import { Teleprompter } from '../components/Teleprompter'
@@ -65,7 +64,6 @@ function ErrorBox({ err, onDismiss }: { err: RecError; onDismiss?: () => void })
         <b>{err.title}</b>
         <p>{err.message}</p>
         <div className="row gap6">
-          {err.popout && <button className="btn sm primary" onClick={() => { clearRecError(); startPopout() }}><Icon name="external" size={14} />Record in a pop-out window</button>}
           {err.iframe && <button className="btn sm primary" onClick={openStandalone}><Icon name="external" size={14} />Open in its own window</button>}
           {onDismiss && <button className="btn sm" onClick={onDismiss}>Dismiss</button>}
         </div>
@@ -82,25 +80,6 @@ const atTime = (hhmm: string): number => {
   d.setHours(Number(m[1]), Number(m[2]), 0, 0)
   if (d.getTime() < Date.now() + 5000) d.setDate(d.getDate() + 1)
   return d.getTime()
-}
-
-/** Phones and tablets cannot share their screen: a friendly explanation instead of a recorder that cannot work. */
-function NeedsComputer() {
-  const n = useStore(libraryStore).items.length
-  return (
-    <div className="studio single" data-testid="needs-computer">
-      <div className="card needs-computer">
-        <div className="nc-art" aria-hidden="true"><Icon name="screen" size={54} /></div>
-        <h2>Screen recording needs a computer</h2>
-        <p className="lead">{isMobile ? 'Phones and tablets cannot share their screen with a web app.' : 'This browser cannot share the screen.'} Open this app in Microsoft Edge or Chrome on a Windows PC or a Mac to record.</p>
-        <p className="lead">Everything else works right here: watch your recordings, share them, add notes and print record certificates.</p>
-        <div className="row gap10 center wrap">
-          <button className="btn primary xl" onClick={() => go('library')}><Icon name="library" />Open my library{n ? ` (${n})` : ''}</button>
-          <button className="btn xl" onClick={() => openRequest(true)}><Icon name="mail" />Ask someone for a recording</button>
-        </div>
-      </div>
-    </div>
-  )
 }
 
 function RequestBanner() {
@@ -133,15 +112,12 @@ function Setup() {
   const pv = useStore(previewStore)
   const dev = useStore(devicesStore)
   const consent = useStore(consentStore)
-  const pop = useStore(popoutStore)
   const loc = useStore(locationStore)
-  useStore(screenBlockedStore)
-  const [testMic, setTestMic] = useState(false)
   const [when, setWhen] = useState('')
   const setO = (p: Partial<typeof o>) => optionsStore.set((x) => ({ ...x, ...p, preset: 'preset' in p ? p.preset! : '' }))
 
-  useEffect(() => { void refreshDevices(); return () => stopPreview() }, [])
-  useEffect(() => { if (testMic && o.micOn) void startPreview(); else stopPreview() }, [testMic, o.micId, o.micOn])
+  // The live picture restarts whenever the chosen camera or microphone changes.
+  useEffect(() => { void startPreview(); return () => stopPreview() }, [o.cameraId, o.micId, o.micOn, o.facing, o.noiseSuppression, o.echoCancellation])
 
   const blocked = s.requireConsent && !consent
   const spBroken = useSpBroken()
@@ -160,63 +136,62 @@ function Setup() {
     consentRef.current?.querySelector('input')?.focus({ preventScroll: true })
   }, [nudge])
   const showNudge = blocked && nudged > 0
-  const viaPopout = needsPopout()
   const q = QUALITY[o.quality]
-  const estMb = (((q.bps + (o.micOn || o.systemAudio ? 128_000 : 0)) / 8) * 60) / 1024 / 1024
+  const estMb = (((q.bps + (o.micOn ? 128_000 : 0)) / 8) * 60) / 1024 / 1024
   const startAt = atTime(when)
-  const start = () => (viaPopout ? startPopout(startAt) : void startRecording({ startAt: startAt || undefined }))
+  const start = () => void startRecording({ startAt: startAt || undefined })
   const pickFile = (e: ChangeEvent<HTMLInputElement>) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importVideo(f) }
+  const pickDevice = (e: ChangeEvent<HTMLInputElement>) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void importVideo(f, 'device camera') }
+  /** Without the consent tick the camera app is not opened: the box is highlighted instead. */
+  const guardDevice = (e: MouseEvent) => { if (blocked) { e.preventDefault(); nudgeConsent() } }
   const preset = presetById(o.preset)
+  const err = rec.error ?? pv.error
+  const needDevice = !canCamera || !!err?.device
+  const mirror = isMobile ? o.facing === 'user' : true
+  const [portrait, setPortrait] = useState(false)
+  useEffect(() => {
+    const st = pv.stream?.getVideoTracks()[0]?.getSettings()
+    setPortrait(!!st?.width && !!st.height && st.height > st.width)
+  }, [pv.stream])
+  const deviceBtn = (cls: string, testid: string) => (
+    <label className={`btn file-btn ${cls}`} data-testid={testid} onClick={guardDevice}><Icon name="camera" size={cls.includes('xl') ? 20 : 15} />Record with device camera
+      <input type="file" accept="video/*" capture={o.facing} onChange={pickDevice} data-testid={`${testid}-input`} /></label>
+  )
 
   return (
     <div className="studio">
       <div className="studio-main">
         <RequestBanner />
-        <div className="stage card">
-          <div className="mock-screen" aria-hidden="true">
-            <div className="mock-bar"><i /><i /><i /><b /></div>
-            <div className="mock-body"><div className="mock-side" /><div className="mock-content"><span /><span /><span /><span className="short" /></div></div>
-            {o.region && <div className="mock-region" />}
-            <div className="mock-caption">{viaPopout ? 'A small pop-out window opens - you choose the screen or window there' : 'You choose the screen, window or tab after pressing Record'}</div>
-          </div>
+        <div className={`stage card cam-stage${portrait ? ' portrait' : ''}`} data-testid="cam-stage">
+          {pv.stream
+            ? <div className="stage-fill" style={{ filter: CAM_FILTERS[o.camFilter] || undefined }}><StreamView stream={pv.stream} mirror={mirror} className="stage-video contain" /></div>
+            : (
+              <div className="stage-placeholder" data-testid="cam-placeholder">
+                {pv.busy ? <><div className="spinner" /><h3>Starting your camera…</h3><p>Allow the camera and the microphone when your browser asks.</p></>
+                  : <><Icon name="camera" size={44} /><h3>{needDevice ? 'Use the camera of your device' : 'Camera preview is off'}</h3>
+                    <p>{needDevice ? 'The live picture is not available here. "Record with device camera" opens the camera app and brings the video back.' : 'Press Start recording to turn the camera on.'}</p>
+                    {needDevice ? deviceBtn('primary xl', 'device-cam') : <button className="btn" onClick={() => void startPreview()}><Icon name="refresh" size={15} />Turn camera on</button>}</>}
+              </div>
+            )}
           <Teleprompter auto={false} />
           <div className="stage-tags">
-            <span className="pill">{preset ? preset.label : 'Screen'}</span>
+            <span className="pill">{preset ? preset.label : 'Camera'}</span>
             <span className="pill">{q.label} · {q.hint}</span>
             <span className="pill">≈ {estMb.toFixed(0)} MB / min</span>
-            {o.region && <span className="pill">Area tool ready</span>}
             {startAt > 0 && <span className="pill">Starts {new Date(startAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
           </div>
+          {isMobile && pv.stream && <button className="icon-btn cam-switch" onClick={switchCamera} data-testid="switch-cam" aria-label={`Switch to the ${o.facing === 'user' ? 'back' : 'front'} camera`} title="Switch camera"><Icon name="flipH" size={20} /></button>}
         </div>
 
-        {(rec.error || pv.error) && <ErrorBox err={(rec.error ?? pv.error)!} onDismiss={rec.error ? clearRecError : () => setTestMic(false)} />}
-        {(pop.stage === 'blocked' || pop.stage === 'needclick') && (
-          <div className="alert" role="alert">
-            <Icon name="alert" size={20} />
-            <div className="alert-body">
-              <b>{pop.stage === 'blocked' ? 'The pop-out window was blocked' : 'One more click needed'}</b>
-              <p>{pop.message}</p>
-              <div className="row gap6">
-                <button className="btn sm primary" onClick={() => startPopout(startAt)}><Icon name="external" size={14} />{pop.stage === 'blocked' ? 'Try again' : 'Open capture window'}</button>
-                <button className="btn sm" onClick={dismissPopout}>Dismiss</button>
-              </div>
-            </div>
-          </div>
-        )}
-        {viaPopout && (
-          <div className="note popout-note">
-            <Icon name="info" size={16} />
-            <div><b>Screen recording opens in a pop-out window.</b> Power Apps does not let embedded apps capture the screen, so the screen is recorded in a small window of its own and comes straight back here for saving. The live tools (area, zoom, spotlight, pen) are in that window.</div>
-          </div>
-        )}
+        {err && <ErrorBox err={err} onDismiss={rec.error ? clearRecError : undefined} />}
 
         <div className="controls card">
           <div className="controls-left">
-            {testMic && o.micOn ? <MicMeter active={pv.live} /> : o.micOn && canMic && <button className="link" onClick={() => setTestMic(true)}>Test microphone</button>}
+            {o.micOn && canMic && <MicMeter active={pv.live} />}
           </div>
-          <button className="rec-btn" onClick={start} disabled={rec.phase !== 'idle'} aria-describedby={blocked ? 'consent-help' : undefined} data-needs-consent={blocked ? '1' : undefined} data-testid="start-rec" aria-label={viaPopout ? 'Start screen recording in a pop-out window' : 'Start recording'}>
+          <button className="rec-btn" onClick={start} disabled={rec.phase !== 'idle'} aria-describedby={blocked ? 'consent-help' : undefined} data-needs-consent={blocked ? '1' : undefined} data-testid="start-rec" aria-label="Start recording">
             <span className="rec-btn-dot" />
-            <span>{startAt ? `Share now, start at ${when}` : viaPopout ? 'Start in pop-out window' : 'Start recording'}</span>
+            <span>{startAt ? `Start at ${when}` : 'Start recording'}</span>
             <kbd>R</kbd>
           </button>
           <div className="controls-right">
@@ -229,20 +204,36 @@ function Setup() {
           </div>
         </div>
         {blocked && <p className={`hint center-text consent-help${showNudge ? ' on' : ''}`} id="consent-help" data-testid="consent-help"><Icon name="info" size={14} /> To start, first tick <b>Everyone being recorded has been informed and agrees</b>. (This check can be turned off in Settings.)</p>}
-        <p className="hint center-text">{spBroken ? 'SharePoint is not usable in this app yet (see the notice at the top): recordings are kept in this browser on this device until it is fixed.' : cloudAvailable ? (loc.loc ? <>Saves to SharePoint: <b>{loc.loc.siteTitle || loc.loc.site}</b> › {loc.loc.library}</> : 'Choose where recordings are saved before you save the first one.') : 'Local mode: recordings stay in this browser on this device.'} Area, zoom, spotlight, pen and laser appear while you record.</p>
+        <p className="hint center-text">{spBroken ? 'SharePoint is not usable in this app yet (see the notice at the top): recordings are kept in this browser on this device until it is fixed.' : cloudAvailable ? (loc.loc ? <>Saves to SharePoint: <b>{loc.loc.siteTitle || loc.loc.site}</b> › {loc.loc.library}</> : 'Choose where recordings are saved before you save the first one.') : 'Local mode: recordings stay in this browser on this device.'}</p>
       </div>
 
       <aside className="studio-side card">
         <h2>Recording setup</h2>
+        {isMobile ? (
+          <div className="field">
+            <span className="label" id="face-l">Camera</span>
+            <div className="seg" role="radiogroup" aria-labelledby="face-l">
+              <button type="button" role="radio" aria-checked={o.facing === 'user'} className={o.facing === 'user' ? 'on' : ''} onClick={() => setO({ facing: 'user' })} data-testid="face-front"><b>Front</b></button>
+              <button type="button" role="radio" aria-checked={o.facing === 'environment'} className={o.facing === 'environment' ? 'on' : ''} onClick={() => setO({ facing: 'environment' })} data-testid="face-back"><b>Back</b></button>
+            </div>
+          </div>
+        ) : (
+          <div className="field">
+            <label htmlFor="cam">Camera</label>
+            <select id="cam" className="input select" value={o.cameraId} onChange={(e) => setO({ cameraId: e.target.value })} data-testid="cam-select">
+              <option value="">Default camera</option>
+              {dev.cams.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Camera ${i + 1}`}</option>)}
+            </select>
+          </div>
+        )}
         <div className="field">
           <label htmlFor="mic">Microphone</label>
-          <select id="mic" className="input select" value={o.micId} disabled={!o.micOn} onChange={(e) => setO({ micId: e.target.value })}>
+          <select id="mic" className="input select" value={o.micId} disabled={!o.micOn} onChange={(e) => setO({ micId: e.target.value })} data-testid="mic-select">
             <option value="">Default microphone</option>
             {dev.mics.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>)}
           </select>
         </div>
         <Switch label="Record my voice" hint="You can mute and unmute while recording." checked={o.micOn} onChange={(v) => setO({ micOn: v })} />
-        <Switch label="Record computer sound" hint={'Tick "Share audio" in the browser\'s share dialog.'} checked={o.systemAudio} onChange={(v) => setO({ systemAudio: v })} />
         <div className="field">
           <span className="label" id="q-l">Quality</span>
           <div className="seg three" role="radiogroup" aria-labelledby="q-l">
@@ -266,13 +257,19 @@ function Setup() {
               ))}
             </div>
           </div>
-          <Switch label="Have the area tool ready" hint="Recording always starts with the whole screen. While it runs, drag a rectangle on the picture to record only that part." checked={o.region} onChange={(v) => setO({ region: v })} />
+          <div className="field">
+            <label htmlFor="filter">Camera filter</label>
+            <select id="filter" className="input select" value={o.camFilter} onChange={(e) => setO({ camFilter: e.target.value as CamFilter })} data-testid="cam-filter">
+              {(Object.keys(CAM_FILTERS) as CamFilter[]).map((k) => <option key={k} value={k}>{CAM_FILTER_LABEL[k]}</option>)}
+            </select>
+          </div>
+          {softFocusSupported && <Switch label="Soft focus edges" hint="Softly blurs the edges of the picture and keeps the middle sharp. It does not detect people." checked={o.softFocus} onChange={(v) => setO({ softFocus: v })} />}
           <RecordFor />
           <div className="field inline">
             <label htmlFor="when">Scheduled start</label>
             <span className="row gap6"><input id="when" className="input" type="time" value={when} onChange={(e) => setWhen(e.target.value)} />{when && <button className="link" onClick={() => setWhen('')}>Clear</button>}</span>
           </div>
-          <p className="hint">Share the screen now; the recording begins by itself at that time. Keep the app open.</p>
+          <p className="hint">Press Start now; the recording begins by itself at that time. Keep the app open.</p>
           <div className="field inline">
             <label htmlFor="maxlen">Stop automatically after</label>
             <span className="unit-input"><input id="maxlen" className="input" type="number" min={0} max={240} value={s.maxMinutes} onChange={(e) => settingsStore.set((x) => ({ ...x, maxMinutes: Math.max(0, Math.min(240, Math.round(Number(e.target.value) || 0))) }))} /><span>min</span></span>
@@ -296,11 +293,13 @@ function Setup() {
             <div className="field">
               <label htmlFor="script">Script</label>
               <textarea id="script" className="input area" rows={5} value={o.prompter.text} maxLength={20000} placeholder="Paste or type what you want to say…" onChange={(e) => setO({ prompter: { ...o.prompter, text: e.target.value } })} />
-              <span className="hint">If you share this very window, the script would be visible in it - share another window or screen.</span>
             </div>
           )}
-          <label className="btn file-btn sm"><Icon name="upload" size={15} />Import a file instead<input type="file" accept="video/*" onChange={pickFile} /></label>
-          <p className="hint">Only needed when no pop-out window can be opened: record with the system tool (Windows: Win+Alt+R) and bring the file in here.</p>
+          <div className="row gap6 wrap">
+            {deviceBtn('sm', 'device-cam-more')}
+            <label className="btn file-btn sm" data-testid="import-video"><Icon name="upload" size={15} />Import video<input type="file" accept="video/*" onChange={pickFile} data-testid="import-input" /></label>
+          </div>
+          <p className="hint">"Record with device camera" opens the camera app of a phone or tablet. Import video brings in a file you already have.</p>
         </details>
         {s.watermark && <p className="note"><Icon name="shield" size={15} />Watermark on: "{watermarkText(displayUser().name)} · date and time" is burned into the video.</p>}
       </aside>
@@ -335,7 +334,6 @@ function Live() {
   const o = useStore(optionsStore)
   const s = useStore(settingsStore)
   const cap = useStore(captionStore)
-  const pop = useStore(popoutStore)
   const recording = rec.phase === 'recording'
   const paused = rec.phase === 'paused'
   const active = recording || paused
@@ -343,10 +341,7 @@ function Live() {
   return (
     <div className="studio">
       <div className="studio-main">
-        {pop.strategy === 'B' && pop.stage !== 'idle' && (
-          <p className="note"><Icon name="external" size={15} /><span>The screen is being captured through the pop-out window - keep it open. <button className="link" onClick={focusPopout}>Bring pop-out to front</button></span></p>
-        )}
-        <LiveStage waitText="Pick a screen, window or tab in the browser dialog.">
+        <LiveStage waitText="Allow the camera and the microphone when your browser asks.">
           {(active || rec.phase === 'countdown') && <Teleprompter auto={recording} />}
         </LiveStage>
         <LiveTools />
@@ -370,7 +365,7 @@ function Live() {
       </div>
 
       <aside className="studio-side card">
-        <h2>{rec.phase === 'countdown' ? 'Get ready' : rec.phase === 'region' ? 'Choose the area' : rec.phase === 'armed' ? 'Waiting for the start time' : active ? 'Recording' : 'Starting'}</h2>
+        <h2>{rec.phase === 'countdown' ? 'Get ready' : rec.phase === 'armed' ? 'Waiting for the start time' : active ? 'Recording' : 'Starting'}</h2>
         <dl className="facts">
           <div><dt>Quality</dt><dd>{QUALITY[o.quality].label} · {QUALITY[o.quality].hint}</dd></div>
           <div><dt>Microphone</dt><dd>{rec.hasMic ? (rec.micMuted ? 'Muted' : 'On') : 'Off'}</dd></div>
@@ -387,38 +382,10 @@ function Live() {
         )}
         <ul className="tips">
           <li><Icon name="check" size={14} />You can switch to other tabs and apps - recording continues in the background.</li>
-          <li><Icon name="check" size={14} />"Stop sharing" in the browser bar also ends the recording and keeps it.</li>
-          <li><Icon name="check" size={14} />Area, zoom, spotlight, pen and laser act on the picture - what you see here is what is recorded.</li>
+          <li><Icon name="check" size={14} />Pen, highlighter and laser draw on the picture - what you see here is what is recorded.</li>
           {o.outroCard && <li><Icon name="check" size={14} />Stop adds the three-second outro card first; press Stop again to skip it.</li>}
         </ul>
       </aside>
-    </div>
-  )
-}
-
-// ---------------------------------------------------------------------------- pop-out in progress
-function PopoutPane() {
-  const pop = useStore(popoutStore)
-  const recording = pop.phase === 'recording' || pop.phase === 'paused'
-  return (
-    <div className="studio single">
-      <div className="card popout-pane">
-        <div className={`popout-art${recording ? ' is-rec' : ''}`} aria-hidden="true"><Icon name="external" size={40} /></div>
-        <h2>{pop.stage === 'opening' ? 'Opening the pop-out window…' : recording ? 'Recording in pop-out window…' : pop.phase === 'stopping' ? 'Finishing the recording…' : pop.phase === 'region' ? 'Choose the area in the pop-out window' : pop.phase === 'armed' ? 'Waiting for the start time…' : 'The pop-out window is ready'}</h2>
-        {recording || pop.phase === 'stopping' ? (
-          <div className={`rec-pill static${pop.phase === 'paused' ? ' paused' : ''}`} role="timer" aria-label="Recording time"><span className="rec-dot" />{pop.phase === 'paused' ? 'PAUSED' : 'REC'}<b>{fmtDuration(pop.elapsedMs)}</b></div>
-        ) : (
-          <p className="lead">{pop.stage === 'opening' ? 'If nothing appears, your browser may have blocked it - look for a blocked pop-up icon in the address bar.' : <>Press <b>Start recording</b> in the small window, then pick <b>Entire screen</b> or another window - not the Power Apps tab.</>}</p>
-        )}
-        <div className="row gap10 center">
-          <button className="btn primary xl" onClick={focusPopout}><Icon name="external" />Bring pop-out to front</button>
-          {recording && <button className="btn xl" onClick={() => popoutCommand('pause')}><Icon name={pop.phase === 'paused' ? 'play' : 'pause'} />{pop.phase === 'paused' ? 'Resume' : 'Pause'}</button>}
-          {recording && <button className="rec-btn stop" onClick={() => popoutCommand('stop')}><Icon name="stop" /><span>Stop</span></button>}
-          {!recording && <button className="btn xl" onClick={cancelPopout}><Icon name="x" />Cancel</button>}
-        </div>
-        <p className="hint">The recording comes back here for saving as soon as you stop. Area, zoom, spotlight and the pen are in the pop-out window.</p>
-      </div>
-      <Teleprompter auto={pop.phase === 'recording'} block />
     </div>
   )
 }
@@ -494,15 +461,7 @@ function Review({ result }: { result: RecResult }) {
   const toCloud = cloudAvailable && !!loc.loc
   const tooBig = toCloud && result.blob.size > s.maxUploadMb * 1024 * 1024
   const fileName = `${safeFileName(meta.title)}.${result.ext}`
-  const canTrim = result.durationMs >= 2000 && typeof MediaRecorder !== 'undefined' && !result.unverified
-  // A file this window could not check is tried again when the window becomes visible (hidden windows defer media loading).
-  useEffect(() => {
-    if (!result.unverified) return
-    const again = () => { if (!document.hidden) void reverifyResult() }
-    document.addEventListener('visibilitychange', again)
-    const t = window.setTimeout(again, 1200)
-    return () => { document.removeEventListener('visibilitychange', again); clearTimeout(t) }
-  }, [result.unverified, result.blob])
+  const canTrim = result.durationMs >= 2000 && typeof MediaRecorder !== 'undefined'
   const trimmed = range[0] > 50 || range[1] < result.durationMs - 50
 
   useEffect(() => { setRange([0, result.durationMs]); setPos(0) }, [result.blob, result.durationMs])
@@ -542,7 +501,7 @@ function Review({ result }: { result: RecResult }) {
   }
 
   const save = async () => {
-    if (!result.blob.size) { toast('This recording is empty (0 bytes) and cannot be saved. Record again.', 'err'); return }
+    if (!result.blob.size) { toast('Nothing was recorded - please try again.', 'err'); return }
     if (!(await confirmAsk({ title: 'Save as a permanent record?', message: "After saving, this recording becomes a permanent record and can't be changed or deleted from the app. Check the title and trim it first if you need to.", confirmLabel: toCloud && !tooBig ? 'Save to SharePoint' : 'Save permanently' }))) return
     setSaving(true)
     const rec: Recording = {
@@ -576,21 +535,6 @@ function Review({ result }: { result: RecResult }) {
   return (
     <div className="studio review-one">
       <div className="studio-main">
-        {result.unverified && (
-          <div className="alert warn" role="alert">
-            <Icon name="alert" size={20} />
-            <div className="alert-body">
-              <b>The browser could not check this recording</b>
-              <p>{fmtSize(result.blob.size)} were recorded and nothing has been thrown away, but the preview could not confirm that the file plays here. You can save it anyway, or download the raw file and open it in another player.</p>
-              <div className="row gap6 wrap">
-                <button className="btn sm primary" onClick={() => void save()} disabled={saving || !!trim} data-testid="save-anyway"><Icon name="cloudUp" size={14} />Save anyway</button>
-                <button className="btn sm" data-testid="download-raw" onClick={() => downloadBlob(result.blob, `${safeFileName(meta.title)} (raw).${result.ext}`)}><Icon name="download" size={14} />Download raw file</button>
-                <button className="btn sm" onClick={() => void reverifyResult().then((ok) => toast(ok ? 'The recording plays - verified.' : 'Still not verifiable in this window.', ok ? 'ok' : 'info'))}><Icon name="refresh" size={14} />Check again</button>
-              </div>
-              {result.detail && <p className="hint">{result.detail}</p>}
-            </div>
-          </div>
-        )}
         <div className="stage card review">
           <BlobPlayer blob={result.blob} videoRef={video} onTime={(t) => setPos(t * 1000)} />
           {trim && <div className="countdown small"><div className="spinner" /><p>Trimming… {Math.round(trim.p * 100)}%</p><div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(trim.p * 100)}><i style={{ width: `${trim.p * 100}%` }} /></div><button className="btn sm" onClick={() => trim.job.cancel()}>Cancel</button></div>}
@@ -718,13 +662,10 @@ function Saved({ id }: { id: string }) {
 
 export function RecordPage() {
   const rec = useStore(recorderStore)
-  const pop = useStore(popoutStore)
   const saved = useStore(savedStore)
-  const busy = pop.stage === 'opening' || pop.stage === 'waiting' || pop.stage === 'recording'
   if (rec.phase === 'review' && rec.result) return <div className="page"><Review key={rec.result.createdAt} result={rec.result} /></div>
-  if (saved && rec.phase === 'idle' && !busy) return <div className="page"><Saved id={saved} /></div>
-  if (busy && (pop.strategy === 'A' || rec.phase === 'idle')) return <div className="page"><PopoutPane /></div>
-  if (rec.phase === 'idle' || rec.phase === 'popout') return <div className="page">{canScreen ? <Setup /> : <NeedsComputer />}</div>
+  if (saved && rec.phase === 'idle') return <div className="page"><Saved id={saved} /></div>
+  if (rec.phase === 'idle') return <div className="page"><Setup /></div>
   return <div className="page"><Live /></div>
 }
 /** Used by the keyboard shortcut and the dashboard: leaving the success card for a new recording. */

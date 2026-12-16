@@ -72,7 +72,7 @@ function scheduleSettings() {
       const loc = currentLocation(), dir = userDir()
       if (now === lastSettings || !loc || !dir) return
       try {
-        const ok = await sp.writeHelper(loc.site, dir, '_settings.json', JSON.stringify({ schema: 'screen-recorder-settings/1', ownerId: currentUserId(), ownerUpn: userStore.get().upn, updatedAt: new Date().toISOString(), settings: settingsStore.get() }))
+        const ok = await sp.writeHelper(loc.site, dir, '_settings.json', JSON.stringify({ schema: 'camera-recorder-settings/1', ownerId: currentUserId(), ownerUpn: userStore.get().upn, updatedAt: new Date().toISOString(), settings: settingsStore.get() }))
         lastSettings = now
         log(ok ? 'settings: saved to SharePoint' : 'settings: kept on this device (the helper file cannot be replaced here)')
       } catch (e) { log(`settings: save failed - ${errText(e)}`) }
@@ -88,7 +88,7 @@ function scheduleAudit() {
       if (!loc || !dir || !entries.length) return
       const name = `${new Date().toISOString().replace(/[-:.]/g, '').slice(0, 15)}-${Math.random().toString(36).slice(2, 7)}.json`
       try {
-        await sp.createFile(loc.site, `${dir}/_audit`, name, new Blob([JSON.stringify({ schema: 'screen-recorder-audit/1', ownerId: currentUserId(), ownerUpn: userStore.get().upn, writtenAt: new Date().toISOString(), entries })], { type: 'application/json' }))
+        await sp.createFile(loc.site, `${dir}/_audit`, name, new Blob([JSON.stringify({ schema: 'camera-recorder-audit/1', ownerId: currentUserId(), ownerUpn: userStore.get().upn, writtenAt: new Date().toISOString(), entries })], { type: 'application/json' }))
         auditOutbox.drop(entries.length)
         lsSet('auditSeen', [...lsGet<string[]>('auditSeen', []), name].slice(-2000))
         log(`audit: ${entries.length} entr${entries.length === 1 ? 'y' : 'ies'} appended as _audit/${name}`)

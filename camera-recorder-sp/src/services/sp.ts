@@ -25,7 +25,7 @@ export const restAvailable = hasConnectors && !!bound('httpRequest')
 
 // ------------------------------------------------------------------ binary bodies
 export interface UploadCheck { name: string; sent: number; stored: number | null; ok: boolean | null; at: string; note: string }
-const CHECK_KEY = 'sr.lastUpload'
+const CHECK_KEY = 'cr.lastUpload'
 let lastCheck: UploadCheck | null = (() => { try { return JSON.parse(localStorage.getItem(CHECK_KEY) ?? 'null') as UploadCheck | null } catch { return null } })()
 export const lastUploadCheck = () => lastCheck
 export function noteCheck(name: string, sent: number, stored: number | null, note: string) {
@@ -159,7 +159,7 @@ export async function libraryByTitle(site: string, title: string): Promise<Libra
 export async function createLibrary(site: string, title: string): Promise<Library> {
   if (!restAvailable) throw new Error('Creating a library needs the SharePoint action "Send an HTTP request to SharePoint", which is not part of this deployment. Ask a site owner to create a document library, then choose it here.')
   try {
-    await rest(site, 'POST', '_api/web/lists', { __metadata: { type: 'SP.List' }, AllowContentTypes: true, BaseTemplate: 101, ContentTypesEnabled: false, Description: 'Screen recordings saved by the Screen Recorder app. Write-once: recordings are permanent records.', Title: title })
+    await rest(site, 'POST', '_api/web/lists', { __metadata: { type: 'SP.List' }, AllowContentTypes: true, BaseTemplate: 101, ContentTypesEnabled: false, Description: 'Video recordings saved by the Camera Recorder app. Write-once: recordings are permanent records.', Title: title })
   } catch (e) {
     if (isConflict(e)) log(`library "${title}" exists already - using it`)
     else if (isDenied(e)) throw new Error(`You are not allowed to create a library on this site (${msg(e).slice(0, 140)}). Only site owners can. Ask an owner of the site to create a document library called "${title}" - or pick a site you own - then come back and choose "Use an existing library".`)

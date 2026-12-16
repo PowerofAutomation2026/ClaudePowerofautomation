@@ -79,7 +79,7 @@ const run = async (operationName, parameters) => {
 }
 const hex = (u) => [...u.subarray(0, 4)].map((b) => b.toString(16).padStart(2, '0').toUpperCase()).join(' ')
 const SITE = 'https://contoso.sharepoint.com/sites/Compliance'
-const args = { dataset: SITE, folderPath: '/Screen Recordings/jane_doe_contoso_com/2026/12', name: 'rec-1.webm', queryParametersSingleEncoded: true }
+const args = { dataset: SITE, folderPath: '/Camera Recordings/jane_doe_contoso_com/2026/12', name: 'rec-1.webm', queryParametersSingleEncoded: true }
 
 console.log(`recording: ${SIZE} bytes, first bytes ${hex(video)}, SHA-256 ${sha(video)}`)
 

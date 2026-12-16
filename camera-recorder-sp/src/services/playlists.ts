@@ -46,7 +46,7 @@ playlistStore.subscribe(() => {
   timer = setTimeout(() => {
     const loc = currentLocation(), dir = userDir()
     if (!loc || !dir) return
-    const body = JSON.stringify({ schema: 'screen-recorder-playlists/1', ownerId: currentUserId(), updatedAt: new Date().toISOString(), playlists: playlistStore.get() })
+    const body = JSON.stringify({ schema: 'camera-recorder-playlists/1', ownerId: currentUserId(), updatedAt: new Date().toISOString(), playlists: playlistStore.get() })
     void cloud.writeHelper(loc.site, dir, '_playlists.json', body).then(() => log('playlists: saved to SharePoint'), (e) => log(`playlists: save failed - ${String((e as Error)?.message ?? e)}`))
   }, 1200)
 })

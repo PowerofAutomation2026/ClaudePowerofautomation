@@ -44,13 +44,13 @@ export const whatsNewDue = () => settingsStore.get().seenVersion !== RELEASE
 
 const NEWS: { icon: IconName; title: string; text: string }[] = [
   { icon: 'settings', title: 'Set up once, for everyone', text: 'An administrator chooses the SharePoint site one time. After that every user saves there - nobody is asked again.' },
-  { icon: 'record', title: 'Recording always starts', text: 'Press Start, pick the screen, and it records. The area tool, presets and other extras are under More options.' },
+  { icon: 'record', title: 'Recording always starts', text: 'Press Start and the camera records. Filters, presets and other extras are under More options.' },
   { icon: 'site', title: 'Saved to SharePoint', text: 'Recordings go to a SharePoint library - each person in their own folder. One big button, a progress ring, then "Open in SharePoint" and "Copy link".' },
   { icon: 'lock', title: 'Permanent records', text: "A saved recording can't be changed or deleted from the app. Decide the title, trim and thumbnail before you save." },
   { icon: 'shield', title: 'Verified with SHA-256', text: 'Every recording is sealed with a fingerprint. The player re-checks it and shows "Verified" - or warns about a mismatch.' },
-  { icon: 'crop', title: 'Record just an area', text: 'Drag a rectangle and only that part of the screen is recorded. Change it any time while recording.' },
-  { icon: 'zoom', title: 'Zoom and spotlight', text: 'Zoom 1.5x or 2x to the point you click, pan by dragging, or dim everything except a movable spotlight.' },
-  { icon: 'bolt', title: 'Presets', text: 'Quick bug report, Training walkthrough and Demo set up the recorder in one click.' },
+  { icon: 'camera', title: 'Camera recording, also on phones', text: 'Pick the camera and the microphone, switch between the front and the back camera, hold the phone upright or sideways.' },
+  { icon: 'check', title: 'Stop, then save', text: 'After Stop you go straight to the save screen: a title and one Save to SharePoint button.' },
+  { icon: 'bolt', title: 'Presets', text: 'Quick message, Training and Interview set up the recorder in one click.' },
   { icon: 'gauge', title: 'Recording health', text: 'Frames per second, bitrate and dropped frames while you record - plus auto-pause on silence and a scheduled start.' },
   { icon: 'mail', title: 'Request a recording', text: 'Send a colleague a link that opens the recorder with the title and tags already filled in.' },
   { icon: 'cert', title: 'Record certificate', text: 'A printable page with the title, owner, time, duration, SHA-256, SharePoint path and retention label.' },
@@ -81,8 +81,8 @@ export function WhatsNew({ onClose }: { onClose: (tour: boolean) => void }) {
 }
 
 const STEPS: { icon: IconName; title: string; text: string; page: Page }[] = [
-  { icon: 'record', title: 'Record your screen in one click', text: 'Press Record (or R anywhere), pick a screen or window, and talk. P pauses, B drops a bookmark.', page: 'record' },
-  { icon: 'crop', title: 'Show exactly what matters', text: 'Record just an area, zoom to a point, use the spotlight, the pen or the laser pointer. Presets set everything up for a bug report, a training or a demo.', page: 'record' },
+  { icon: 'record', title: 'Record a video in one click', text: 'Press Record (or R anywhere), look into the camera, and talk. P pauses, B drops a bookmark.', page: 'record' },
+  { icon: 'camera', title: 'Works on computers and phones', text: 'Choose the camera, add a filter, captions or a teleprompter if you like. Presets set everything up for a quick message, a training or an interview.', page: 'record' },
   { icon: 'site', title: 'Save to SharePoint', text: 'One button saves the recording to your own folder in the SharePoint library and checks the saved file byte for byte.', page: 'record' },
   { icon: 'lock', title: 'Permanent and verifiable', text: "Saved recordings are records: they can't be changed or deleted from the app, and every playback re-checks the SHA-256 fingerprint.", page: 'library' },
   { icon: 'share', title: 'Share and prove', text: 'Copy a link, post to Teams, e-mail it, or print a record certificate for audits.', page: 'library' },

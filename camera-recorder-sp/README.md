@@ -1,12 +1,12 @@
 <div align="center">
 
-# PNC Screen Recorder
+# PNC Camera Recorder
 
-### Screen recording for Microsoft 365 that saves straight to SharePoint as a permanent record.
+### Video recording for Microsoft 365 that saves straight to SharePoint as a permanent record.
 
-**Record the screen. Save once. It stays. No Azure app registration.**
+**Record with your camera - on a computer or a phone. Save once. It stays. No Azure app registration.**
 
-![Version](https://img.shields.io/badge/version-2.1.0-EF7622?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-1.0.0-EF7622?style=for-the-badge)
 ![Power Apps](https://img.shields.io/badge/Power%20Apps-Code%20App-1F2B3D?style=for-the-badge&logo=powerapps&logoColor=white)
 ![Storage](https://img.shields.io/badge/Storage-SharePoint-EF7622?style=for-the-badge)
 ![Records](https://img.shields.io/badge/Records-Write%20Once-1F2B3D?style=for-the-badge)
@@ -21,7 +21,7 @@
 [Troubleshooting](#troubleshooting) |
 [Development](#development)
 
-*Internal tool. PNC-branded edition of the recorder, version 2.0.*
+*Internal tool. Camera-only edition (no screen capture of any kind). It can live in the same environment as the Screen Recorder: separate app, separate environment variables, separate library.*
 
 </div>
 
@@ -37,7 +37,7 @@
 | **No app registration** | Every call uses the signed-in user's **own** SharePoint connection. No client IDs, no secrets, no service account. |
 | **One double-click** | `Deploy.cmd`, type the Environment ID, done. |
 
-> **Branding.** The app uses the PNC orange (`#EF7622`) and navy palette and the name "PNC Screen Recorder". The logo
+> **Branding.** The app uses the PNC orange (`#EF7622`) and navy palette and the name "PNC Camera Recorder". The logo
 > in `src/brand/logo.svg` is a **neutral placeholder** - it is not PNC's mark. Replace the file with the official
 > artwork from Brand (or deploy with `-LogoPath`). Nothing in this repository draws or downloads the real logo.
 
@@ -45,23 +45,28 @@
 
 ## Features
 
-### Recording (screen only)
+### Recording (camera only)
 
 | Feature | What it does |
 |---|---|
-| **Screen recording** | Entire screen, a window or a tab, with microphone and computer sound mixed into one track. There are no camera modes in this edition. |
-| **Pop-out capture** | The Power Apps player does not let an embedded app capture the screen. The app opens a small pop-out recorder (strategy A), or a hosted window if that cannot load (strategy B), and the video comes back for saving. |
-| **Resolution-proof WebM** | The screen always goes through a fixed-size canvas and is encoded as WebM (VP9, then VP8). Resizing the shared window never corrupts the file; the duration is written into the file. |
-| **Self-healing** | A recorder that fails mid-recording is replaced and the parts are joined. A result the browser cannot check is kept: **Save anyway** / **Download raw file**. |
-| **Region capture** | While recording, drag a rectangle on the picture: only that part is recorded from then on. Recording always starts with the whole screen and never waits for an area (More options > "Have the area tool ready"). |
-| **Zoom and pan** | 1.5x / 2x: click a point in the preview and the recording zooms to it. |
-| **Spotlight** | Dims the screen except a circle or rounded box around the pointer. |
+| **Camera recording** | Your camera with your microphone. There is no screen capture in this edition - the code contains no `getDisplayMedia` (a unit test checks source and bundle). |
+| **Works inside Power Apps** | The camera is recorded directly in the app, on computers and phones. No pop-out window. |
+| **Pick your devices** | Camera and microphone lists on a computer; **Front / Back** switch on phones. The live preview is mirrored like a mirror; the recording is not. |
+| **Portrait and landscape** | The recording follows the shape the camera delivers. |
+| **MP4 first** | MP4 (H.264) where the browser supports it, otherwise WebM (VP9, then VP8). WebM files get their duration written into the file. |
+| **Stop, then save** | After Stop you are on the save screen: title and **Save to SharePoint**. The app checks the file silently in the background; it never shows a warning about it. Only a truly empty recording says "Nothing was recorded - please try again". |
+| **Self-healing** | A recorder that produces no data is restarted on the next pipeline; one that fails mid-recording is replaced and the parts are joined. |
+| **Record with device camera** | When the live camera is not available, the camera app of the device records and the video comes back for saving. **Import video** brings in an existing file. |
+| **Filters and soft focus** | Warm, black and white, high contrast; soft-focus edges. Off by default. |
 | **Pen, highlighter, laser** | Draw on the picture while recording. |
-| **Presets** | **Quick bug report**, **Training walkthrough**, **Demo** - one click sets quality, sound, cards, captions and length. |
-| **Scheduled start** | Share the screen now; recording begins at the chosen time. |
-| **Auto-pause on silence** | Optional: pauses after four quiet seconds and resumes with your voice. |
+| **Presets** | **Quick message**, **Training**, **Interview** - one click sets quality, cards, captions and length. |
+| **Sound** | Noise suppression and echo cancellation switches, mute while recording, live level meter. |
+| **Scheduled start, auto-pause** | Start at a chosen time; optionally pause after four quiet seconds and resume with your voice. |
 | **Recording health** | Live meter: frames per second, bitrate, late frames. |
 | **Also** | Bookmarks (`B`), live captions and transcript, teleprompter (never recorded), intro / outro cards, burnt-in watermark with name and time, countdown, pause, auto-stop. |
+
+Everything optional is **off** by default and lives under **More options**. Recording consent is required by default,
+but it never disables Start: pressing Start without the tick highlights the box.
 
 ### Save, library, player
 
@@ -73,7 +78,7 @@
 | **Share** | Direct link, organisation link, Teams, e-mail, QR code. Links are view-only. |
 | **Request a recording** | Create a link or e-mail that opens the recorder prefilled with what you need (`?request=...`). |
 | **Record certificate** | A printable page: title, owner, time, duration, SHA-256, SharePoint path, retention label. |
-| **Phones** | Library, player and sharing work. Recording shows "Screen recording needs a computer". |
+| **Phones and tablets** | Fully supported, including recording: front / back camera switch, upright or sideways, in the Power Apps mobile app or a browser. If the app view does not expose the live camera, **Record with device camera** opens the camera app and brings the video back. |
 
 ---
 
@@ -85,9 +90,9 @@ The app decides in this order, so most people never choose anything:
    (press Enter to let the app find or create it)* - or takes `-SiteUrl` / `-LibraryName`. The answer is written to
    `src/config/storage.json` and baked into the build. If the library is missing, the first user with site-owner rights creates it by opening the app.
 2. **Auto-discovery.** Without a preset the app scans the sites the user's connection offers for a library called
-   **Screen Recordings** that holds the marker file `_screenrecorder.json`. If exactly one is found, it is used.
+   **Camera Recordings** that holds the marker file `_camerarecorder.json`. If exactly one is found, it is used.
 3. **Three-step wizard.** "Where should recordings be saved?" - pick a site (search, recent sites, or paste an address), then
-   **Use an existing library** or one click on **Create a Screen Recordings library for me**. Creating needs site-owner
+   **Use an existing library** or one click on **Create a Camera Recordings library for me**. Creating needs site-owner
    rights; when SharePoint refuses, the wizard says so and suggests asking the site owner or picking an existing library.
 
 The choice is remembered per user on the device and in the marker file, and can be changed in **Settings > Storage**
@@ -96,8 +101,8 @@ The choice is remembered per user on the device and in the marker file, and can 
 ### Layout in the library
 
 ```
-/Screen Recordings/
-  _screenrecorder.json                      marker: "the app saves here"
+/Camera Recordings/
+  _camerarecorder.json                      marker: "the app saves here"
   jane_doe_pnc_com/                         one folder per user (sign-in name, letters and digits only)
     _index.json  _settings.json  _playlists.json      helper files (the only files the app ever overwrites)
     _audit/2026-12-16T09-30-00-000Z-ab12.json         append-only audit batches
@@ -149,19 +154,19 @@ permission level with *Add Items* + *View Items* (no *Edit*, no *Delete*) and us
 3. Enter the **Environment ID** (the GUID after `/environments/` in make.powerapps.com). That is the only required input.
 4. Optional question: the SharePoint site URL. Press Enter to skip.
 
-The script (`scripts/Deploy-ScreenRecorder.ps1`, Windows PowerShell 5.1) installs Node.js and the Power Platform CLI if
+The script (`scripts/Deploy-CameraRecorder.ps1`, Windows PowerShell 5.1) installs Node.js and the Power Platform CLI if
 missing, signs you in, runs `pac code init`, finds your connections (and opens the browser once to create missing
-ones), adds the data sources, writes the storage preset, builds, publishes with `pac code push` as **Screen Recorder**
+ones), adds the data sources, writes the storage preset, builds, publishes with `pac code push` as **Camera Recorder**
 and puts a shortcut on the desktop. It deploys next to the older "Video Recorder" app and does not touch it.
 
 | Parameter | Meaning |
 |---|---|
 | `-EnvironmentId <guid>` | Target environment. Prompted if omitted. |
 | `-SiteUrl <url>` | Optional. **Not baked into the app.** Only pre-selects this address in the one-time Admin setup and is used to attach SharePoint. |
-| `-SolutionName <name>` | Solution to publish into (default `ScreenRecorder`). Best effort: needs a pac version with `pac code push --solutionName` and an existing solution; otherwise add the app to a solution by hand (see below). |
-| `-LibraryName <name>` | Document library. Default `Screen Recordings`. |
+| `-SolutionName <name>` | Solution to publish into (default `CameraRecorder`). Best effort: needs a pac version with `pac code push --solutionName` and an existing solution; otherwise add the app to a solution by hand (see below). |
+| `-LibraryName <name>` | Document library. Default `Camera Recordings`. |
 | `-RetentionLabel <name>` | Published Purview retention label to apply after each save (best effort). |
-| `-DisplayName <name>` | App name. Default `Screen Recorder`. |
+| `-DisplayName <name>` | App name. Default `Camera Recorder`. |
 | `-LogoPath <file>` / `-BrandName <name>` | Official logo (.svg / .png) and organisation name. |
 | `-SkipPrereqInstall`, `-NoDesktopShortcut` | As named. |
 
@@ -186,9 +191,9 @@ Where recordings are saved is **one setting of the environment**, not part of th
 
 | Environment variable (Dataverse) | Meaning |
 |---|---|
-| `vr_ScreenRecorderSiteUrl` | SharePoint site that holds the recordings |
-| `vr_ScreenRecorderLibrary` | Document library (default `Screen Recordings`) |
-| `vr_ScreenRecorderRetentionLabel` | Optional Purview retention label |
+| `vr_CameraRecorderSiteUrl` | SharePoint site that holds the recordings |
+| `vr_CameraRecorderLibrary` | Document library (default `Camera Recordings`) |
+| `vr_CameraRecorderRetentionLabel` | Optional Purview retention label |
 
 - The app reads them at every start: **current value, then default value**. (`src/config/storage.json` is only a development fallback.)
 - **Nothing set yet:** the first user with the *System Administrator* or *System Customizer* role sees the one-time
@@ -204,8 +209,8 @@ Where recordings are saved is **one setting of the environment**, not part of th
 ## Move to another tenant (solution export / import)
 
 1. **Put everything into one solution** (make.powerapps.com > Solutions). The deploy script publishes into the solution
-   `ScreenRecorder` when it can; otherwise open your solution > **Add existing > App > Code app** > *Screen Recorder*.
-   Then **Add existing > More > Environment variable** and add the three `vr_ScreenRecorder...` variables
+   `CameraRecorder` when it can; otherwise open your solution > **Add existing > App > Code app** > *Camera Recorder*.
+   Then **Add existing > More > Environment variable** and add the three `vr_CameraRecorder...` variables
    (they exist after the Admin setup has run once in the source environment; or create them by hand as *Text* with exactly these names).
    Before exporting, remove the *current value* from the variables in the solution, so that your site does not travel along.
 2. **Export** the solution, managed or unmanaged.
@@ -222,8 +227,9 @@ Not verified in a real tenant from here: `pac code push --solutionName`, and how
 
 | Symptom | What to do |
 |---|---|
-| **"Screen recording opens in a pop-out window"** | Expected inside Power Apps. Allow pop-ups for `apps.powerapps.com` if the window is blocked. |
-| **Wizard: "could not create the library"** | Creating a library needs site-owner rights. Ask the owner to create a document library named *Screen Recordings*, then choose **Use an existing library**. |
+| **No camera picture / "The Power Apps frame is blocking the camera"** | Allow camera and microphone for the site (lock icon in the address bar, or the app permissions on a phone). If the host frame blocks the camera, use **Open in its own window** or **Record with device camera** - both are offered on the Record page. |
+| **"Nothing was recorded - please try again"** | The recorder got no data at all (camera covered, taken by another app, or stopped). This is the only message that can appear after Stop; the details are in Diagnostics. |
+| **Wizard: "could not create the library"** | Creating a library needs site-owner rights. Ask the owner to create a document library named *Camera Recordings*, then choose **Use an existing library**. |
 | **Nothing found automatically** | Auto-discovery only sees sites the connector lists (followed and frequent sites) and only libraries with the marker file. Use the wizard and paste the site address. |
 | **"Saved on this device, not in SharePoint yet"** | The upload failed or the file is over the size limit (Settings). Open the recording and press **Try again**; the local copy is kept until the upload is verified. |
 | **Integrity mismatch** | The file in SharePoint is not the file that was saved. Print the certificate, keep the audit log and involve Records Management. |
@@ -232,14 +238,14 @@ Not verified in a real tenant from here: `pac code push --solutionName`, and how
 | **Banner "SharePoint is connected but its actions were not added to this app"** or **"SharePoint is not connected to this app"** | The deployment attached no usable SharePoint data source. Recording still works; recordings stay on the device. Run `Deploy.cmd` again: the script now checks the generated schema and, when the SharePoint actions are missing, asks for the address of **any** SharePoint site (used only to attach the connector, not as the storage place) and adds it in tabular form. Manual form: `pac code add-data-source -a shared_sharepointonline -c <connection id> -d <site url> -t Documents`, then `npm run build` and `pac code push`. |
 | **"Local mode" in a deployed app** | Local mode now means only "no connectors at all" (for example `npm run dev`). In a deployed app, open **Diagnostics > Data sources in this app** and send us **Copy diagnostics**. |
 | **Start does nothing** | Tick *Everyone being recorded has been informed and agrees*. Start points at the box ("Tick this box to start"). The check can be turned off in Settings > Security. |
-| **"Nothing was recorded because sharing stopped before recording began"** | Sharing was stopped during the countdown or a scheduled wait. Press Start again and keep sharing until you press Stop. |
+| **"Nothing was recorded because the camera stopped before recording began"** | The camera was unplugged or taken away during the countdown or a scheduled wait. Press Start again. |
 | **Everything looks tiny or huge** | Settings > Display > **Text size** (90 / 100 / 115 / 130 %). If it is still tiny, reset the browser zoom with Ctrl+0. |
 | **Anything else** | **Diagnostics** shows connector operations found, the storage location, the write-once guard, REST calls and a full log. Use **Copy diagnostics**. |
 
 ### Verified here, and best effort
 
-Verified in this repository (`npm test`, Playwright against the dev fake SharePoint): the recording pipeline, pop-out capture
-A and B, raw-byte upload through the real SDK executor, checksum round-trip, the write-once guard, wizard / preset / auto-discovery flows.
+Verified in this repository (`npm test`, Playwright against the dev fake SharePoint): camera recording with a fake camera and microphone
+(desktop and a 390x844 phone profile, front/back switch, device-camera fallback, a failed playability check), raw-byte upload through the real SDK executor, checksum round-trip, the write-once guard, wizard / preset / auto-discovery flows.
 
 **Best effort until tried on a real tenant** (the REST shapes are the documented ones, but no tenant was available):
 creating the library (`POST _api/web/lists`, BaseTemplate 101), applying the retention label
@@ -265,8 +271,7 @@ Dev-only switches (compiled out of production builds):
 | `?user=alice` | Pretend to be another signed-in user. |
 
 ```
-src/services/recorder.ts    capture, canvas compositor (region, zoom, spotlight, drawing, cards, watermark), WebM
-src/services/popout.ts      pop-out capture, strategy A and B
+src/services/recorder.ts    camera capture, canvas compositor (filters, soft focus, drawing, cards, watermark), MP4 / WebM
 src/services/connector.ts   connector operations (discovery, binary bodies, write-once refusal)
 src/services/sp.ts          SharePoint: files, folders, libraries, REST through the guard
 src/services/location.ts    preset -> remembered -> auto-discovery -> wizard
@@ -276,27 +281,12 @@ src/config/storage.json     storage preset written by the deploy script
 tests/                      unit.mjs, upload-proof.mjs
 ```
 
-Release 2.1.0: the storage site is an environment setting (Dataverse environment variables) entered once by an
-administrator and used for all users; solution export / import; the deploy script no longer bakes a site, stops when
-SharePoint is not attached, and lists the data sources of the build; Diagnostics shows a build manifest.
-
-Release 2.0.1 (field fixes):
-
-- **"Records nothing" fixed.** In 2.0.0 the option "Choose the area first" (also set by the *Quick bug report* preset)
-  made the recorder wait for a rectangle after the screen was shared. Without one, nothing was recorded, and
-  "Stop sharing" ended silently. Recording now always starts at once with the whole screen; the area tool never blocks.
-  Sharing that stops before recording begins shows a message. An unanswered microphone prompt no longer holds
-  the recording back (the microphone joins when allowed). Presets and the area option moved under **More options**.
-- **SharePoint detection.** The app finds the SharePoint data source under any key, with or without generated
-  actions (`apis`), with `dataset` or `datasetName`, with or without `/v2/` paths. If only the connection is attached,
-  the app uses its own definitions of the SharePoint actions (Diagnostics: state `builtin`). If SharePoint cannot be
-  used at all, a banner says so with the fix - this is no longer shown as "Local mode".
-- **Deploy script** verifies `power.config.json` and the generated `dataSourcesInfo.ts` and repairs the binding.
-- **Consent** no longer greys out Start. **Text size** setting. Diagnostics lists the raw data sources and operations.
+Release 1.0.0 (camera edition of Screen Recorder 2.1.0): camera recording replaces screen recording; full phone and
+tablet support; no warning after Stop; own environment variables (`vr_CameraRecorderSiteUrl`, `vr_CameraRecorderLibrary`,
+`vr_CameraRecorderRetentionLabel`), own marker file (`_camerarecorder.json`), own local storage prefix (`cr-`), own
+default library (*Camera Recordings*). Storage, admin setup, write-once guard, checksums, audit, certificate, requests
+and solution ALM are unchanged.
 
 If SharePoint is still not detected, send: `power.config.json`; `.power\schemas\appschemas\dataSourcesInfo.ts` and a
 file listing of `.power` and `src\generated`; the output of `pac --version` and `pac code add-data-source --help`;
 the deploy script's console output; and **Copy diagnostics** from the app. Remove tenant names if you prefer.
-
-Release 2.0.0: SharePoint storage, write-once records, screen-only recording, region / zoom / spotlight, presets,
-health meter, scheduled start, auto-pause, request links, record certificate, new branding and splash.

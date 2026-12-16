@@ -76,7 +76,7 @@ function recordOf(r: Row) {
   void _l; void _sa
   return { ...rest, cloud: cloud ? where : undefined }
 }
-const sidecarText = (r: Row) => JSON.stringify({ schema: 'screen-recorder-record/1', writeOnce: true, ...recordOf(r) }, null, 1)
+const sidecarText = (r: Row) => JSON.stringify({ schema: 'camera-recorder-record/1', writeOnce: true, ...recordOf(r) }, null, 1)
 const indexRow = (r: Row) => { const { hasLocal: _h, status: _s, note: _n, progress: _p, attempt: _a, thumb: _t, ...rest } = r; void _h; void _s; void _n; void _p; void _a; void _t; return rest }
 
 function fromCloud(meta: Partial<Row>, cur: Row | undefined): Row {
@@ -207,7 +207,7 @@ async function doRefresh(announce: boolean) {
           if (cur && (cur.status === 'uploading' || (cur.status === 'cloud' && cur.thumb !== undefined))) continue
           try {
             const meta = await sp.toJson<Partial<Row>>(await sp.readByPath(loc.site, sc.path))
-            if (!meta || typeof meta !== 'object' || !meta.id) throw new Error('not a Screen Recorder record')
+            if (!meta || typeof meta !== 'object' || !meta.id) throw new Error('not a Camera Recorder record')
             if (!mine(meta)) { log(`sync: ${sc.name} belongs to another user (${meta.ownerUpn || meta.ownerId}) - ignored`); continue }
             if (gen !== generation) return
             const row = fromCloud(meta, find(id))
@@ -296,7 +296,7 @@ export function flushIndex(): Promise<void> {
     if (!indexDirty || !loc || !dir) return
     indexDirty = false
     const u = userStore.get()
-    const body: IndexFile = { schema: 'screen-recorder-index/1', updatedAt: new Date().toISOString(), ownerId: u.id, ownerUpn: u.upn, items: items().filter((r) => r.status === 'cloud' && r.cloud).map(indexRow) }
+    const body: IndexFile = { schema: 'camera-recorder-index/1', updatedAt: new Date().toISOString(), ownerId: u.id, ownerUpn: u.upn, items: items().filter((r) => r.status === 'cloud' && r.cloud).map(indexRow) }
     try { const ok = await sp.writeHelper(loc.site, dir, '_index.json', JSON.stringify(body)); log(ok ? `index: _index.json written (${body.items.length} entries)` : 'index: cannot be replaced here - the folder listing is used instead') }
     catch (e) { indexDirty = true; log(`index: write failed - ${errText(e)}`) }
   })
@@ -400,7 +400,7 @@ export async function addNote(id: string, n: Note): Promise<void> {
   if (!r.cloud || r.status !== 'cloud' || !sp.cloudAvailable) return
   const file = `${r.cloud.path.split('/').pop()!.replace(/\.[^.]+$/, '')}.note-${new Date().toISOString().replace(/[-:.]/g, '').slice(0, 15)}${Math.random().toString(36).slice(2, 6)}.json`
   try {
-    await sp.createFile(r.cloud.site, r.cloud.path.replace(/\/[^/]+$/, ''), file, new Blob([JSON.stringify({ schema: 'screen-recorder-note/1', recordingId: id, note }, null, 1)], { type: 'application/json' }))
+    await sp.createFile(r.cloud.site, r.cloud.path.replace(/\/[^/]+$/, ''), file, new Blob([JSON.stringify({ schema: 'camera-recorder-note/1', recordingId: id, note }, null, 1)], { type: 'application/json' }))
     const now = find(id)
     if (now) await mark(id, { noteFiles: [...(now.noteFiles ?? []), file] })
     scheduleIndexWrite()

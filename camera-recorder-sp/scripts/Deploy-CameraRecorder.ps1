@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Zero-touch deploy of "Screen Recorder" (Power Apps code app, SharePoint edition) to a Power Platform environment.
+  Zero-touch deploy of "Camera Recorder" (Power Apps code app, SharePoint edition) to a Power Platform environment.
 
 .DESCRIPTION
   Asks only for the target environment (or pass -EnvironmentId); one more OPTIONAL question (the SharePoint site for
@@ -17,37 +17,37 @@
 .PARAMETER DisplayName        App display name.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 .PARAMETER SiteUrl            Optional. NOT baked into the app any more. The storage site is one environment setting
-                              (Dataverse environment variable vr_ScreenRecorderSiteUrl) that an administrator enters ONCE
+                              (Dataverse environment variable vr_CameraRecorderSiteUrl) that an administrator enters ONCE
                               in the app ("Admin setup") or in the solution import dialog. -SiteUrl only (a) pre-selects
                               that address in the Admin setup of THIS environment and (b) is used to attach SharePoint.
-.PARAMETER SolutionName       Optional. Solution the app is published into (default 'ScreenRecorder'), so that it can be
+.PARAMETER SolutionName       Optional. Solution the app is published into (default 'CameraRecorder'), so that it can be
                               exported and imported into another tenant. Best effort: used when this pac version supports
                               'pac code push --solutionName' and the solution exists; otherwise add the app to a solution
                               in make.powerapps.com > Solutions > Add existing > App > Code app.
-.PARAMETER LibraryName        Optional. Library name the Admin setup proposes. Default 'Screen Recordings'.
+.PARAMETER LibraryName        Optional. Library name the Admin setup proposes. Default 'Camera Recordings'.
 .PARAMETER RetentionLabel     Optional. Name of a published Purview retention label. The app applies it to every saved
                               recording (best effort). Real enforcement belongs in Purview policies and SharePoint permissions.
-.PARAMETER NoDesktopShortcut  Don't create the "Screen Recorder" desktop shortcut.
+.PARAMETER NoDesktopShortcut  Don't create the "Camera Recorder" desktop shortcut.
 .PARAMETER LogoPath           Optional. Your organisation's official logo file (.svg or .png). Copied to src\brand\logo.<ext> before the build.
-.PARAMETER BrandName          Optional. Organisation name shown in the app ("<BrandName> Screen Recorder"). Written to src\brand\brand.json.
+.PARAMETER BrandName          Optional. Organisation name shown in the app ("<BrandName> Camera Recorder"). Written to src\brand\brand.json.
                               Without -LogoPath / -BrandName the files already in src\brand are used as they are.
 
 .EXAMPLE
-  ./scripts/Deploy-ScreenRecorder.ps1
+  ./scripts/Deploy-CameraRecorder.ps1
 .EXAMPLE
-  ./scripts/Deploy-ScreenRecorder.ps1 -EnvironmentId 00000000-0000-0000-0000-000000000000
+  ./scripts/Deploy-CameraRecorder.ps1 -EnvironmentId 00000000-0000-0000-0000-000000000000
 .EXAMPLE
-  ./scripts/Deploy-ScreenRecorder.ps1 -SiteUrl https://contoso.sharepoint.com/sites/Compliance -RetentionLabel 'Record 7 years'
+  ./scripts/Deploy-CameraRecorder.ps1 -SiteUrl https://contoso.sharepoint.com/sites/Compliance -RetentionLabel 'Record 7 years'
 .EXAMPLE
-  ./scripts/Deploy-ScreenRecorder.ps1 -LogoPath C:\Brand\company-logo.svg -BrandName 'Contoso'
+  ./scripts/Deploy-CameraRecorder.ps1 -LogoPath C:\Brand\company-logo.svg -BrandName 'Contoso'
 #>
 [CmdletBinding()]
 param(
   [string]$EnvironmentId,
-  [string]$DisplayName = 'Screen Recorder',
+  [string]$DisplayName = 'Camera Recorder',
   [string]$SiteUrl,
-  [string]$SolutionName = 'ScreenRecorder',
-  [string]$LibraryName = 'Screen Recordings',
+  [string]$SolutionName = 'CameraRecorder',
+  [string]$LibraryName = 'Camera Recordings',
   [string]$RetentionLabel,
   [switch]$SkipPrereqInstall,
   [switch]$NoDesktopShortcut,
@@ -123,7 +123,7 @@ Run pac @('env','select','--environment',$EnvironmentId)
 Ok "Target: $EnvironmentId"
 
 # ---------- 3b. storage is NOT asked here ----------
-# Where recordings are saved is ONE setting of the environment (Dataverse environment variable vr_ScreenRecorderSiteUrl).
+# Where recordings are saved is ONE setting of the environment (Dataverse environment variable vr_CameraRecorderSiteUrl).
 # An administrator enters it once inside the app, or in the solution import dialog. -SiteUrl is only a suggestion.
 $SiteUrl = "$SiteUrl".Trim().Trim('"').Trim("'")
 if ($SiteUrl) {
@@ -134,7 +134,7 @@ if ($SiteUrl) {
   $SiteUrl = [System.Uri]::UnescapeDataString($SiteUrl)
 }
 $LibraryName = ("$LibraryName" -replace '[~"#%&*:<>?/\\{|}]+',' ').Trim().Trim('.')
-if (-not $LibraryName) { $LibraryName = 'Screen Recordings' }
+if (-not $LibraryName) { $LibraryName = 'Camera Recordings' }
 $RetentionLabel = "$RetentionLabel".Trim()
 if ($SiteUrl) { Ok "Suggested site for the one-time Admin setup: $SiteUrl (nothing is baked into the app)" }
 else { Ok 'Storage site: entered ONCE by an administrator in the app (Admin setup) - nobody else is ever asked.' }
@@ -396,7 +396,7 @@ if ($spConn) {
 }
 
 # ---------- 5-dataverse. the organisation-wide setting lives in Dataverse environment variables ----------
-# The app READS vr_ScreenRecorderSiteUrl / vr_ScreenRecorderLibrary / vr_ScreenRecorderRetentionLabel for every user and
+# The app READS vr_CameraRecorderSiteUrl / vr_CameraRecorderLibrary / vr_CameraRecorderRetentionLabel for every user and
 # lets an administrator WRITE them once (Admin setup). No extra connection is needed: these are tables of this environment.
 Step 'Adding the Dataverse tables for the one-time Admin setup (environment variables)'
 $script:DvAdded = @()
@@ -463,7 +463,7 @@ if ($LogoPath -or $BrandName) {
     }
     if (-not $brand) {
       $brand = New-Object PSObject
-      $brand | Add-Member -NotePropertyName appName -NotePropertyValue 'Screen Recorder'
+      $brand | Add-Member -NotePropertyName appName -NotePropertyValue 'Camera Recorder'
       $brand | Add-Member -NotePropertyName footerText -NotePropertyValue ''
       Warn 'src\brand\brand.json was missing or unreadable - created a new one without colours (the neutral theme is used until you add primary / primaryDark / accent).'
     }
@@ -609,13 +609,13 @@ if ($playUrl) {
   Warn 'Could not work out the play URL - no desktop shortcut was created.'
 }
 Write-Host "Or from https://make.powerapps.com/environments/$EnvironmentId/apps  (look for '$DisplayName')." -ForegroundColor Green
-Write-Host 'First launch: approve the connector consent prompts, then allow the microphone and choose a screen when the browser asks.' -ForegroundColor Gray
+Write-Host 'First launch: approve the connector consent prompts, then allow the camera and the microphone when the browser asks.' -ForegroundColor Gray
 Write-Host 'Storage: the FIRST administrator (System Administrator / System Customizer) who opens the app is asked ONCE for the' -ForegroundColor Gray
-Write-Host '         SharePoint site. It is stored as the environment variable vr_ScreenRecorderSiteUrl and used for ALL users.' -ForegroundColor Gray
+Write-Host '         SharePoint site. It is stored as the environment variable vr_CameraRecorderSiteUrl and used for ALL users.' -ForegroundColor Gray
 Write-Host '         Other users are never asked. Users need Contribute (add) rights on the library.' -ForegroundColor Gray
 if ($script:PushSolution) { Write-Host "Solution: the app is in '$($script:PushSolution)'. After the Admin setup, add the three environment variables" -ForegroundColor Gray }
 else { Write-Host 'Solution: to move the app to another tenant, add it to a solution (Solutions > Add existing > App > Code app) and add' -ForegroundColor Gray }
-Write-Host '          vr_ScreenRecorderSiteUrl, vr_ScreenRecorderLibrary, vr_ScreenRecorderRetentionLabel (Add existing > More >' -ForegroundColor Gray
+Write-Host '          vr_CameraRecorderSiteUrl, vr_CameraRecorderLibrary, vr_CameraRecorderRetentionLabel (Add existing > More >' -ForegroundColor Gray
 Write-Host '          Environment variable). Export, import: the import dialog asks for the site, or the admin enters it in the app.' -ForegroundColor Gray
 if ($script:SpSummary) {
   if ($script:SpSummary.Complete) { Write-Host "SharePoint: bound with its actions ($($script:SpSummary.Ops -join ', '))." -ForegroundColor Gray }
@@ -624,7 +624,7 @@ if ($script:SpSummary) {
 } else { Write-Host 'SharePoint: skipped - the app runs in Local mode (recordings stay on the device).' -ForegroundColor Yellow }
 Write-Host 'Compliance: the app can only ADD files - it has no delete, edit or rename. Real enforcement belongs in SharePoint:' -ForegroundColor Gray
 Write-Host '            give users add-only rights on the library and apply a Purview retention policy or label to it.' -ForegroundColor Gray
-Write-Host 'Phones and tablets: library and player work; screen recording needs a computer.' -ForegroundColor Gray
+Write-Host 'Phones and tablets: fully supported - record with the front or back camera in the Power Apps mobile app or a browser.' -ForegroundColor Gray
 Write-Host 'Share the app with colleagues in make.powerapps.com - each person signs in with their OWN connections on first launch.' -ForegroundColor Gray
 Write-Host 'IMPORTANT: when sharing, do NOT give users a shared connection and never use a service account. Each user must consent' -ForegroundColor Yellow
 Write-Host '           with their own account, so that SharePoint records the real author and applies that person''s permissions.' -ForegroundColor Yellow

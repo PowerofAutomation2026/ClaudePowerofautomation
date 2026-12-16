@@ -26,20 +26,20 @@ await t('user folder is UPN-safe', () => {
   assert.ok(!/[^a-z0-9_]/.test(U.userFolder('Zoë Müller/..\\x@y.z')))
 })
 await t('record folder: /<Library>/<user>/<yyyy>/<MM>', () => {
-  assert.equal(U.recordFolder('/Screen Recordings', 'jane_doe_contoso_com', '2026-12-16T09:30:00Z'), '/Screen Recordings/jane_doe_contoso_com/2026/12')
-  assert.equal(U.recordFolder('Screen Recordings/', 'u', '2027-01-01T00:00:00Z'), '/Screen Recordings/u/2027/01')
+  assert.equal(U.recordFolder('/Camera Recordings', 'jane_doe_contoso_com', '2026-12-16T09:30:00Z'), '/Camera Recordings/jane_doe_contoso_com/2026/12')
+  assert.equal(U.recordFolder('Camera Recordings/', 'u', '2027-01-01T00:00:00Z'), '/Camera Recordings/u/2027/01')
 })
 await t('server-relative path, direct URL, Open in SharePoint', () => {
-  const f = '/Screen Recordings/u/2026/12/rec-1.webm'
-  assert.equal(U.serverRelative(SITE, f), '/sites/Compliance/Screen Recordings/u/2026/12/rec-1.webm')
-  assert.equal(U.directUrl(SITE, f), 'https://contoso.sharepoint.com/sites/Compliance/Screen%20Recordings/u/2026/12/rec-1.webm')
+  const f = '/Camera Recordings/u/2026/12/rec-1.webm'
+  assert.equal(U.serverRelative(SITE, f), '/sites/Compliance/Camera Recordings/u/2026/12/rec-1.webm')
+  assert.equal(U.directUrl(SITE, f), 'https://contoso.sharepoint.com/sites/Compliance/Camera%20Recordings/u/2026/12/rec-1.webm')
   const o = new URL(U.openInSharePoint(SITE, f))
-  assert.equal(o.pathname, '/sites/Compliance/Screen%20Recordings/Forms/AllItems.aspx')
-  assert.equal(o.searchParams.get('id'), '/sites/Compliance/Screen Recordings/u/2026/12/rec-1.webm')
-  assert.equal(o.searchParams.get('parent'), '/sites/Compliance/Screen Recordings/u/2026/12')
+  assert.equal(o.pathname, '/sites/Compliance/Camera%20Recordings/Forms/AllItems.aspx')
+  assert.equal(o.searchParams.get('id'), '/sites/Compliance/Camera Recordings/u/2026/12/rec-1.webm')
+  assert.equal(o.searchParams.get('parent'), '/sites/Compliance/Camera Recordings/u/2026/12')
 })
 await t('REST string literal: apostrophes doubled and encoded', () => { assert.equal(U.restQuote("R&D's"), "'R%26D%27%27s'") })
-await t('library names are cleaned', () => { assert.equal(U.cleanLibraryName('  Screen: Recordings/#1. '), 'Screen Recordings 1'); assert.equal(U.cleanLibraryName('..'), '') })
+await t('library names are cleaned', () => { assert.equal(U.cleanLibraryName('  Camera: Recordings/#1. '), 'Camera Recordings 1'); assert.equal(U.cleanLibraryName('..'), '') })
 await t('Teams share URL', () => assert.equal(U.teamsShareUrl('https://a.example/x?y=1&z=2', 'Q4 demo'), 'https://teams.microsoft.com/share?href=https%3A%2F%2Fa.example%2Fx%3Fy%3D1%26z%3D2&msgText=Q4%20demo'))
 
 // ---------------------------------------------------------------- SHA-256
@@ -57,12 +57,12 @@ await t('sha256: one flipped byte changes the hash; sub-arrays hash only their o
 // ---------------------------------------------------------------- WRITE-ONCE GUARD
 const ok = (method, uri, headers) => assert.equal(G.checkRest({ method, uri, headers }), null, `${method} ${uri} should be allowed`)
 const no = (method, uri, headers) => assert.notEqual(G.checkRest({ method, uri, headers }), null, `${method} ${uri} must be refused`)
-const F = "_api/web/GetFolderByServerRelativePath(decodedurl='%2Fsites%2FC%2FScreen%20Recordings%2Fu')"
+const F = "_api/web/GetFolderByServerRelativePath(decodedurl='%2Fsites%2FC%2FCamera%20Recordings%2Fu')"
 await t('guard: reading, create library/folder, helper files, label and share link are allowed', () => {
   ok('GET', '_api/web/lists?$filter=BaseTemplate eq 101'); ok('GET', `${F}/Files?$select=Name`)
   ok('POST', '_api/web/lists'); ok('POST', '_api/web/folders')
-  ok('POST', `${F}/Files/add(url='_index.json',overwrite=true)`); ok('POST', `${F}/Files/add(url='_screenrecorder.json',overwrite=true)`)
-  ok('POST', "_api/web/lists/getbytitle('Screen%20Recordings')/items(12)/SetComplianceTag"); ok('POST', "_api/web/lists/getbytitle('Screen%20Recordings')/items(12)/ShareLink")
+  ok('POST', `${F}/Files/add(url='_index.json',overwrite=true)`); ok('POST', `${F}/Files/add(url='_camerarecorder.json',overwrite=true)`)
+  ok('POST', "_api/web/lists/getbytitle('Camera%20Recordings')/items(12)/SetComplianceTag"); ok('POST', "_api/web/lists/getbytitle('Camera%20Recordings')/items(12)/ShareLink")
 })
 await t('guard: nothing that deletes, changes, moves or overwrites a record gets through', () => {
   for (const m of ['DELETE', 'PUT', 'PATCH', 'MERGE', '']) no(m, "_api/web/GetFileByServerRelativePath(decodedurl='/sites/C/L/u/rec-1.webm')")
@@ -76,7 +76,7 @@ await t('guard: nothing that deletes, changes, moves or overwrites a record gets
   no('GET', 'https://evil.example/_api/web'); no('POST', '_api/web/recyclebin')
 })
 await t('guard: helper names start with "_" - record names never do', () => {
-  for (const x of ['_index.json', '_playlists.json', '_screenrecorder.json']) assert.ok(G.isHelperName(x))
+  for (const x of ['_index.json', '_playlists.json', '_camerarecorder.json']) assert.ok(G.isHelperName(x))
   for (const x of ['rec-20261216-abc.webm', 'rec-1.json', 'rec-1.note-1.json', '../_x', '_a/b']) assert.ok(!G.isHelperName(x))
 })
 await t('guard: update / delete connector operations are refused by name', () => {
@@ -140,7 +140,7 @@ if (existsSync(dist)) {
 
 // ---------------------------------------------------------------- presets
 const P = await load('presets.ts').catch(() => null)
-if (P) await t('presets: three presets with distinct ids', () => { assert.deepEqual(P.PRESETS.map((x) => x.id), ['bug', 'training', 'demo']); assert.equal(P.presetById('demo').id, 'demo') })
+if (P) await t('presets: three presets with distinct ids', () => { assert.deepEqual(P.PRESETS.map((x) => x.id), ['quick', 'training', 'interview']); assert.equal(P.presetById('interview').id, 'interview') })
 
 // ---------------------------------------------------------------- smart titles / tags / chapters
 const talk = [
@@ -172,18 +172,19 @@ await t('smart: chapters follow the talk in order', () => {
 await t('smart: existing tags are not suggested again', () => assert.ok(!S.suggest(talk, 135000, [sug.tags[0]]).tags.includes(sug.tags[0])))
 await t('smart: nothing from an empty or tiny transcript', () => { assert.deepEqual(S.suggest([], 1000), { titles: [], tags: [], chapters: [] }); assert.deepEqual(S.suggest([{ t: 0, text: 'ok thanks' }], 1000).tags, []) })
 await t('smart: tf-idf prefers the distinctive term', () => { const m = S.tfidf([['alpha', 'common'], ['beta', 'common'], ['gamma', 'common']]); assert.ok(m.get('alpha') > m.get('common') / 3) })
-// ---------------------------------------------------------------- v2.0.1 regressions
+// ---------------------------------------------------------------- regressions
 const src = (f) => readFileSync(new URL(`src/${f}`, root), 'utf8')
 await t('recorder: nothing optional waits before recording (no blocking area step)', () => {
   const r = src('services/recorder.ts')
   assert.ok(!/wait\('region'\)/.test(r), 'the recorder must not wait for an area')
-  assert.ok(/Nothing was recorded because sharing stopped before recording began/.test(r))
+  assert.ok(/Nothing was recorded because the camera stopped before recording began/.test(r))
   assert.ok(!/p === 'armed'\) cancelRecording\(\)/.test(r), 'stop sharing before the start must not end silently')
 })
 await t('defaults: every optional recording feature is off', () => {
   const m = /DEFAULT_OPTIONS: RecordOptions = (\{.*\})\s*$/m.exec(src('lib/settings.ts'))
   const d = new Function(`return ${m[1]}`)()
-  for (const k of ['captions', 'introCard', 'outroCard', 'autoPause', 'region']) assert.equal(d[k], false, k)
+  for (const k of ['captions', 'introCard', 'outroCard', 'autoPause', 'softFocus']) assert.equal(d[k], false, k)
+  assert.equal(d.camFilter, 'none'); assert.equal(d.facing, 'user')
   assert.equal(d.prompter.on, false); assert.equal(d.preset, '')
 })
 await t('record page: Start is not disabled by the consent box', () => assert.ok(!/disabled=\{blocked/.test(src('pages/Record.tsx'))))
@@ -198,8 +199,34 @@ await t('org setup: the only table writes go to the two environment-variable tab
   assert.ok(/async function writeRow\(t: 'def' \| 'val',/.test(o))
   assert.equal((o.match(/createRecordAsync|updateRecordAsync/g) || []).length, 2, 'exactly one create and one update call')
   assert.ok(!/deleteRecord/.test(o))
-  for (const n of ['vr_ScreenRecorderSiteUrl', 'vr_ScreenRecorderLibrary', 'vr_ScreenRecorderRetentionLabel']) assert.ok(o.includes(n), n)
+  for (const n of ['vr_CameraRecorderSiteUrl', 'vr_CameraRecorderLibrary', 'vr_CameraRecorderRetentionLabel']) assert.ok(o.includes(n), n)
   assert.ok(!/siteUrl"\s*:\s*"https/.test(src('config/storage.json')), 'no site is baked into the package')
 })
-console.log(`\nPASS - ${n} unit tests`)
 console.log('suggestions for the sample talk:', JSON.stringify(sug))
+
+// ---------------------------------------------------------------- camera edition
+const walk2 = (d) => readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk2(new URL(`${e.name}/`, d)) : [new URL(e.name, d)]))
+await t('camera only: no screen capture anywhere in the source', () => {
+  for (const u of walk2(new URL('src/', root)).filter((u) => /\.(ts|tsx)$/.test(u.pathname) && !/\/generated\//.test(u.pathname))) {
+    const m = /getDisplayMedia|display-capture|captureController|popout/i.exec(readFileSync(u, 'utf8'))
+    assert.ok(!m, `${u.pathname.split('/src/')[1]} mentions ${m && m[0]}`)
+  }
+})
+await t('camera only: no screen capture in the bundle', () => {
+  const dir = new URL('dist/assets/', root)
+  if (!existsSync(dir)) return
+  for (const f of readdirSync(dir).filter((x) => x.endsWith('.js'))) assert.ok(!/getDisplayMedia|display-capture/.test(readFileSync(new URL(f, dir), 'utf8')), f)
+})
+await t('review: no warning banner, no Save anyway / Check again / Download raw', () => {
+  const r = src('pages/Record.tsx') + src('services/recorder.ts')
+  assert.ok(!/save-anyway|Save anyway|Check again|download-raw|unverified/.test(r))
+  assert.ok(/Nothing was recorded - please try again/.test(r))
+  assert.ok(/fixWebmDuration\(blob, finalMs\)/.test(r), 'saved WebM files get a duration')
+})
+await t('separate from the screen edition: env vars, marker file, local storage prefix', () => {
+  assert.ok(/vr_CameraRecorderSiteUrl.*vr_CameraRecorderLibrary.*vr_CameraRecorderRetentionLabel/.test(src('services/orgconfig.ts')))
+  assert.ok(/MARKER = '_camerarecorder\.json'/.test(src('services/location.ts')))
+  assert.ok(/'cr-anon'/.test(src('lib/scope.ts')))
+  assert.ok(!/ScreenRecorder|_screenrecorder|'sr[-.]/.test(walk2(new URL('src/', root)).filter((u) => /\.(ts|tsx|json)$/.test(u.pathname)).map((u) => readFileSync(u, 'utf8')).join('\n')))
+})
+console.log(`\nPASS - ${n} unit tests`)

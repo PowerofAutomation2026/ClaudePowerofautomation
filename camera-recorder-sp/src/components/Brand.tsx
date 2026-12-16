@@ -8,8 +8,8 @@ export function BrandLogo({ kind = 'logo', size = 34 }: { kind?: 'logo' | 'mark'
   if (!src) return <span className="brand-mark" style={{ width: size, height: size }} aria-hidden="true"><span /></span>
   return <img className={`brand-logo ${kind}`} src={src} alt={`${fullName()} logo`} style={{ height: size }} draggable={false} />
 }
-/** "<orgName> Screen Recorder" with the organisation name emphasised. */
+/** "<orgName> Camera Recorder" with the organisation name emphasised. */
 export function BrandName() {
   const b = useStore(brandStore).packaged
-  return <span className="brand-name">{b.orgName && <b>{b.orgName} </b>}{b.appName || 'Screen Recorder'}</span>
+  return <span className="brand-name">{b.orgName && <b>{b.orgName} </b>}{b.appName || 'Camera Recorder'}</span>
 }

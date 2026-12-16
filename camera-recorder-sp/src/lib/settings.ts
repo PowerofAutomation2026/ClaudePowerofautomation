@@ -27,7 +27,7 @@ export const DEFAULT_SETTINGS: Settings = {
 export const DEFAULT_OPTIONS: RecordOptions = { cameraId: '', micId: '', micOn: true, facing: 'user', camFilter: 'none', softFocus: false, quality: 'hd', captions: false, noiseSuppression: true, echoCancellation: true, introCard: false, outroCard: false, cardTitle: '', autoPause: false, preset: '', prompter: { on: false, text: '', speed: 40, size: 26, mirror: false } }
 
 export const TEXT_SIZES = [90, 100, 115, 130] as const
-const SIZE_KEY = 'sr.textSize'   // per device, like the theme: applied before the user is known
+const SIZE_KEY = 'cr.textSize'   // per device, like the theme: applied before the user is known
 const bootSize = (): Settings['textSize'] => { try { const n = Number(localStorage.getItem(SIZE_KEY)); return (TEXT_SIZES as readonly number[]).includes(n) ? (n as Settings['textSize']) : 100 } catch { return 100 } }
 /** Text size = CSS zoom on the root element. --z lets viewport-based lengths (vh/vw) stay the size of the real window. */
 const applySize = (pct: number) => {
@@ -37,8 +37,8 @@ const applySize = (pct: number) => {
   ;(el.style as CSSStyleDeclaration & { zoom: string }).zoom = z === 1 ? '' : String(z)
   el.dataset.textSize = String(Math.round(z * 100))
 }
-const THEME_KEY = 'sr.theme'   // not per user: only avoids a flash of the wrong theme before sign-in is known
-const THEME_V2 = 'sr.theme.v2'  // set once the device has been moved to the v1.2 default (light)
+const THEME_KEY = 'cr.theme'   // not per user: only avoids a flash of the wrong theme before sign-in is known
+const THEME_V2 = 'cr.theme.v2'  // set once the device has been moved to the v1.2 default (light)
 const bootTheme = (): Settings['theme'] => { try { return localStorage.getItem(THEME_V2) && localStorage.getItem(THEME_KEY) === 'dark' ? 'dark' : 'light' } catch { return 'light' } }
 /** Settings saved by v1.0 / v1.1 (no uiVersion) move to the light default once; after that the user's own choice sticks. */
 export const migrateSettings = (st: Partial<Settings>): Partial<Settings> => {

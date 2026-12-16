@@ -12,7 +12,7 @@
  *    same-origin worker file (ticker.js) -> WebAudio clock -> page timers, each tried for 500 ms.
  *  - A recorder that produces no data is restarted on the next pipeline. A recorder that dies mid-recording is
  *    replaced by a new one and the parts are joined afterwards. Bytes are never thrown away: a result the browser
- *    cannot verify still goes to Review ("Save anyway" / "Download raw file").
+ *    cannot check still goes to the normal save screen - the check is silent and only logged.
  *  - Every stage writes a `rec:` line to the operation log (Diagnostics).
  */
 import { CAM_FILTERS, QUALITY, type Bookmark, type CamFilter, type TranscriptLine } from '../types'
@@ -29,7 +29,7 @@ import { fixWebmDuration } from './webm'
 
 export type Phase = 'idle' | 'starting' | 'armed' | 'countdown' | 'recording' | 'paused' | 'stopping' | 'review'
 export interface RecError { title: string; message: string; iframe: boolean; device?: boolean }   // device: offer "Record with device camera"
-export interface RecResult { blob: Blob; mime: string; ext: string; durationMs: number; thumb?: string; width: number; height: number; createdAt: string; bookmarks: Bookmark[]; transcript: TranscriptLine[]; unverified?: boolean; detail?: string }
+export interface RecResult { blob: Blob; mime: string; ext: string; durationMs: number; thumb?: string; width: number; height: number; createdAt: string; bookmarks: Bookmark[]; transcript: TranscriptLine[] }
 export interface RecorderState {
   phase: Phase
   count: number
@@ -759,7 +759,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
         if (s.health.at) {
           const fps = (s.frames - s.health.frames) / dt, kbps = ((s.total - s.health.bytes) * 8) / dt / 1000
           s.health.dropped += Math.max(0, Math.round(30 * dt - (s.frames - s.health.frames)))
-          healthStore.set({ fps: Math.round(fps), kbps: Math.round(kbps), dropped: s.health.dropped, level: fps >= 24 && (kbps > 40 || ms < 4000) ? 'good' : fps >= 14 ? 'fair' : 'poor' })
+          healthStore.set({ fps: Math.round(fps), kbps: Math.round(kbps), dropped: s.health.dropped, level: fps >= 24 && (kbps > 40 || ms < 8000) ? 'good' : fps >= 14 ? 'fair' : 'poor' })
         }
         s.health.at = now; s.health.frames = s.frames; s.health.bytes = s.total
       }
@@ -842,7 +842,8 @@ async function finalize(s: Session) {
   if (s.cancelled) { log('rec: cancelled - nothing kept'); back(null); return }
   log(`rec: stopped - ${diag}`)
   if (!bytes) {
-    back({ iframe: false, title: 'Nothing was recorded', message: `The recorder produced no data, so nothing was saved. Reason: ${vt && vt.readyState === 'ended' && durationMs < 1500 ? 'the camera stopped right after it started' : vt?.muted ? 'the camera delivered no frames (it may be covered, in use by another app or blocked)' : 'the browser encoder returned no video'}. Try again, or use "Record with device camera". Technical details: ${diag}.` })
+    log(`rec: EMPTY recording - reason: ${vt && vt.readyState === 'ended' && durationMs < 1500 ? 'the camera stopped right after it started' : vt?.muted ? 'the camera delivered no frames (it may be covered, in use by another app or blocked)' : 'the browser encoder returned no video'}; ${diag}`)
+    back({ iframe: false, title: 'Nothing was recorded', message: 'Nothing was recorded - please try again.' })
     return
   }
   let blob = parts[0].blob, base = blob.type || 'video/webm', finalMs = durationMs
@@ -862,24 +863,29 @@ async function finalize(s: Session) {
   if (/webm/.test(base)) blob = await fixWebmDuration(blob, finalMs)       // MediaRecorder WebM has no duration: players cannot seek without it
   let info = await probeVideo(blob, 6000)
   if (!info.width && !info.durationMs) { await new Promise((r) => setTimeout(r, 500)); info = await probeVideo(blob, 3000) }
-  const unverified = !info.width && !info.durationMs
+  // The playability check is silent: whatever it says, the recording is treated as a normal, saveable take.
+  const checked = !!(info.width || info.durationMs)
   if (finalMs <= 200 && info.durationMs) finalMs = info.durationMs
-  if (!unverified && finalMs < 300) { back({ iframe: false, title: 'The recording is too short', message: `Only ${finalMs} ms were captured. Keep the recording running for at least a second. Technical details: ${diag}.` }); return }
-  const detail = unverified ? `${await looksLikeVideo(blob)}; ${diag}` : undefined
-  if (unverified) log(`rec: this window could not verify the result (${detail}) - it is kept for review: Save anyway / Download raw file`)
-  else log(`rec: result OK - ${Math.round(finalMs / 1000)} s, ${blob.size} bytes, ${base}, decodes as ${info.width}x${info.height}`)
-  set({ phase: 'review', monitor: null, hasCanvas: false, elapsedMs: finalMs, result: { blob, mime: base, ext: /mp4/.test(base) ? 'mp4' : 'webm', durationMs: finalMs, thumb: thumb ?? info.thumb, width: width || info.width, height: height || info.height, createdAt: new Date().toISOString(), bookmarks, transcript, unverified, detail } })
+  if (checked) log(`rec: result OK - ${Math.round(finalMs / 1000)} s, ${blob.size} bytes, ${base}, decodes as ${info.width}x${info.height}`)
+  else log(`rec: playability check inconclusive in this window (${await looksLikeVideo(blob)}; ${diag}) - the recording is kept and can be saved as usual`)
+  const result: RecResult = { blob, mime: base, ext: /mp4/.test(base) ? 'mp4' : 'webm', durationMs: finalMs, thumb: thumb ?? info.thumb, width: width || info.width, height: height || info.height, createdAt: new Date().toISOString(), bookmarks, transcript }
+  set({ phase: 'review', monitor: null, hasCanvas: false, elapsedMs: finalMs, result })
+  if (!checked) void recheckQuietly(result)
 }
-/** Checks an unverified result again (for example once the window is visible). */
-export async function reverifyResult(): Promise<boolean> {
-  const r = recorderStore.get().result
-  if (!r?.unverified) return !!r
-  const info = await probeVideo(r.blob)
-  if (!info.width && !info.durationMs) return false
-  if (recorderStore.get().result !== r) return false
-  log(`rec: the result was verified after all - decodes as ${info.width}x${info.height}, ${info.durationMs} ms`)
-  set({ result: { ...r, unverified: false, detail: undefined, thumb: r.thumb ?? info.thumb, width: r.width || info.width, height: r.height || info.height, durationMs: r.durationMs || info.durationMs } })
-  return true
+/** Background re-check of a take the first check could not read (hidden windows defer media loading). Never shown to the user. */
+async function recheckQuietly(r: RecResult, tries = 3) {
+  for (let i = 0; i < tries; i++) {
+    await new Promise((res) => setTimeout(res, 1500 * (i + 1)))
+    if (recorderStore.get().result !== r) return
+    const info = await probeVideo(r.blob, 4000)
+    if (recorderStore.get().result !== r) return
+    if (info.width || info.durationMs) {
+      log(`rec: background check OK - decodes as ${info.width}x${info.height}, ${info.durationMs} ms`)
+      set({ result: { ...r, thumb: r.thumb ?? info.thumb, width: r.width || info.width, height: r.height || info.height, durationMs: r.durationMs || info.durationMs } })
+      return
+    }
+  }
+  log('rec: background check still inconclusive - details above; saving is not affected')
 }
 
 export function togglePause(auto = false) {

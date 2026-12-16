@@ -7,7 +7,7 @@
  *   - POST _api/web/lists                         create the document library (wizard, one click)
  *   - POST _api/web/folders                       create a folder
  *   - POST .../Files/add(url='_name',overwrite=true)   HELPER files only - their name must start with "_"
- *                                                 (_index.json, _settings.json, _playlists.json, _screenrecorder.json).
+ *                                                 (_index.json, _settings.json, _playlists.json, _camerarecorder.json).
  *                                                 Records (<id>.webm, <id>.json, notes, audit batches) never match.
  *   - POST .../SetComplianceTag                   apply a retention label
  *   - POST .../ShareLink                          create a sharing link

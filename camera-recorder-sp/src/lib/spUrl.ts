@@ -2,8 +2,8 @@
  * SharePoint paths and web addresses - pure functions (unit-tested in tests/unit.mjs).
  *
  *   site URL           https://contoso.sharepoint.com/sites/Compliance
- *   site-relative path /Screen Recordings/alice_contoso_com/2026/12/rec-....webm   (what the connector takes)
- *   server-relative    /sites/Compliance/Screen Recordings/...                     (what REST and the web UI take)
+ *   site-relative path /Camera Recordings/alice_contoso_com/2026/12/rec-....webm   (what the connector takes)
+ *   server-relative    /sites/Compliance/Camera Recordings/...                     (what REST and the web UI take)
  *
  * SOLID: the direct file URL (origin + server-relative path) is how SharePoint addresses every file.
  * BEST EFFORT: the library view addresses (`Forms/AllItems.aspx?id=...&parent=...`) are the ones the SharePoint web

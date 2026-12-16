@@ -81,7 +81,7 @@ function Branding() {
           <span className="hint">Take the exact values from your brand guidelines; the packaged ones are approximations.</span>
         </div>
       </div>
-      <p className="hint">Shown as "{fullName()}" in the navigation, the dashboard, the first-run tour, the capture pop-out, share emails and the browser title.</p>
+      <p className="hint">Shown as "{fullName()}" in the navigation, the dashboard, the first-run tour, share emails and the browser title.</p>
     </section>
   )
 }

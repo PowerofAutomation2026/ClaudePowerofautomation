@@ -50,5 +50,5 @@ const csvCell = (s: string) => {
 export function exportAuditCsv() {
   const rows = [['Time (UTC)', 'Action', 'User', 'Recording', 'Detail'], ...auditStore.get().map((e) => [e.at, e.action, e.user, e.target, e.detail])]
   const csv = '﻿' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n')
-  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `screen-recorder-audit-${new Date().toISOString().slice(0, 10)}.csv`)
+  downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `camera-recorder-audit-${new Date().toISOString().slice(0, 10)}.csv`)
 }

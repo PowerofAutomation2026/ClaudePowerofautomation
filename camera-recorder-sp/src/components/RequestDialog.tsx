@@ -42,11 +42,11 @@ export function RequestDialog() {
       if (!/^[^\s@;,]+@[^\s@;,]+(\s*[;,]\s*[^\s@;,]+@[^\s@;,]+)*$/.test(list)) { toast('Enter one or more e-mail addresses, separated by ";".', 'err'); return }
       setBusy(true)
       try {
-        await sendMail(list, subject, `<p>${esc(me.name)} asks you for a screen recording: <b>${esc(title.trim())}</b>.</p>${note.trim() ? `<p>${esc(note.trim())}</p>` : ''}<p>${link ? `<a href="${esc(link)}">Start the recording</a>` : `Open ${esc(fullName())} &gt; Record &gt; "Paste the request" and paste this code:<br><code>${esc(code)}</code>`}</p>`)
+        await sendMail(list, subject, `<p>${esc(me.name)} asks you for a video recording: <b>${esc(title.trim())}</b>.</p>${note.trim() ? `<p>${esc(note.trim())}</p>` : ''}<p>${link ? `<a href="${esc(link)}">Start the recording</a>` : `Open ${esc(fullName())} &gt; Record &gt; "Paste the request" and paste this code:<br><code>${esc(code)}</code>`}</p>`)
         toast(`Request e-mailed to ${list}`, 'ok'); audit('requested', title.trim(), `e-mailed to ${list}`); close()
       } catch (e) { toast(`The e-mail could not be sent: ${String((e as Error)?.message ?? e)}`, 'err') } finally { setBusy(false) }
     } else {
-      window.location.href = `mailto:${list.replace(/[^\w.@;,+'-]/g, '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(`${me.name} asks you for a screen recording: ${title.trim()}\n${note.trim() ? `${note.trim()}\n` : ''}\n${how}`)}`
+      window.location.href = `mailto:${list.replace(/[^\w.@;,+'-]/g, '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(`${me.name} asks you for a video recording: ${title.trim()}\n${note.trim() ? `${note.trim()}\n` : ''}\n${how}`)}`
       audit('requested', title.trim(), 'e-mail draft opened')
     }
   }

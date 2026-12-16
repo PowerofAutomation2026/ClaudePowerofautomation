@@ -8,7 +8,6 @@ import { locationStore } from '../services/location'
 import { cloudAvailable } from '../services/sp'
 import { useSpBroken } from '../services/connector'
 import { libraryStore, userStore } from '../services/library'
-import { canScreen } from '../services/recorder'
 import { Icon, type IconName } from '../components/Icon'
 import { Empty, StatusBadge, Thumb } from '../components/common'
 import { BrandLogo } from '../components/Brand'
@@ -141,23 +140,19 @@ export function Dashboard() {
         <div className="hero-text">
           {(brand.logo || brand.packaged.orgName) && <div className="hero-brand"><BrandLogo size={30} /><span>{fullName()}</span></div>}
           <h1>{hello}{first ? `, ${first}` : ''}</h1>
-          <p>{canScreen ? 'Record your screen in one click.' : 'Watch, share and verify your screen recordings here - recording itself needs a computer.'} {spBroken ? 'SharePoint is not usable in this app yet, so recordings are kept on this device for now.' : cloudAvailable ? (loc.loc ? <>Every recording is saved to <b>{loc.loc.siteTitle || 'SharePoint'}</b> as a permanent, verifiable record.</> : 'Every recording is saved to SharePoint as a permanent, verifiable record.') : 'Recordings are kept on this device (Local mode).'}</p>
+          <p>Record a video with your camera in one click. {spBroken ? 'SharePoint is not usable in this app yet, so recordings are kept on this device for now.' : cloudAvailable ? (loc.loc ? <>Every recording is saved to <b>{loc.loc.siteTitle || 'SharePoint'}</b> as a permanent, verifiable record.</> : 'Every recording is saved to SharePoint as a permanent, verifiable record.') : 'Recordings are kept on this device (Local mode).'}</p>
           <div className="hero-actions">
-            {canScreen
-              ? <button className="btn primary xl hero-cta" onClick={() => go('record')}><span className="rec-dot" />New recording</button>
-              : <button className="btn primary xl hero-cta" onClick={() => go('library')}><Icon name="library" />Open library</button>}
-            {canScreen && <button className="btn xl on-hero" onClick={() => go('library')}><Icon name="library" />Open library</button>}
+            <button className="btn primary xl hero-cta" onClick={() => go('record')}><span className="rec-dot" />New recording</button>
+            <button className="btn xl on-hero" onClick={() => go('library')}><Icon name="library" />Open library</button>
             <button className="btn xl on-hero" onClick={() => openRequest(true)} data-testid="request-open"><Icon name="mail" />Request a recording</button>
-            {canScreen && <span className="kbd-hint">Press <kbd>R</kbd> anywhere to start</span>}
+            <span className="kbd-hint">Press <kbd>R</kbd> anywhere to start</span>
           </div>
-          {canScreen && (
-            <div className="hero-presets" role="group" aria-label="Start with a preset">
-              {PRESETS.map((p) => <button key={p.id} className="hero-preset" data-testid={`hero-preset-${p.id}`} onClick={() => { applyPreset(p.id); go('record') }}><Icon name={p.icon} size={16} /><span><b>{p.label}</b><small>{p.hint}</small></span></button>)}
-            </div>
-          )}
+          <div className="hero-presets" role="group" aria-label="Start with a preset">
+            {PRESETS.map((p) => <button key={p.id} className="hero-preset" data-testid={`hero-preset-${p.id}`} onClick={() => { applyPreset(p.id); go('record') }}><Icon name={p.icon} size={16} /><span><b>{p.label}</b><small>{p.hint}</small></span></button>)}
+          </div>
         </div>
         <div className="hero-art" aria-hidden="true">
-          <div className="art-screen"><span /><span /><span /><div className="art-region" /><div className="art-rec"><i />REC</div></div>
+          <div className="art-screen"><span /><span /><span /><div className="art-face" /><div className="art-rec"><i />REC</div></div>
           <div className="art-seal"><Icon name="shield" size={20} /><span>Verified<small>SHA-256</small></span></div>
         </div>
       </section>
@@ -212,8 +207,8 @@ export function Dashboard() {
         {lib.loading || (lib.syncing && lib.items.length === 0) ? (
           <div className="recent-grid">{[0, 1, 2].map((i) => <div key={i} className="rec-card"><div className="thumb skeleton" /><div className="sk-line skeleton" /><div className="sk-line short skeleton" /></div>)}</div>
         ) : recent.length === 0 ? (
-          <Empty icon="film" title="No recordings yet" text={canScreen ? 'Your latest recordings will show up here. The first one takes about ten seconds.' : 'Your latest recordings will show up here once you record on a computer.'}>
-            {canScreen && <button className="btn primary" onClick={() => go('record')}><span className="rec-dot" />Record now</button>}
+          <Empty icon="film" title="No recordings yet" text="Your latest recordings will show up here. The first one takes about ten seconds.">
+            <button className="btn primary" onClick={() => go('record')}><span className="rec-dot" />Record now</button>
           </Empty>
         ) : (
           <div className="recent-grid">

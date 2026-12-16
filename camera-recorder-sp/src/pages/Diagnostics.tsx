@@ -11,10 +11,9 @@ import { calledOps, connectorProblem, dataSourceNames, hasConnectors, opBindings
 import { cloudStateInfo, userDir } from '../services/cloudstate'
 import { libraryStore, refreshLibrary, userStore } from '../services/library'
 import { locationStore, presetLibrary, presetSite, retentionLabel } from '../services/location'
-import { popoutStore, rememberedStrategy } from '../services/popout'
 import { scopeName } from '../lib/scope'
 import { brandStore, fullName, brandSource, logoIsPlaceholder } from '../lib/brand'
-import { canMic, canScreen, isMobile, devicesStore, inIframe, MIME_CANDIDATES, needsPopout, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
+import { canCamera, canMic, isMobile, devicesStore, inIframe, MIME_CANDIDATES, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
 import { RELEASE } from '../components/Delight'
 import { Icon } from '../components/Icon'
 
@@ -31,17 +30,17 @@ export function Diagnostics() {
   const lib = useStore(libraryStore)
   const user = useStore(userStore)
   const dev = useStore(devicesStore)
-  const pop = useStore(popoutStore)
   const brand = useStore(brandStore)
   const loc = useStore(locationStore)
   const rec = useStore(recorderStore)
   const s = useStore(settingsStore)
   useSyncExternalStore(subscribeLog, logVersion, logVersion)
   const [mic, setMic] = useState<Perm>('unknown')
+  const [cam, setCam] = useState<Perm>('unknown')
   const logRef = useRef<HTMLPreElement>(null)
   const lines = getLog()
 
-  useEffect(() => { void refreshDevices(); void perm('microphone').then(setMic) }, [])
+  useEffect(() => { void refreshDevices(); void perm('microphone').then(setMic); void perm('camera').then(setCam) }, [])
   useEffect(() => { const el = logRef.current; if (el) el.scrollTop = el.scrollHeight }, [lines.length])
 
   const ops = opBindings()
@@ -73,22 +72,22 @@ export function Diagnostics() {
     ['User id / local data scope', `${user.id || '-'} / ${scopeName()}`],
     ['Branding', `${fullName()} - source: ${brandSource()}; logo: ${brand.packagedLogo ? `bundled file${logoIsPlaceholder() ? ' (PLACEHOLDER - replace src/brand/logo.svg with the official logo)' : ''}` : 'none (neutral mark)'}`],
     ['Platform', `${isMobile ? 'Mobile (phone / tablet)' : 'Desktop'} · ${navigator.maxTouchPoints > 0 ? 'touch' : 'no touch'} · ${window.innerWidth}×${window.innerHeight}`],
-    ['Screen recording (getDisplayMedia)', canScreen ? 'available' : 'NOT available - screen recording needs a computer; the library and the player work'],
+    ['Camera (getUserMedia)', canCamera ? 'available' : 'NOT available - use "Record with device camera" or Import video'],
     ['Microphone (getUserMedia)', canMic ? 'available' : 'NOT available - recordings have no voice'],
     ['Running in an iframe', inIframe ? 'yes (Power Apps host frame)' : 'no (own window)'],
-    ['Screen capture strategy', `${needsPopout() ? 'pop-out window required (the frame blocks display-capture)' : canScreen ? 'direct (in this window)' : 'none'}; last used: ${pop.last || (rec.pipeline ? 'direct' : 'none yet')}; remembered: ${rememberedStrategy() || 'none'}`],
     ['Last recording pipeline', rec.pipeline || 'none yet'],
-    ['Secure context', window.isSecureContext ? 'yes' : 'NO - screen capture needs HTTPS'],
+    ['Secure context', window.isSecureContext ? 'yes' : 'NO - the camera needs HTTPS'],
     ['Recordings', `${lib.items.length} (${lib.items.filter((r) => r.hasLocal).length} with a device copy, ${lib.items.filter((r) => r.status === 'cloud').length} in SharePoint)`],
     ['Browser', navigator.userAgent],
   ]
   const caps: { label: string; ok: boolean | null; text?: string }[] = [
-    { label: 'Microphone API (getUserMedia)', ok: !!md?.getUserMedia },
-    { label: 'Screen capture API (getDisplayMedia)', ok: !!md?.getDisplayMedia },
+    { label: 'Camera and microphone API (getUserMedia)', ok: !!md?.getUserMedia },
     { label: 'MediaRecorder', ok: typeof MediaRecorder !== 'undefined' },
     { label: 'Microphone permission', ok: mic === 'unknown' || mic === 'prompt' ? null : mic === 'granted', text: mic === 'prompt' ? 'Will ask' : mic },
     { label: 'Frame policy allows microphone', ok: policyAllows('microphone') },
-    { label: 'Frame policy allows screen capture', ok: policyAllows('display-capture') },
+    { label: 'Camera permission', ok: cam === 'unknown' || cam === 'prompt' ? null : cam === 'granted', text: cam === 'prompt' ? 'Will ask' : cam },
+    { label: 'Frame policy allows camera', ok: policyAllows('camera') },
+    { label: 'Cameras found', ok: dev.cams.length > 0, text: String(dev.cams.length) },
     { label: 'Live captions (Web Speech API)', ok: speechSupported },
     { label: 'Microphones found', ok: dev.mics.length > 0, text: String(dev.mics.length) },
   ]
@@ -110,7 +109,7 @@ export function Diagnostics() {
   ]
   const copy = async () => {
     const text = [
-      '=== Screen Recorder diagnostics ===', new Date().toISOString(), '',
+      '=== Camera Recorder diagnostics ===', new Date().toISOString(), '',
       ...env.map(([k, v]) => `${k}: ${v}`), '',
       '--- Connector operations ---', ...ops.map((o) => `${o.bound ? 'BOUND  ' : 'MISSING'} ${o.key} (${o.connector}${o.required ? ', required' : ''}) ${o.bound ?? ''}`), '',
       '--- SharePoint detection ---', ...spLines, '',
@@ -138,7 +137,7 @@ export function Diagnostics() {
           <dl className="facts wide">{env.map(([k, v]) => <div key={k}><dt>{k}</dt><dd>{v}</dd></div>)}</dl>
         </section>
         <section className="card">
-          <div className="card-head"><h2><Icon name="screen" />Capture</h2></div>
+          <div className="card-head"><h2><Icon name="camera" />Capture</h2></div>
           <ul className="checks">{caps.map((c) => <li key={c.label}><span>{c.label}</span><Yes ok={c.ok} text={c.text} /></li>)}</ul>
           <h3 className="sub">Recording formats</h3>
           <ul className="checks">{MIME_CANDIDATES.map((m) => <li key={m}><code>{m}</code><span className="row gap6">{m === chosen && <span className="pill">used</span>}<Yes ok={supported(m)} /></span></li>)}</ul>

@@ -2,7 +2,7 @@
  * First-run helper: "Where should recordings be saved?" - three small steps, no SharePoint knowledge needed.
  *   1. what this is about (and prepared libraries that were found)
  *   2. pick the SharePoint site (search, recent sites, or paste its address)
- *   3. use an existing library or let the app create "Screen Recordings"
+ *   3. use an existing library or let the app create "Camera Recordings"
  */
 import { useEffect, useMemo, useState } from 'react'
 import { cleanSiteUrl } from '../lib/spUrl'

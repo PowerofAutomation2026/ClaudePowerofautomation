@@ -4,7 +4,6 @@
  * compiled INTO the app bundle, so the brand never depends on a request at run time.
  * A user can additionally pick colours in Settings > Branding.
  */
-import { capturePayload } from './dev'
 import { onScopeChange } from './scope'
 import { settingsStore } from './settings'
 import { createStore } from './store'
@@ -14,7 +13,7 @@ export interface Brand extends BrandColors { orgName: string; appName: string; f
 export interface BrandState { packaged: Brand; logo: string; mark: string; packagedLogo: string; packagedMark: string; uploaded: boolean; loaded: boolean; source: string }
 
 /** Neutral look used when no brand.json is packaged (the original violet / cyan theme stays untouched). */
-const NEUTRAL: Brand = { orgName: '', appName: 'Screen Recorder', primary: '', primaryDark: '', accent: '', footerText: '' }
+const NEUTRAL: Brand = { orgName: '', appName: 'Camera Recorder', primary: '', primaryDark: '', accent: '', footerText: '' }
 export const brandStore = createStore<BrandState>({ packaged: NEUTRAL, logo: '', mark: '', packagedLogo: '', packagedMark: '', uploaded: false, loaded: false, source: 'not loaded' })
 
 // ---------------------------------------------------------------- colour maths (sRGB, WCAG 2.x)
@@ -49,8 +48,8 @@ export const brandColors = (): BrandColors | null => {
   return isHex(c.primary) ? { primary: c.primary, primaryDark: isHex(c.primaryDark) ? c.primaryDark : mix(c.primary, '#000000', 0.18), accent: isHex(c.accent) ? c.accent : '#1f2b3d' } : null
 }
 export const orgName = () => brandStore.get().packaged.orgName.trim()
-export const appName = () => brandStore.get().packaged.appName.trim() || 'Screen Recorder'
-/** "<orgName> Screen Recorder" (or just the app name when no organisation is configured). */
+export const appName = () => brandStore.get().packaged.appName.trim() || 'Camera Recorder'
+/** "<orgName> Camera Recorder" (or just the app name when no organisation is configured). */
 export const fullName = () => [orgName(), appName()].filter(Boolean).join(' ')
 export const initialsOf = (s: string) => (s.match(/[A-Z0-9]/g)?.join('') || s).slice(0, 3).toUpperCase()
 /** What is burned into the video: optional "<orgName> internal" prefix, then the person's name. */
@@ -61,7 +60,7 @@ const VARS = ['--rail-bg', '--hero-a', '--hero-b', '--grad-start', '--accent', '
 export function applyBrand() {
   const root = document.documentElement
   const c = brandColors()
-  document.title = fullName() + (capturePayload ? ' - screen capture' : '')
+  document.title = fullName()
   if (!c) { VARS.forEach((v) => root.style.removeProperty(v)); delete root.dataset.brand; return }
   root.dataset.brand = '1'
   const dark = root.dataset.theme === 'dark'
@@ -127,25 +126,17 @@ const asDataUrl = async (url: string): Promise<string> => {
 export async function loadBrand(): Promise<void> {
   refreshLogo()
   applyBrand()
-  if (adopted) return
   try {
     const r = await fetch(brandUrl('override.json'), { cache: 'no-cache' })
     if (!r.ok) return
     const j = (await r.json()) as Partial<Brand> & { logo?: string; logoMark?: string }
-    if (!j || typeof j !== 'object' || !Object.keys(j).length || adopted) return
+    if (!j || typeof j !== 'object' || !Object.keys(j).length) return
     const safe = (n: unknown) => (typeof n === 'string' && /^[\w.-]+\.(svg|png|jpe?g|webp)$/i.test(n) ? n : '')
     const [logo, mark] = await Promise.all([safe(j.logo) ? asDataUrl(brandUrl(safe(j.logo))).catch(() => '') : '', safe(j.logoMark) ? asDataUrl(brandUrl(safe(j.logoMark))).catch(() => '') : ''])
     brandStore.set((b) => ({ ...b, packaged: parseBrand(j, b.packaged), packagedLogo: logo || b.packagedLogo, packagedMark: mark || (logo ? '' : b.packagedMark), source: 'runtime override (brand/override.json) over the bundled brand' }))
     refreshLogo()
     applyBrand()
   } catch { /* no override, offline, or blocked by the host's policy: the bundled brand stays */ }
-}
-/** Brand handed over to the capture pop-out by the main window. */
-let adopted = false
-export function adoptBrand(b: { packaged: Brand; logo: string; colors: BrandColors | null }) {
-  adopted = true
-  brandStore.set((s) => ({ ...s, packaged: { ...b.packaged, ...(b.colors ?? {}) }, logo: b.logo || s.logo, mark: b.logo || s.mark, loaded: true, source: 'handed over by the main window' }))
-  applyBrand()
 }
 let lastKey = ''
 settingsStore.subscribe(() => {
