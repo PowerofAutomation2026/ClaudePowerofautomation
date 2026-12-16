@@ -6,7 +6,7 @@
 
 **Record the screen. Save once. It stays. No Azure app registration.**
 
-![Version](https://img.shields.io/badge/version-2.0.0-EF7622?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-2.0.1-EF7622?style=for-the-badge)
 ![Power Apps](https://img.shields.io/badge/Power%20Apps-Code%20App-1F2B3D?style=for-the-badge&logo=powerapps&logoColor=white)
 ![Storage](https://img.shields.io/badge/Storage-SharePoint-EF7622?style=for-the-badge)
 ![Records](https://img.shields.io/badge/Records-Write%20Once-1F2B3D?style=for-the-badge)
@@ -53,7 +53,7 @@
 | **Pop-out capture** | The Power Apps player does not let an embedded app capture the screen. The app opens a small pop-out recorder (strategy A), or a hosted window if that cannot load (strategy B), and the video comes back for saving. |
 | **Resolution-proof WebM** | The screen always goes through a fixed-size canvas and is encoded as WebM (VP9, then VP8). Resizing the shared window never corrupts the file; the duration is written into the file. |
 | **Self-healing** | A recorder that fails mid-recording is replaced and the parts are joined. A result the browser cannot check is kept: **Save anyway** / **Download raw file**. |
-| **Region capture** | "Choose the area first": drag a rectangle on the shared screen, only that part is recorded. Change or reset it while recording. |
+| **Region capture** | While recording, drag a rectangle on the picture: only that part is recorded from then on. Recording always starts with the whole screen and never waits for an area (More options > "Have the area tool ready"). |
 | **Zoom and pan** | 1.5x / 2x: click a point in the preview and the recording zooms to it. |
 | **Spotlight** | Dims the screen except a circle or rounded box around the pointer. |
 | **Pen, highlighter, laser** | Draw on the picture while recording. |
@@ -190,6 +190,11 @@ and puts a shortcut on the desktop. It deploys next to the older "Video Recorder
 | **Integrity mismatch** | The file in SharePoint is not the file that was saved. Print the certificate, keep the audit log and involve Records Management. |
 | **Retention label not shown** | The label must be published to the site and the user needs rights to apply it. Diagnostics shows the SharePoint answer. Apply labels by Purview policy instead. |
 | **Deploy: SharePoint could not be added** | Run the script again and answer the site question: it then adds SharePoint in tabular form (site + library). |
+| **Banner "SharePoint is connected but its actions were not added to this app"** or **"SharePoint is not connected to this app"** | The deployment attached no usable SharePoint data source. Recording still works; recordings stay on the device. Run `Deploy.cmd` again: the script now checks the generated schema and, when the SharePoint actions are missing, asks for the address of **any** SharePoint site (used only to attach the connector, not as the storage place) and adds it in tabular form. Manual form: `pac code add-data-source -a shared_sharepointonline -c <connection id> -d <site url> -t Documents`, then `npm run build` and `pac code push`. |
+| **"Local mode" in a deployed app** | Local mode now means only "no connectors at all" (for example `npm run dev`). In a deployed app, open **Diagnostics > Data sources in this app** and send us **Copy diagnostics**. |
+| **Start does nothing** | Tick *Everyone being recorded has been informed and agrees*. Start points at the box ("Tick this box to start"). The check can be turned off in Settings > Security. |
+| **"Nothing was recorded because sharing stopped before recording began"** | Sharing was stopped during the countdown or a scheduled wait. Press Start again and keep sharing until you press Stop. |
+| **Everything looks tiny or huge** | Settings > Display > **Text size** (90 / 100 / 115 / 130 %). If it is still tiny, reset the browser zoom with Ctrl+0. |
 | **Anything else** | **Diagnostics** shows connector operations found, the storage location, the write-once guard, REST calls and a full log. Use **Copy diagnostics**. |
 
 ### Verified here, and best effort
@@ -231,6 +236,24 @@ src/lib/spguard.ts          the REST allow-list and forbidden operations
 src/config/storage.json     storage preset written by the deploy script
 tests/                      unit.mjs, upload-proof.mjs
 ```
+
+Release 2.0.1 (field fixes):
+
+- **"Records nothing" fixed.** In 2.0.0 the option "Choose the area first" (also set by the *Quick bug report* preset)
+  made the recorder wait for a rectangle after the screen was shared. Without one, nothing was recorded, and
+  "Stop sharing" ended silently. Recording now always starts at once with the whole screen; the area tool never blocks.
+  Sharing that stops before recording begins shows a message. An unanswered microphone prompt no longer holds
+  the recording back (the microphone joins when allowed). Presets and the area option moved under **More options**.
+- **SharePoint detection.** The app finds the SharePoint data source under any key, with or without generated
+  actions (`apis`), with `dataset` or `datasetName`, with or without `/v2/` paths. If only the connection is attached,
+  the app uses its own definitions of the SharePoint actions (Diagnostics: state `builtin`). If SharePoint cannot be
+  used at all, a banner says so with the fix - this is no longer shown as "Local mode".
+- **Deploy script** verifies `power.config.json` and the generated `dataSourcesInfo.ts` and repairs the binding.
+- **Consent** no longer greys out Start. **Text size** setting. Diagnostics lists the raw data sources and operations.
+
+If SharePoint is still not detected, send: `power.config.json`; `.power\schemas\appschemas\dataSourcesInfo.ts` and a
+file listing of `.power` and `src\generated`; the output of `pac --version` and `pac code add-data-source --help`;
+the deploy script's console output; and **Copy diagnostics** from the app. Remove tenant names if you prefer.
 
 Release 2.0.0: SharePoint storage, write-once records, screen-only recording, region / zoom / spotlight, presets,
 health meter, scheduled start, auto-pause, request links, record certificate, new branding and splash.

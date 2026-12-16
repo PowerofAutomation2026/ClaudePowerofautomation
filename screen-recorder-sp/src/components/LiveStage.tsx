@@ -138,14 +138,10 @@ export function LiveStage({ children, waitText = 'Answer the browser prompt…' 
       )}
       {rec.hasCanvas && (active || rec.phase === 'region') && <PointerLayer />}
       {rec.phase === 'countdown' && <div className="countdown" aria-live="assertive"><span key={rec.count}>{rec.count}</span></div>}
-      {rec.phase === 'region' && (
-        <div className="stage-banner" role="group" aria-label="Choose the area to record" data-testid="region-banner">
-          <span><Icon name="crop" size={16} />{fx.region ? 'Only the bright area will be recorded. Drag again to change it.' : 'Drag a rectangle over the part of the screen you want to record.'}</span>
-          <span className="row gap6">
-            {fx.region && <button className="btn sm" onClick={() => setRegion(null)}>Whole screen</button>}
-            <button className="btn sm primary" data-testid="region-go" onClick={proceedRecording}><span className="rec-btn-dot" />{fx.region ? 'Record this area' : 'Record the whole screen'}</button>
-            <button className="btn sm" onClick={cancelRecording}>Cancel</button>
-          </span>
+      {active && fx.pick === 'region' && !fx.region && (
+        <div className="stage-banner" role="group" aria-label="Area tool" data-testid="region-banner">
+          <span><Icon name="crop" size={16} />Recording the whole screen. To record only a part, drag a rectangle on the picture.</span>
+          <span className="row gap6"><button className="btn sm" data-testid="region-skip" onClick={() => setPick('off')}>Keep the whole screen</button></span>
         </div>
       )}
       {rec.phase === 'armed' && (

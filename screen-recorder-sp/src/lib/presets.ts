@@ -4,7 +4,7 @@ import { optionsStore, settingsStore } from './settings'
 
 export interface Preset { id: string; label: string; hint: string; icon: 'bolt' | 'script' | 'sparkle'; options: Partial<RecordOptions>; maxMinutes: number; category: Category; tags: string[]; title: string }
 export const PRESETS: Preset[] = [
-  { id: 'bug', label: 'Quick bug report', hint: 'Small file · choose the area · 5 min', icon: 'bolt', maxMinutes: 5, category: 'Support', tags: ['bug'], title: 'Bug report',
+  { id: 'bug', label: 'Quick bug report', hint: 'Small file · area tool ready · 5 min', icon: 'bolt', maxMinutes: 5, category: 'Support', tags: ['bug'], title: 'Bug report',
     options: { quality: 'compact', micOn: true, systemAudio: false, captions: false, introCard: false, outroCard: false, region: true, autoPause: false } },
   { id: 'training', label: 'Training walkthrough', hint: 'Full HD · captions · intro and outro · pauses on silence', icon: 'script', maxMinutes: 60, category: 'Training', tags: ['training'], title: 'Training',
     options: { quality: 'fhd', micOn: true, systemAudio: true, captions: true, introCard: true, outroCard: true, region: false, autoPause: true } },

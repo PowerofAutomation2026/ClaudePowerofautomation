@@ -22,7 +22,7 @@ import { createStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { brandColors, brandStore, fullName, onColor, watermarkText } from '../lib/brand'
 import { displayUser } from './identity'
-import { acceptResult, cancelRecording, consentStore, nudgeConsent, recorderStore, setRecorder, startRecording, stopRecording, togglePause, type RecResult } from './recorder'
+import { acceptResult, cancelRecording, consentStore, nudgeConsent, stoppedBeforeStart, recorderStore, setRecorder, startRecording, stopRecording, togglePause, type RecResult } from './recorder'
 
 export type PopStage = 'idle' | 'opening' | 'waiting' | 'recording' | 'blocked' | 'needclick'
 export interface PopState { stage: PopStage; strategy: '' | 'A' | 'B'; phase: string; elapsedMs: number; message: string; last: string }
@@ -244,8 +244,8 @@ async function hostCapture(w: Window) {
     const ph = recorderStore.get().phase
     if (ph === 'recording' || ph === 'paused') { log('popout: the capture window was closed - stopping and keeping the recording'); clearInterval(watch); void stopRecording(); return }
     if (ph === 'stopping' || ph === 'review') return
-    if (ph === 'starting' || ph === 'countdown' || ph === 'region' || ph === 'armed') cancelRecording()
-    toast('The capture window was closed - nothing was recorded.', 'info')
+    if (ph === 'starting' || ph === 'countdown' || ph === 'region' || ph === 'armed') stoppedBeforeStart('the capture window was closed')
+    else toast('The capture window was closed - nothing was recorded.', 'info')
     reset()
   }, 500)
 }

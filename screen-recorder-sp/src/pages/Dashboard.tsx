@@ -6,6 +6,7 @@ import { applyPreset, PRESETS } from '../lib/presets'
 import { go, openRecording, openRequest } from '../lib/ui'
 import { locationStore } from '../services/location'
 import { cloudAvailable } from '../services/sp'
+import { useSpBroken } from '../services/connector'
 import { libraryStore, userStore } from '../services/library'
 import { canScreen } from '../services/recorder'
 import { Icon, type IconName } from '../components/Icon'
@@ -87,6 +88,7 @@ function Rhythm({ dates, minutes }: { dates: string[]; minutes: number }) {
 }
 
 export function Dashboard() {
+  const spBroken = useSpBroken()
   const lib = useStore(libraryStore)
   const user = useStore(userStore)
   const brand = useStore(brandStore)
@@ -139,7 +141,7 @@ export function Dashboard() {
         <div className="hero-text">
           {(brand.logo || brand.packaged.orgName) && <div className="hero-brand"><BrandLogo size={30} /><span>{fullName()}</span></div>}
           <h1>{hello}{first ? `, ${first}` : ''}</h1>
-          <p>{canScreen ? 'Record your screen in one click.' : 'Watch, share and verify your screen recordings here - recording itself needs a computer.'} {cloudAvailable ? (loc.loc ? <>Every recording is saved to <b>{loc.loc.siteTitle || 'SharePoint'}</b> as a permanent, verifiable record.</> : 'Every recording is saved to SharePoint as a permanent, verifiable record.') : 'Recordings are kept on this device (Local mode).'}</p>
+          <p>{canScreen ? 'Record your screen in one click.' : 'Watch, share and verify your screen recordings here - recording itself needs a computer.'} {spBroken ? 'SharePoint is not usable in this app yet, so recordings are kept on this device for now.' : cloudAvailable ? (loc.loc ? <>Every recording is saved to <b>{loc.loc.siteTitle || 'SharePoint'}</b> as a permanent, verifiable record.</> : 'Every recording is saved to SharePoint as a permanent, verifiable record.') : 'Recordings are kept on this device (Local mode).'}</p>
           <div className="hero-actions">
             {canScreen
               ? <button className="btn primary xl hero-cta" onClick={() => go('record')}><span className="rec-dot" />New recording</button>

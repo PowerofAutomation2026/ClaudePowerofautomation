@@ -72,7 +72,7 @@ export default function CaptureApp({ p }: { p: CapturePayload }) {
           <ul className="capture-facts">
             <li><Icon name="mic" size={15} />Microphone {p.micOn ? 'on' : 'off'}</li>
             <li><Icon name="speaker" size={15} />System audio {p.systemAudio ? 'on (tick "Share audio")' : 'off'}</li>
-            {p.region && <li><Icon name="crop" size={15} />You choose the area first</li>}
+            {p.region && <li><Icon name="crop" size={15} />Area tool ready (the whole screen is recorded until you draw an area)</li>}
             {p.startAt && p.startAt > Date.now() && <li><Icon name="timer" size={15} />Starts at {new Date(p.startAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</li>}
             {p.watermark && <li><Icon name="shield" size={15} />Watermark</li>}
           </ul>

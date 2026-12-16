@@ -15,7 +15,7 @@ import { displayUser, libraryStore, saveNewRecording, uploadRecording, userStore
 import { locationStore, retentionLabel } from '../services/location'
 import { cancelPopout, dismissPopout, focusPopout, popoutCommand, popoutStore, startPopout } from '../services/popout'
 import { cloudAvailable } from '../services/sp'
-import { useSpBroken } from '../services/connector'
+import { spBroken, useSpBroken } from '../services/connector'
 import { frameStrip, trimVideo, type TrimJob } from '../services/trim'
 import {
   addBookmark, cancelRecording, canMic, canScreen, captionStore, clearRecError, clearResult, consentNudge, consentStore, lastNudgeAt, devicesStore, editBookmark, getMicLevel, importVideo, isMobile,
@@ -172,14 +172,6 @@ function Setup() {
     <div className="studio">
       <div className="studio-main">
         <RequestBanner />
-        <RecordFor />
-        <div className="preset-row" role="radiogroup" aria-label="Recording presets">
-          {PRESETS.map((p) => (
-            <button key={p.id} type="button" role="radio" aria-checked={o.preset === p.id} data-testid={`preset-${p.id}`} className={`preset card${o.preset === p.id ? ' on' : ''}`} onClick={() => applyPreset(o.preset === p.id ? '' : p.id)}>
-              <span className="preset-ic"><Icon name={p.icon} size={20} /></span><span><b>{p.label}</b><small>{p.hint}</small></span>
-            </button>
-          ))}
-        </div>
         <div className="stage card">
           <div className="mock-screen" aria-hidden="true">
             <div className="mock-bar"><i /><i /><i /><b /></div>
@@ -192,7 +184,7 @@ function Setup() {
             <span className="pill">{preset ? preset.label : 'Screen'}</span>
             <span className="pill">{q.label} · {q.hint}</span>
             <span className="pill">≈ {estMb.toFixed(0)} MB / min</span>
-            {o.region && <span className="pill">Area first</span>}
+            {o.region && <span className="pill">Area tool ready</span>}
             {startAt > 0 && <span className="pill">Starts {new Date(startAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
           </div>
         </div>
@@ -261,10 +253,21 @@ function Setup() {
             ))}
           </div>
         </div>
-        <Switch label="Choose the area first" hint="After you share the screen, drag a rectangle - only that part is recorded." checked={o.region} onChange={(v) => setO({ region: v })} />
 
         <details className="more" data-testid="setup-more">
           <summary><Icon name="settings" size={15} />More options</summary>
+          <div className="field">
+            <span className="label">Presets</span>
+            <div className="preset-row stacked" role="radiogroup" aria-label="Recording presets">
+              {PRESETS.map((p) => (
+                <button key={p.id} type="button" role="radio" aria-checked={o.preset === p.id} data-testid={`preset-${p.id}`} className={`preset card${o.preset === p.id ? ' on' : ''}`} onClick={() => applyPreset(o.preset === p.id ? '' : p.id)}>
+                  <span className="preset-ic"><Icon name={p.icon} size={18} /></span><span><b>{p.label}</b><small>{p.hint}</small></span>
+                </button>
+              ))}
+            </div>
+          </div>
+          <Switch label="Have the area tool ready" hint="Recording always starts with the whole screen. While it runs, drag a rectangle on the picture to record only that part." checked={o.region} onChange={(v) => setO({ region: v })} />
+          <RecordFor />
           <div className="field inline">
             <label htmlFor="when">Scheduled start</label>
             <span className="row gap6"><input id="when" className="input" type="time" value={when} onChange={(e) => setWhen(e.target.value)} />{when && <button className="link" onClick={() => setWhen('')}>Clear</button>}</span>
@@ -612,7 +615,7 @@ function Review({ result }: { result: RecResult }) {
           <Icon name={toCloud && !tooBig ? 'cloudUp' : 'check'} size={22} />{saving ? 'Saving…' : toCloud && !tooBig ? 'Save to SharePoint' : 'Save'}
         </button>
         <p className="permanent" data-testid="permanent-note"><Icon name="lock" size={15} /><span>After saving, this recording becomes a permanent record and can't be changed or deleted from the app.</span></p>
-        <p className="hint">{toCloud ? (tooBig ? `This recording is ${fmtSize(result.blob.size)} - over the ${s.maxUploadMb} MB limit, so it stays on this device.` : <>Goes to <b>{loc.loc!.siteTitle || 'SharePoint'}</b> › {loc.loc!.library}, in your own folder.</>) : cloudAvailable ? 'You will be asked where to save first.' : 'Local mode: saved in this browser on this device.'}</p>
+        <p className="hint">{toCloud ? (tooBig ? `This recording is ${fmtSize(result.blob.size)} - over the ${s.maxUploadMb} MB limit, so it stays on this device.` : <>Goes to <b>{loc.loc!.siteTitle || 'SharePoint'}</b> › {loc.loc!.library}, in your own folder.</>) : cloudAvailable ? 'You will be asked where to save first.' : spBroken() ? 'SharePoint is not usable in this app yet: saved in this browser on this device.' : 'Local mode: saved in this browser on this device.'}</p>
 
         <details className="more" data-testid="review-more">
           <summary><Icon name="settings" size={15} />More options</summary>

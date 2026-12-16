@@ -283,6 +283,7 @@ interface Session {
   audioCtx: AudioContext | null
   audioTrack: MediaStreamTrack | null
   micGain: GainNode | null
+  audioDest: MediaStreamAudioDestinationNode | null
   canvas: HTMLCanvasElement | null
   canvasTrack: MediaStreamTrack | null
   screenEl: HTMLVideoElement | null
@@ -694,7 +695,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
   stopPreview()
   const watermark = engineOverrides.watermarkName !== undefined ? engineOverrides.watermarkName : st.watermark ? watermarkText(displayUser().name) : null
   const s: Session = {
-    host: start.host ?? null, screen: null, mic: null, audioCtx: null, audioTrack: null, micGain: null, canvas: null, canvasTrack: null, screenEl: null,
+    host: start.host ?? null, screen: null, mic: null, audioCtx: null, audioTrack: null, micGain: null, audioDest: null, canvas: null, canvasTrack: null, screenEl: null,
     output: null, recorder: null, plans: [], attempt: 0, chunks: [], bytes: 0, total: 0, mime: '', ticker: null, watch: 0, acc: 0, segStart: 0, cancelled: false, finalized: false, width: q.w, height: q.h, ticks: 0, frames: 0,
     strokes: [], bookmarks: [], transcript: [], stopSpeech: null, watermark, bps: q.bps,
     parts: [], restarts: 0, stopRequested: false, laser: [], card: null, intro: o.introCard, outro: o.outroCard, outroStart: 0,
@@ -723,9 +724,38 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
     if (err.popout && policyAllows('display-capture') !== true && /polic|disallowed|not allowed by the user agent/i.test(String((e as Error)?.message))) screenBlockedStore.set(true)
     fail(s, err); return
   }
+  // The user pressed "Stop sharing" in the browser bar or closed the pop-out. Attached at once, so that it is also
+  // noticed while the microphone prompt is open or the first frame is awaited.
+  s.screen.getVideoTracks()[0]?.addEventListener('ended', () => {
+    if (session !== s) return
+    log('rec: Screen sharing track ended')
+    const p = recorderStore.get().phase
+    if (p === 'recording' || p === 'paused') { toast('Screen sharing ended - recording stopped and kept.', 'info'); void stopRecording() }
+    else if (p === 'starting' || p === 'countdown' || p === 'region' || p === 'armed') stoppedBeforeStart('sharing stopped')
+  })
+  // The microphone must never hold the recording back: an unanswered permission prompt is waited for 6 s at most,
+  // then recording starts and the microphone joins as soon as it is allowed.
+  let micPending = false
   if (o.micOn && canMic) {
-    try { s.mic = await getMic(o.micId); log('rec: microphone granted') }
-    catch (e) { const f = friendly(e, 'microphone'); toast(`Recording without microphone - ${f.title.toLowerCase()}. ${f.message}`, 'err') }
+    const micFail = (e: unknown) => { const f = friendly(e, 'microphone'); toast(`Recording without microphone - ${f.title.toLowerCase()}. ${f.message}`, 'err') }
+    const asked = getMic(o.micId)
+    const first = await Promise.race([asked.then((m) => ({ m }), (e: unknown) => ({ e })), new Promise<null>((r) => setTimeout(() => r(null), 6000))])
+    if (first === null) {
+      micPending = true
+      log('rec: the microphone prompt was not answered within 6 s - starting without waiting for it')
+      toast('Recording starts without waiting for the microphone. Allow the microphone prompt to add your voice.', 'info')
+      asked.then((m) => {
+        if (session !== s || s.finalized || s.cancelled || !s.audioCtx || !s.audioDest) { m.getTracks().forEach((t) => t.stop()); return }
+        s.mic = m
+        const src = s.audioCtx.createMediaStreamSource(m)
+        s.micGain = s.audioCtx.createGain()
+        src.connect(s.micGain).connect(s.audioDest)
+        attachMeter(m, s.audioCtx, src)
+        set({ hasMic: true })
+        log('rec: microphone joined the running recording')
+      }, (e: unknown) => { if (session === s && !s.finalized) micFail(e) })
+    } else if ('m' in first) { s.mic = first.m; log('rec: microphone granted') }
+    else micFail(first.e)
   }
   if (s.cancelled) { teardown(s); return }
   void refreshDevices()
@@ -733,10 +763,10 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
   try {
     // 2. audio: mic (+ meter, + live mute) and system/tab audio mixed into one track
     const sysAudio = s.screen.getAudioTracks().length ? s.screen : null
-    if (s.mic || sysAudio) {
+    if (s.mic || sysAudio || micPending) {
       const ac = (s.audioCtx = new AudioContext())
       if (ac.state === 'suspended') await ac.resume().catch(() => undefined)
-      const dest = ac.createMediaStreamDestination()
+      const dest = (s.audioDest = ac.createMediaStreamDestination())
       if (s.mic) {
         const src = ac.createMediaStreamSource(s.mic)
         s.micGain = ac.createGain()
@@ -765,14 +795,6 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
     if (!s.plans.length) s.plans = [{ mime: '' }]
     ensureCanvas(s, q.w, q.h)
 
-    // The user pressed "Stop sharing" in the browser bar or closed the pop-out.
-    s.screen.getVideoTracks()[0]?.addEventListener('ended', () => {
-      if (session !== s) return
-      log('rec: Screen sharing track ended')
-      const p = recorderStore.get().phase
-      if (p === 'recording' || p === 'paused') { toast('Screen sharing ended - recording stopped and kept.', 'info'); void stopRecording() }
-      else if (p === 'starting' || p === 'countdown' || p === 'region' || p === 'armed') cancelRecording()
-    })
 
     // 4. one ticker drives compositing, the timer, the health meter, auto-pause, the auto-stop and the thumbnail - also in background tabs
     s.ticker = makeTicker(30, () => {
@@ -809,17 +831,14 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
     set({ monitor: new MediaStream([s.canvasTrack!]), hasMic: !!s.mic })
 
     // 5. optional waits: choose the area first, scheduled start, countdown
-    const wait = (phase: 'region' | 'armed', until = 0) => new Promise<boolean>((resolve) => {
+    const wait = (phase: 'armed', until = 0) => new Promise<boolean>((resolve) => {
       let timer = 0
       s.proceed = (go) => { clearInterval(timer); s.proceed = null; resolve(go) }
       set({ phase, startAt: until })
       if (until) timer = window.setInterval(() => { if (Date.now() >= until) s.proceed?.(true); else set({ count: Math.ceil((until - Date.now()) / 1000) }) }, 250)
     })
-    if (o.region) {
-      fxStore.set((f) => ({ ...f, pick: 'region' }))
-      if (!(await wait('region')) || s.cancelled || session !== s) return
-      fxStore.set((f) => ({ ...f, pick: 'off' }))
-    }
+    // "Area" NEVER holds the recording back (v2.0.0 waited here for a rectangle; a user who did not draw one and then
+    // pressed "Stop sharing" ended with nothing). The whole screen is recorded from the start; the area tool is simply ready.
     if (start.startAt && start.startAt > Date.now() + 1500) {
       set({ count: Math.ceil((start.startAt - Date.now()) / 1000) })
       if (!(await wait('armed', start.startAt)) || s.cancelled || session !== s) return
@@ -833,10 +852,12 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
     }
 
     // 6. record
+    if (s.screen.getVideoTracks()[0]?.readyState === 'ended') { stoppedBeforeStart('sharing stopped'); return }
     beginRecorder(s, 0)
     s.segStart = performance.now()
     log(`rec: recording (ticker: ${s.ticker.kind()})`)
     set({ phase: 'recording', count: 0, startAt: 0 })
+    if (o.region) { fxStore.set((f) => ({ ...f, pick: 'region' })); log('rec: area tool ready (recording the whole screen until an area is drawn)') }
     if (o.captions && speechSupported && s.mic) {
       let warned = false
       s.stopSpeech = startSpeech(
@@ -960,6 +981,16 @@ export async function stopRecording(): Promise<void> {
       window.setTimeout(() => { if (!s.finalized) { log('rec: no stop event after 5 s - finishing with what arrived'); void finalize(s) } }, 5000)
     } else void finalize(s)
   } catch { void finalize(s) }
+}
+
+/** Sharing ended (or the capture window closed) before the recorder began: say so - never end silently. */
+export function stoppedBeforeStart(why: string) {
+  const s = session
+  const ph = recorderStore.get().phase
+  if (!s || s.cancelled) return
+  s.cancelled = true
+  const waiting = ph === 'armed' ? ' It was still waiting for the scheduled start time.' : ph === 'countdown' ? ' The countdown had not finished yet.' : ''
+  fail(s, { iframe: false, title: 'Nothing was recorded', message: `Nothing was recorded because sharing stopped before recording began (${why}).${waiting} Press Start again, choose the screen and keep sharing until you press Stop.` })
 }
 
 /** Abort while starting / counting down (nothing is kept). */
