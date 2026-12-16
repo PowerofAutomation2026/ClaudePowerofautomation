@@ -210,8 +210,42 @@ function brandTitle(): Plugin {
   }
 }
 
+/**
+ * Which connections does power.config.json attach to the app, and under which data-source names? Read at build time so
+ * the app can tell "no connectors" (Local mode) from "SharePoint is attached but its actions were not generated".
+ * Only connector ids and data-source names are taken - no ids of connections, environments or the app.
+ */
+function appConnections(): { api: string; names: string[] }[] {
+  try {
+    const text = readFileSync(new URL('./power.config.json', import.meta.url), 'utf8').replace(/^﻿/, '')
+    const out = new Map<string, Set<string>>()
+    const names = (v: unknown, into: Set<string>, depth = 0) => {
+      if (depth > 4 || v == null) return
+      if (typeof v === 'string') { if (v && v.length < 120 && !/^\/providers\//.test(v)) into.add(v) }
+      else if (Array.isArray(v)) v.forEach((x) => names(typeof x === 'object' && x ? ((x as any).name ?? (x as any).dataSourceName ?? (x as any).displayName) : x, into, depth + 1))
+      else if (typeof v === 'object') Object.keys(v as object).forEach((k) => into.add(k))
+    }
+    const walk = (v: unknown, depth = 0) => {
+      if (!v || typeof v !== 'object' || depth > 8) return
+      if (!Array.isArray(v)) {
+        const o = v as Record<string, unknown>
+        const api = Object.values(o).map((x) => (typeof x === 'string' ? /shared_[a-z0-9_]+/i.exec(x)?.[0] : undefined)).find(Boolean)
+        if (api) {
+          const set = out.get(api.toLowerCase()) ?? new Set<string>()
+          for (const [k, x] of Object.entries(o)) if (/^(dataSources?|dataSourceNames?|tables?)$/i.test(k)) names(x, set)
+          out.set(api.toLowerCase(), set)
+        }
+      }
+      Object.values(v as object).forEach((x) => walk(x, depth + 1))
+    }
+    walk(JSON.parse(text))
+    for (const m of text.matchAll(/shared_[a-z0-9_]+/gi)) if (!out.has(m[0].toLowerCase())) out.set(m[0].toLowerCase(), new Set())
+    return [...out].map(([api, set]) => ({ api, names: [...set] }))
+  } catch { return [] }     // no power.config.json: a plain dev build
+}
+
 export default defineConfig({
-  define: { __VERSION__: JSON.stringify(pkg.version), __BUILD__: JSON.stringify(`v${pkg.version} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`) },
+  define: { __CONNECTIONS__: JSON.stringify(appConnections()), __VERSION__: JSON.stringify(pkg.version), __BUILD__: JSON.stringify(`v${pkg.version} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`) },
   base: './',
   plugins: [react(), fakeCloud(), brandTitle()],
   server: { host: '127.0.0.1', port: 3000 },

@@ -50,6 +50,11 @@ const set = (p: Partial<RecorderState>) => recorderStore.set((s) => ({ ...s, ...
 
 /** Consent tick for the "Require recording consent" setting (per session, reset after each recording). */
 export const consentStore = createStore(false)
+/** Counts attempts to start without the consent tick: the Record page shakes and highlights the consent box on every change. */
+export const consentNudge = createStore(0)
+let nudgedAt = 0
+export const lastNudgeAt = () => nudgedAt
+export const nudgeConsent = () => { nudgedAt = Date.now(); consentNudge.set((n) => n + 1) }
 /** Live captions: the line being spoken and the finished lines so far. */
 export const captionStore = createStore<{ interim: string; lines: TranscriptLine[] }>({ interim: '', lines: [] })
 /** Drawing tools for the composited picture. */
@@ -680,7 +685,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
   if ((ph !== 'idle' && !(ph === 'popout' && start.host)) || session) return
   const o = optionsStore.get()
   const st = settingsStore.get()
-  if (st.requireConsent && !consentStore.get()) { toast('Tick the recording-consent box first.', 'info'); return }
+  if (st.requireConsent && !consentStore.get()) { nudgeConsent(); return }
   if (!canScreen) {
     set({ error: { iframe: false, title: 'Screen recording needs a computer', message: 'This device or browser cannot share its screen. Open the app in Microsoft Edge or Chrome on a Windows PC or a Mac to record. Your library and the player work here.' } })
     return

@@ -39,8 +39,19 @@ export function fakeInfo(variant: string): Record<string, any> {
     PatchFileItem: { path: `${P}/tables/{table}/items/{id}/patchfileitem`, method: 'PATCH', parameters: [conn, ds, pth('table'), id, obj('item')] },
   }
   if (variant === 'nohttp') delete apis.HttpRequest
+  // ---- shapes a real `add-data-source` may produce (see connector.ts) ----
+  let spEntry: Record<string, any> = { sharepointonline: { apis } }
+  if (variant === 'noapis') spEntry = { sharepointonline: { tableId: '', version: '', apis: {} } }                      // connector entry without actions
+  if (variant === 'tabular') spEntry = { Documents: { tableId: '5b2f1c1e-0000-4000-8000-000000000001', version: 'v2', primaryKey: 'ID', dataSourceType: 'Connector', apis: {} } }   // list only
+  if (variant === 'tabularnocfg') spEntry = { Documents: { tableId: 'x', version: 'v2', primaryKey: 'ID', dataSourceType: 'Connector', apiId: '/providers/Microsoft.PowerApps/apis/shared_sharepointonline', apis: {} } }
+  if (variant === 'unknownname' || variant === 'nosp') spEntry = {}                                                          // nothing generated for SharePoint
+  if (variant === 'altshape') {                                                                                             // other ids, v2 paths, another name for the site parameter
+    const ren = (o: any) => ({ ...o, path: String(o.path).replace('/{connectionId}/datasets/{dataset}', '/{connectionId}/v2/datasets/{datasetName}'), parameters: o.parameters.map((p: any) => (p.name === 'dataset' ? { ...p, name: 'datasetName' } : p)) })
+    spEntry = { SharePoint: { apis: { GetDataSetsV2: apis.GetDataSets, GetAllTables: ren(apis.GetAllTables), CreateFile_V2: ren(apis.CreateFile), GetFileContentByPathV2: ren(apis.GetFileContentByPath), GetFileContent: ren(apis.GetFileContent),
+      GetFileMetadataByPath: ren(apis.GetFileMetadataByPath), GetFolderMetadataByPath: ren(apis.GetFolderMetadataByPath), ListFolder: ren(apis.ListFolder), SendHttpRequest: ren(apis.HttpRequest), DeleteFile: ren(apis.DeleteFile) } } }
+  }
   return {
-    sharepointonline: { apis },
+    ...spEntry,
     office365users: { apis: { MyProfile_V2: { path: '/{connectionId}/codeless/v1.0/me', method: 'GET', parameters: [conn, q('$select')] } } },
     office365: { apis: {
       SendEmailV2: { path: '/{connectionId}/v2/Mail', method: 'POST', parameters: [conn, { name: 'emailMessage', in: 'body', required: true }] },
@@ -50,6 +61,19 @@ export function fakeInfo(variant: string): Record<string, any> {
   }
 }
 
+/** What power.config.json would list for the variant. */
+export function fakeConnections(variant: string): { api: string; names: string[] }[] {
+  const others = [{ api: 'shared_office365users', names: ['office365users'] }, { api: 'shared_office365', names: ['office365'] }]
+  if (variant === 'nosp') return others
+  if (variant === 'tabular') return [{ api: 'shared_sharepointonline', names: ['Documents'] }, ...others]
+  if (variant === 'tabularnocfg') return []
+  if (variant === 'unknownname') return [{ api: 'shared_sharepointonline', names: [] }, ...others]      // attached, but no data source of the app uses it
+  if (variant === 'altshape') return [{ api: 'shared_sharepointonline', names: ['SharePoint'] }, ...others]
+  return [{ api: 'shared_sharepointonline', names: ['sharepointonline'] }, ...others]
+}
+/** The data-source name the simulated Power Apps host has a SharePoint connection for ('' = none). */
+export const fakeHostKey = (variant: string): string => (variant === 'tabular' || variant === 'tabularnocfg' ? 'Documents' : variant === 'altshape' ? 'SharePoint' : variant === 'unknownname' || variant === 'nosp' ? '' : 'sharepointonline')
+
 let fakeUser = 'dev'
 export const setFakeUser = (u: string) => { fakeUser = u }
 
@@ -58,7 +82,12 @@ export const setFakeUser = (u: string) => { fakeUser = u }
  * The body is put "on the wire" exactly like the SDK's connector executor does it: raw bytes only when the body
  * parameter says `format: 'binary'` and the value is a base64 string, otherwise JSON.stringify(value) as text.
  */
-export async function fakeExecute(variant: string, op: string, parameters: Record<string, unknown>, bodyParam?: { name: string; format?: string }): Promise<any> {
+export async function fakeExecute(variant: string, op: string, parameters: Record<string, unknown>, bodyParam?: { name: string; format?: string }, ds = ''): Promise<any> {
+  // like the SDK: a data-source name the host has no connection for fails before anything is sent
+  if (ds && !/office365/i.test(ds) && ds !== fakeHostKey(variant)) return { success: false, error: { code: 'CONNECTION_REFERENCE_NOT_FOUND', message: `Connection reference not found: ${ds}` } }
+  // the 'altshape' schema uses other operation ids and calls the site parameter datasetName
+  if (variant === 'altshape' && ds === 'SharePoint') op = op.replace(/^Send(?=HttpRequest)/, '').replace(/_?V\d+$/, '')
+  if (parameters.datasetName !== undefined && parameters.dataset === undefined) parameters = { ...parameters, dataset: parameters.datasetName }
   let wire: { bytesB64?: string; text?: string } | undefined
   if (bodyParam && parameters[bodyParam.name] != null && /^(CreateFile|UpdateFile)$/.test(op)) {
     const v = parameters[bodyParam.name]

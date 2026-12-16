@@ -117,6 +117,7 @@ export interface Settings {
   countdown: boolean
   theme: 'dark' | 'light'
   view: 'grid' | 'list'
+  textSize: 90 | 100 | 115 | 130    // whole-app zoom in percent
 }
 
 export type AuditAction = 'recorded' | 'saved' | 'shared' | 'settings changed' | 'downloaded' | 'device copy cleared' | 'opened' | 'verified' | 'labelled' | 'note added' | 'certificate' | 'requested' | 'storage'

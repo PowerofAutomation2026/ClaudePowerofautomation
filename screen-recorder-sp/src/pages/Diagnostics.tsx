@@ -6,7 +6,7 @@ import { useStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { useSyncExternalStore } from 'react'
 import { cloudAvailable, lastUploadCheck, restAvailable, restLog } from '../services/sp'
-import { calledOps, dataSourceNames, hasConnectors, opBindings, uploadMechanism } from '../services/connector'
+import { calledOps, connectorProblem, dataSourceNames, hasConnectors, opBindings, rawSchema, spBroken, spSummary, uploadMechanism } from '../services/connector'
 import { cloudStateInfo, userDir } from '../services/cloudstate'
 import { libraryStore, refreshLibrary, userStore } from '../services/library'
 import { locationStore, presetLibrary, presetSite, retentionLabel } from '../services/location'
@@ -51,7 +51,8 @@ export function Diagnostics() {
   const env: [string, string][] = [
     ['Build', `${__BUILD__} (version ${__VERSION__}; script ${(document.querySelector('script[type="module"][src]') as HTMLScriptElement | null)?.src.split('/').pop() ?? 'inline'})`],
     ['What\'s new / tour', `What's new ${s.seenVersion === RELEASE ? `seen for v${RELEASE}` : `NOT shown yet for v${RELEASE} (last seen: ${s.seenVersion || 'never'})`}; tour ${s.tourVersion === RELEASE ? `done for v${RELEASE}` : `NOT done yet for v${RELEASE} (last: ${s.tourVersion || (s.toured ? 'an older version' : 'never')})`}; theme ${s.theme}`],
-    ['Storage mode', lib.mode === 'cloud' ? 'SharePoint - the library is the source of truth' : lib.mode === 'setup' ? 'SharePoint connected - no place to save chosen yet' : lib.mode === 'offline' ? `SharePoint unreachable: ${lib.cloudError}` : lib.mode === 'error' ? `SharePoint problem: ${lib.cloudError}` : 'Local mode (no connectors bound)'],
+    ['Storage mode', lib.mode === 'cloud' ? 'SharePoint - the library is the source of truth' : lib.mode === 'setup' ? 'SharePoint connected - no place to save chosen yet' : lib.mode === 'offline' ? `SharePoint unreachable: ${lib.cloudError}` : lib.mode === 'error' ? `SharePoint problem: ${lib.cloudError}` : spBroken() ? 'SharePoint not usable in this app - recordings stay on this device' : 'Local mode (no connectors bound)'],
+    ['Text size', `${s.textSize}% (browser zoom x device scale: ${window.devicePixelRatio.toFixed(2)}; window ${window.innerWidth}x${window.innerHeight} CSS px)`],
     ['Storage location', loc.loc ? `${loc.loc.site} > ${loc.loc.library} (${loc.loc.libraryPath}); ${loc.detail}` : `${loc.status}: ${loc.error || loc.detail}`],
     ['Deploy preset', presetSite ? `${presetSite} > ${presetLibrary}` : `none (library name to look for: ${presetLibrary})`],
     ['Retention label', retentionLabel ? `"${retentionLabel}" - applied after each upload through the SharePoint REST call SetComplianceTag (best effort)` : 'none configured'],
@@ -88,11 +89,24 @@ export function Diagnostics() {
   ]
   const chosen = pickMime()
 
+  const prob = useStore(connectorProblem)
+  const sum = spSummary()
+  const spLines = [
+    `State: ${sum.state}${prob.unusable ? ' (UNUSABLE at run time)' : ''} - ${sum.state === 'generated' ? 'actions came from the generated schema' : sum.state === 'builtin' ? 'connection attached without actions; the app added its own action definitions' : sum.state === 'missing' ? 'no SharePoint data source found in this app' : 'no connectors at all (Local mode)'}`,
+    `Data-source names tried: ${sum.candidates.join(', ') || 'none'}; in use: ${sum.active || 'none'}`,
+    `Actions in the generated schema: ${sum.generated.join(', ') || 'none'}`,
+    `Actions added by the app: ${sum.added.join(', ') || 'none'}`,
+    `power.config.json connections: ${sum.connections.map((c) => `${c.api}${c.names.length ? ` (${c.names.join(', ')})` : ''}`).join('; ') || 'none'}`,
+    `Schema files bundled: ${sum.schemaFiles.join(', ') || 'none'}`,
+    ...(prob.detail ? [`Last problem: ${prob.detail}`] : []),
+  ]
   const copy = async () => {
     const text = [
       '=== Screen Recorder diagnostics ===', new Date().toISOString(), '',
       ...env.map(([k, v]) => `${k}: ${v}`), '',
       '--- Connector operations ---', ...ops.map((o) => `${o.bound ? 'BOUND  ' : 'MISSING'} ${o.key} (${o.connector}${o.required ? ', required' : ''}) ${o.bound ?? ''}`), '',
+      '--- SharePoint detection ---', ...spLines, '',
+      '--- dataSourcesInfo (raw, as generated) ---', ...(rawSchema.length ? rawSchema.map((d) => `${d.key}: fields [${d.fields.join(', ')}]; ops [${d.ops.join(', ') || 'none'}]`) : ['(no generated schema in this build)']), '',
       '--- Capture ---', ...caps.map((c) => `${c.label}: ${c.text ?? (c.ok === null ? 'unknown' : c.ok ? 'yes' : 'no')}`), '',
       '--- MIME types ---', ...MIME_CANDIDATES.map((m) => `${supported(m) ? 'yes' : 'no '} ${m}${m === chosen ? '  <- used (always through the fixed-size canvas)' : ''}`), '',
       '--- SharePoint REST calls ---', ...restLog, '',
@@ -144,6 +158,24 @@ export function Diagnostics() {
             <strong>Last upload check:</strong> <span data-testid="upload-check">{lastCheckText()}</span>
           </span>
         </div>
+      </section>
+
+      <section className="card" data-testid="schema-card">
+        <div className="card-head">
+          <h2><Icon name="code" />Data sources in this app</h2>
+          <span className={`badge ${sum.state === 'generated' ? 'st-cloud' : sum.state === 'builtin' ? 'st-local' : sum.state === 'missing' || prob.unusable ? 'st-failed' : 'st-local'}`} data-testid="sp-state">{prob.unusable ? 'unusable' : sum.state}</span>
+        </div>
+        <ul className="plain-list mono small" data-testid="sp-lines">{spLines.map((l, i) => <li key={i}>{l}</li>)}</ul>
+        <div className="table-wrap pad-top">
+          <table className="table compact" data-testid="raw-schema">
+            <thead><tr><th>Key in dataSourcesInfo</th><th>Fields</th><th>Operations</th></tr></thead>
+            <tbody>
+              {rawSchema.length === 0 && <tr><td colSpan={3} className="dim">No generated schema in this build.</td></tr>}
+              {rawSchema.map((d) => <tr key={d.key}><td className="mono">{d.key}</td><td className="dim mono">{d.fields.join(', ')}</td><td className="dim mono wrap-any">{d.ops.join(', ') || 'none'}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+        <p className="hint pad-top">This is exactly what the deployment generated. "Copy diagnostics" includes it.</p>
       </section>
 
       {restLog.length > 0 && (

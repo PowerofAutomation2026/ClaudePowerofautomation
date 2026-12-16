@@ -15,9 +15,10 @@ import { displayUser, libraryStore, saveNewRecording, uploadRecording, userStore
 import { locationStore, retentionLabel } from '../services/location'
 import { cancelPopout, dismissPopout, focusPopout, popoutCommand, popoutStore, startPopout } from '../services/popout'
 import { cloudAvailable } from '../services/sp'
+import { useSpBroken } from '../services/connector'
 import { frameStrip, trimVideo, type TrimJob } from '../services/trim'
 import {
-  addBookmark, cancelRecording, canMic, canScreen, captionStore, clearRecError, clearResult, consentStore, devicesStore, editBookmark, getMicLevel, importVideo, isMobile,
+  addBookmark, cancelRecording, canMic, canScreen, captionStore, clearRecError, clearResult, consentNudge, consentStore, lastNudgeAt, devicesStore, editBookmark, getMicLevel, importVideo, isMobile,
   needsPopout, openStandalone, previewStore, recorderStore, refreshDevices, replaceResult, reverifyResult, screenBlockedStore, speechSupported, startPreview, startRecording, stopPreview, stopRecording,
   toggleMic, togglePause, type RecError, type RecResult,
 } from '../services/recorder'
@@ -143,6 +144,22 @@ function Setup() {
   useEffect(() => { if (testMic && o.micOn) void startPreview(); else stopPreview() }, [testMic, o.micId, o.micOn])
 
   const blocked = s.requireConsent && !consent
+  const spBroken = useSpBroken()
+  // Start never looks disabled because of the consent box: pressing it without the tick points at the box instead.
+  const nudge = useStore(consentNudge)
+  const [nudged, setNudged] = useState(0)
+  const consentRef = useRef<HTMLLabelElement>(null)
+  const seenNudge = useRef(nudge)
+  useEffect(() => {
+    // Only a NEW attempt nudges - except right after the R shortcut brought the user to this page.
+    if (nudge === seenNudge.current && Date.now() - lastNudgeAt() > 600) return
+    seenNudge.current = nudge
+    if (!nudge) return
+    setNudged(nudge)
+    consentRef.current?.scrollIntoView({ block: 'nearest' })
+    consentRef.current?.querySelector('input')?.focus({ preventScroll: true })
+  }, [nudge])
+  const showNudge = blocked && nudged > 0
   const viaPopout = needsPopout()
   const q = QUALITY[o.quality]
   const estMb = (((q.bps + (o.micOn || o.systemAudio ? 128_000 : 0)) / 8) * 60) / 1024 / 1024
@@ -205,21 +222,22 @@ function Setup() {
           <div className="controls-left">
             {testMic && o.micOn ? <MicMeter active={pv.live} /> : o.micOn && canMic && <button className="link" onClick={() => setTestMic(true)}>Test microphone</button>}
           </div>
-          <button className="rec-btn" onClick={start} disabled={blocked || rec.phase !== 'idle'} data-testid="start-rec" aria-label={viaPopout ? 'Start screen recording in a pop-out window' : 'Start recording'}>
+          <button className="rec-btn" onClick={start} disabled={rec.phase !== 'idle'} aria-describedby={blocked ? 'consent-help' : undefined} data-needs-consent={blocked ? '1' : undefined} data-testid="start-rec" aria-label={viaPopout ? 'Start screen recording in a pop-out window' : 'Start recording'}>
             <span className="rec-btn-dot" />
             <span>{startAt ? `Share now, start at ${when}` : viaPopout ? 'Start in pop-out window' : 'Start recording'}</span>
             <kbd>R</kbd>
           </button>
           <div className="controls-right">
             {s.requireConsent ? (
-              <label className={`consent${consent ? ' ok' : ''}`}>
-                <input type="checkbox" checked={consent} onChange={(e) => consentStore.set(e.target.checked)} />
-                <span>Everyone being recorded has been informed and agrees.</span>
+              <label key={showNudge ? nudged : 0} ref={consentRef} className={`consent${consent ? ' ok' : ''}${showNudge ? ' nudge' : ''}`} data-testid="consent">
+                <input type="checkbox" checked={consent} onChange={(e) => consentStore.set(e.target.checked)} data-testid="consent-box" />
+                <span>Everyone being recorded has been informed and agrees.{showNudge && <b className="consent-hint" role="alert" data-testid="consent-hint">Tick this box to start</b>}</span>
               </label>
             ) : <span className="hint">{s.countdown ? 'A 3-2-1 countdown runs before recording starts.' : 'Recording starts immediately.'}</span>}
           </div>
         </div>
-        <p className="hint center-text">{cloudAvailable ? (loc.loc ? <>Saves to SharePoint: <b>{loc.loc.siteTitle || loc.loc.site}</b> › {loc.loc.library}</> : 'Choose where recordings are saved before you save the first one.') : 'Local mode: recordings stay in this browser on this device.'} Area, zoom, spotlight, pen and laser appear while you record.</p>
+        {blocked && <p className={`hint center-text consent-help${showNudge ? ' on' : ''}`} id="consent-help" data-testid="consent-help"><Icon name="info" size={14} /> To start, first tick <b>Everyone being recorded has been informed and agrees</b>. (This check can be turned off in Settings.)</p>}
+        <p className="hint center-text">{spBroken ? 'SharePoint is not usable in this app yet (see the notice at the top): recordings are kept in this browser on this device until it is fixed.' : cloudAvailable ? (loc.loc ? <>Saves to SharePoint: <b>{loc.loc.siteTitle || loc.loc.site}</b> › {loc.loc.library}</> : 'Choose where recordings are saved before you save the first one.') : 'Local mode: recordings stay in this browser on this device.'} Area, zoom, spotlight, pen and laser appear while you record.</p>
       </div>
 
       <aside className="studio-side card">
@@ -683,7 +701,7 @@ function Saved({ id }: { id: string }) {
           <div className="saved-check" aria-hidden="true"><Icon name="check" size={46} /></div>
           <h2>Saved on this device</h2>
           <p className="lead"><b>{r.title}</b> · {fmtDuration(r.durationMs)} · {fmtSize(r.size)}</p>
-          <p className="hint">{r.note || (cloudAvailable ? 'It goes to SharePoint as soon as a place to save is chosen.' : 'Local mode: no SharePoint connection in this app.')}</p>
+          <p className="hint">{r.note || (cloudAvailable ? 'It goes to SharePoint as soon as a place to save is chosen.' : 'Kept on this device: SharePoint is not connected to this app.')}</p>
           <div className="row gap10 center wrap">
             <button className="btn primary xl" onClick={() => { close(); openRecording(r.id); go('library') }}><Icon name="play" />Watch</button>
             <button className="btn xl" onClick={close} data-testid="record-another"><Icon name="record" />Record another</button>

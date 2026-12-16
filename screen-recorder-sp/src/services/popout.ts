@@ -22,7 +22,7 @@ import { createStore } from '../lib/store'
 import { toast } from '../lib/toast'
 import { brandColors, brandStore, fullName, onColor, watermarkText } from '../lib/brand'
 import { displayUser } from './identity'
-import { acceptResult, cancelRecording, consentStore, recorderStore, setRecorder, startRecording, stopRecording, togglePause, type RecResult } from './recorder'
+import { acceptResult, cancelRecording, consentStore, nudgeConsent, recorderStore, setRecorder, startRecording, stopRecording, togglePause, type RecResult } from './recorder'
 
 export type PopStage = 'idle' | 'opening' | 'waiting' | 'recording' | 'blocked' | 'needclick'
 export interface PopState { stage: PopStage; strategy: '' | 'A' | 'B'; phase: string; elapsedMs: number; message: string; last: string }
@@ -109,7 +109,7 @@ function payload(): CapturePayload {
 /** Opens the capture pop-out. Must be called from a click. */
 export function startPopout(startAt = 0) {
   scheduledAt = startAt
-  if (settingsStore.get().requireConsent && !consentStore.get()) { toast('Tick the recording-consent box first.', 'info'); return }
+  if (settingsStore.get().requireConsent && !consentStore.get()) { nudgeConsent(); return }
   if (popup && !isClosed(popup)) { focusPopout(); return }
   nonce = newNonce(); ready = false; gotResult = false
   const hosted = rememberedStrategy() === 'B'

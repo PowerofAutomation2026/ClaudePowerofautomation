@@ -11,6 +11,8 @@ import { userDir } from '../services/cloudstate'
 import { dropLocalCopy, libraryStore, refreshLibrary, retentionCleanup, userStore } from '../services/library'
 import { forgetLocation, locationStore, presetSite, retentionLabel } from '../services/location'
 import { cloudAvailable, restAvailable } from '../services/sp'
+import { useSpBroken } from '../services/connector'
+import { TEXT_SIZES } from '../lib/settings'
 import { Icon } from '../components/Icon'
 import { Empty, Switch } from '../components/common'
 import { BrandLogo, BrandName } from '../components/Brand'
@@ -85,6 +87,7 @@ function Branding() {
 /** Where recordings go, and the copies cached on this device. */
 function Storage() {
   const s = useStore(settingsStore)
+  const spBroken = useSpBroken()
   const lib = useStore(libraryStore)
   const loc = useStore(locationStore)
   const cached = lib.items.filter((r) => r.hasLocal && r.status === 'cloud')
@@ -105,7 +108,8 @@ function Storage() {
   return (
     <section className="card" data-testid="storage-card">
       <div className="card-head"><h2><Icon name="site" />Storage</h2><span className={`pill mode-${lib.mode}`}>{lib.mode === 'cloud' ? (lib.syncing ? 'Syncing…' : 'Saved to SharePoint') : lib.mode === 'setup' ? 'Choose where to save' : lib.mode === 'offline' ? 'SharePoint unreachable' : lib.mode === 'error' ? 'SharePoint problem' : 'Local mode'}</span></div>
-      {!cloudAvailable && <p className="note"><Icon name="info" size={15} />Local mode: the SharePoint connector is not part of this build, so recordings are kept in this browser only. Deploy with Deploy.cmd to save to SharePoint.</p>}
+      {spBroken && <p className="note err" data-testid="storage-broken"><Icon name="alert" size={15} />SharePoint is not usable in this app yet, so recordings are kept in this browser only. Run Deploy.cmd again and give it any SharePoint site when it asks - details are in the notice at the top of the page.</p>}
+      {!cloudAvailable && !spBroken && <p className="note"><Icon name="info" size={15} />Local mode: the SharePoint connector is not part of this build, so recordings are kept in this browser only. Deploy with Deploy.cmd to save to SharePoint.</p>}
       {(lib.mode === 'offline' || lib.mode === 'error') && <p className="note err"><Icon name="alert" size={15} /><span>{lib.cloudError} <button className="link" onClick={() => void refreshLibrary(true)}>Try again</button></span></p>}
       {cloudAvailable && (
         <div className="where" data-testid="where">
@@ -161,6 +165,16 @@ export function SettingsPage() {
     <div className="page">
       <div className="settings-grid">
         <Storage />
+        <section className="card" data-testid="display-card">
+          <div className="card-head"><h2><Icon name="search" />Display</h2><span className="hint">On this device</span></div>
+          <div className="field">
+            <span className="label" id="ts-label">Text size</span>
+            <div className="seg four" role="group" aria-labelledby="ts-label" data-testid="text-size">
+              {TEXT_SIZES.map((n) => <button key={n} className={s.textSize === n ? 'on' : ''} aria-pressed={s.textSize === n} onClick={() => change('textSize', n)} data-size={n}><b>{n}%</b></button>)}
+            </div>
+            <p className="hint">Makes everything in the app smaller or larger. If the whole app still looks tiny, the browser zoom is probably below 100% - press Ctrl+0 to reset it.</p>
+          </div>
+        </section>
         <section className="card">
           <div className="card-head"><h2><Icon name="shield" />Security</h2></div>
           <Switch label="Require recording consent" hint="A confirmation box must be ticked before every recording can start." checked={s.requireConsent} onChange={(v) => change('requireConsent', v)} />

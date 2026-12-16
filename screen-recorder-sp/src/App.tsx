@@ -7,6 +7,7 @@ import { settingsStore } from './lib/settings'
 import { useStore } from './lib/store'
 import { confirmStore, contextStore, go, uiStore } from './lib/ui'
 import { cloudAvailable } from './services/sp'
+import { connectorProblem, spState, spSummary, useSpBroken } from './services/connector'
 import { locationStore } from './services/location'
 import { applyUser, resolveUser } from './services/identity'
 import { displayUser, initLibrary, libraryStore, refreshLibrary, userStore } from './services/library'
@@ -148,7 +149,10 @@ export default function App() {
 
   const nav = NAV.find((n) => n.key === ui.page)!
   // After an update: What's new first (once per user and version), then the tour (once per version, also for existing users).
-  const needWizard = cloudAvailable && user.resolved && !lib.loading && (loc.status === 'needed' || loc.status === 'error')
+  const spBroken = useSpBroken()
+  const prob = useStore(connectorProblem)
+  const [bannerMore, setBannerMore] = useState(false)
+  const needWizard = cloudAvailable && !spBroken && user.resolved && !lib.loading && (loc.status === 'needed' || loc.status === 'error')
   const wizard = needWizard && !later
   // The wizard stays open on its last step ("All set") although the location is ready by then.
   const [wizOpen, setWizOpen] = useState(false)
@@ -159,8 +163,8 @@ export default function App() {
   const popLive = rec.phase === 'popout' && pop.stage === 'recording'
   const live = rec.phase === 'recording' || rec.phase === 'paused' || rec.phase === 'countdown' || rec.phase === 'starting' || rec.phase === 'region' || rec.phase === 'armed' || popLive
   const uploading = lib.items.some((r) => r.status === 'uploading')
-  const modeLabel = lib.mode === 'cloud' ? (lib.syncing || uploading ? 'Saving…' : 'SharePoint') : lib.mode === 'setup' ? 'Choose where to save' : lib.mode === 'offline' ? 'Offline' : lib.mode === 'error' ? 'SharePoint problem' : 'Local mode'
-  const modeTitle = lib.mode === 'cloud' ? `Recordings are saved to ${loc.loc ? `${loc.loc.siteTitle || loc.loc.site} > ${loc.loc.library}` : 'SharePoint'} as permanent records.${lib.lastSync ? ` Last synced ${fmtDate(lib.lastSync)}.` : ''}`
+  const modeLabel = spBroken ? 'SharePoint not usable' : lib.mode === 'cloud' ? (lib.syncing || uploading ? 'Saving…' : 'SharePoint') : lib.mode === 'setup' ? 'Choose where to save' : lib.mode === 'offline' ? 'Offline' : lib.mode === 'error' ? 'SharePoint problem' : 'Local mode'
+  const modeTitle = spBroken ? 'SharePoint is not usable in this app yet - recordings are kept on this device. See the notice below.' : lib.mode === 'cloud' ? `Recordings are saved to ${loc.loc ? `${loc.loc.siteTitle || loc.loc.site} > ${loc.loc.library}` : 'SharePoint'} as permanent records.${lib.lastSync ? ` Last synced ${fmtDate(lib.lastSync)}.` : ''}`
     : lib.mode === 'setup' ? 'No place to save has been chosen yet.'
     : lib.mode === 'offline' ? `SharePoint is not reachable - showing what is cached on this device. ${lib.cloudError}`
     : lib.mode === 'error' ? `SharePoint answered with an error - showing what is cached on this device. ${lib.cloudError}`
@@ -220,6 +224,30 @@ export default function App() {
             <div className={`avatar${user.photo ? ' photo' : ''}`} title={`Signed in as ${who.name}${who.email ? ` (${who.email})` : ''}`} aria-label={`Signed in as ${who.name}`} role="img" data-user={user.id}>{user.photo ? <img src={user.photo} alt="" /> : initials(who.name)}</div>
           </div>
         </header>
+        {spBroken && (
+          <div className="sp-banner" role="alert" data-testid="sp-banner" data-state={spState === 'missing' ? 'missing' : 'unusable'}>
+            <Icon name="alert" size={20} />
+            <div>
+              <b>{spState === 'missing' ? 'SharePoint is not connected to this app' : 'SharePoint is connected but its actions were not added to this app'}</b>
+              <p>You can still record: recordings are kept in this browser on this device and can be saved to SharePoint once this is fixed. This is not Local mode - the app was deployed without a usable SharePoint data source.</p>
+              {bannerMore && (
+                <div className="sp-fix" data-testid="sp-fix">
+                  <p><b>How to fix</b> (on the PC the app was deployed from):</p>
+                  <ol>
+                    <li>Run <code>Deploy.cmd</code> again. When it asks for a SharePoint site, paste the address of any site you can open (for example <code>https://yourtenant.sharepoint.com/sites/YourTeam</code>). The site is only used to attach SharePoint together with its actions; you still choose where recordings go inside the app.</li>
+                    <li>Or, in the app folder, run <code>pac code add-data-source -a shared_sharepointonline -c &lt;connection id&gt; -d &lt;site url&gt; -t Documents</code> (or <code>npx power-apps add-data-source</code>), then <code>npm run build</code> and <code>pac code push</code>.</li>
+                    <li>Open the app again. If this notice is still there, open Diagnostics, press <b>Copy diagnostics</b> and send it to the app owner.</li>
+                  </ol>
+                  <p className="mono dim">{prob.detail || `State: ${spSummary().state}.`} Data-source names tried: {spSummary().candidates.join(', ') || 'none'}.</p>
+                </div>
+              )}
+            </div>
+            <div className="sp-banner-actions">
+              <button className="btn sm" onClick={() => setBannerMore((v) => !v)} aria-expanded={bannerMore} data-testid="sp-banner-more">{bannerMore ? 'Hide' : 'How to fix'}</button>
+              <button className="btn sm" onClick={() => go('diagnostics')}>Diagnostics</button>
+            </div>
+          </div>
+        )}
         <main id="main" ref={mainRef} tabIndex={-1}>
           {ui.page === 'dashboard' && <Dashboard />}
           {ui.page === 'record' && <RecordPage />}

@@ -277,6 +277,111 @@ foreach ($n in $needed) {
   }
 }
 
+# ---------- 5-verify. did SharePoint arrive WITH its actions? ----------
+# A plain add can report success and still attach only the connection (no CreateFile / GetDataSets / HttpRequest in the
+# generated schema). The app copes (it carries its own definitions of these actions), but the generated ones are better,
+# so the add is repeated in the tabular form, which brings the actions along. The site asked for here is ONLY used for
+# that binding: it does not become the place recordings are stored (that is -SiteUrl / the choice inside the app).
+function Get-SchemaFiles {
+  $found = @()
+  foreach ($d in @((Join-Path $root '.power'), (Join-Path $root 'src\generated'))) {
+    if (Test-Path $d) { $found += @(Get-ChildItem -Path $d -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^dataSourcesInfo\.(ts|js)$' }) }
+  }
+  return $found
+}
+function Get-SharePointState {
+  $cfgText = Read-Config
+  $inConfig = [bool]($cfgText -and ($cfgText -match '(?i)shared_sharepointonline'))
+  $text = ''
+  $files = @(Get-SchemaFiles)
+  foreach ($f in $files) { $text += [System.IO.File]::ReadAllText($f.FullName) + "`n" }
+  $ops = @()
+  foreach ($o in @('CreateFile','GetDataSets','HttpRequest','GetFileContentByPath','GetFileContent','GetFileMetadataByPath','ListFolder','GetAllTables')) {
+    if ($text -match ('(?i)\b' + $o + '(V\d+)?\b')) { $ops += $o }
+  }
+  $mentions = [bool]($text -match '(?i)sharepoint')
+  $complete = ($ops -contains 'CreateFile') -and (($ops -contains 'GetDataSets') -or ($ops -contains 'HttpRequest'))
+  return New-Object PSObject -Property @{ InConfig = $inConfig; Files = $files; Ops = $ops; Mentions = $mentions; Complete = $complete }
+}
+function Show-SharePointState($st) {
+  if ($st.Files.Count -gt 0) { foreach ($f in $st.Files) { Write-Host "    schema file: $($f.FullName.Substring($root.Length + 1)) ($($f.Length) bytes)" -ForegroundColor Gray } }
+  else { Write-Host '    schema file: none generated (no dataSourcesInfo.ts under .power or src\generated)' -ForegroundColor Gray }
+  if ($st.InConfig) { Write-Host '    power.config.json: lists shared_sharepointonline' -ForegroundColor Gray } else { Write-Host '    power.config.json: does NOT list shared_sharepointonline' -ForegroundColor Yellow }
+  if ($st.Ops.Count -gt 0) { Write-Host "    SharePoint actions in the schema: $($st.Ops -join ', ')" -ForegroundColor Gray } else { Write-Host '    SharePoint actions in the schema: none' -ForegroundColor Yellow }
+}
+function Add-SharePointTabular($connId, $site, $table) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  $o = (& pac code add-data-source -a shared_sharepointonline -c $connId -d $site -t $table 2>&1) | Out-String
+  $c = $LASTEXITCODE
+  $ErrorActionPreference = $prev
+  if ($c -eq 0 -or $o -match '(?i)already') { Ok "SharePoint added in tabular form ($site > $table)"; return $true }
+  Warn "Tabular add with '$table' did not work: $($o.Trim())"
+  return $false
+}
+$script:SpSummary = $null
+$spNeed = $needed | Where-Object { $_.Apis -contains 'shared_sharepointonline' } | Select-Object -First 1
+$spConn = $null
+if ($spNeed -and -not $spNeed.Skipped) { $spConn = Find-Connection $spNeed $connsNow }
+if ($spConn) {
+  Step 'Checking that SharePoint came with its actions'
+  $spState = Get-SharePointState
+  Show-SharePointState $spState
+  if (-not $spState.Complete) {
+    Warn 'SharePoint is attached, but its file actions are not in the generated schema. Adding it again in the tabular form.'
+    $bindSite = $SiteUrl
+    if (-not $bindSite) {
+      Write-Host ''
+      Write-Host '    One more question, only to attach SharePoint properly: the address of ANY SharePoint site you can open,' -ForegroundColor Yellow
+      Write-Host '    for example https://yourtenant.sharepoint.com/sites/YourTeam. It is NOT where recordings are stored -' -ForegroundColor Yellow
+      Write-Host '    you still choose that inside the app. Press Enter to skip.' -ForegroundColor Yellow
+      $bindSite = Read-Host 'Any SharePoint site URL (binding only)'
+      $bindSite = "$bindSite".Trim().Trim('"').Trim("'")
+      if ($bindSite) {
+        if ($bindSite -notmatch '^(?i)https://') { $bindSite = 'https://' + ($bindSite -replace '^(?i)http://','') }
+        if ($bindSite -match '^(?i)(https://[a-z0-9.\-]+)(/(?:sites|teams)/[^/?#]+)?') { $bindSite = [System.Uri]::UnescapeDataString($Matches[1] + $Matches[2]) }
+        else { Warn "'$bindSite' does not look like a SharePoint site address - skipping the tabular add."; $bindSite = '' }
+      }
+    }
+    if ($bindSite) {
+      $tables = @()
+      if ($SiteUrl) { $tables += $LibraryName }
+      $tables += @('Documents', 'Shared Documents')
+      $done = $false
+      foreach ($t in ($tables | Select-Object -Unique)) { if (-not $done) { $done = Add-SharePointTabular $spConn.Id $bindSite $t } }
+      if (-not $done) {
+        $t2 = Read-Host "Name of any document library on that site (press Enter to skip)"
+        if ("$t2".Trim()) { $done = Add-SharePointTabular $spConn.Id $bindSite "$t2".Trim() }
+      }
+    }
+    $spState = Get-SharePointState
+    if (-not $spState.Complete) {
+      # Newer toolchains ship an npm CLI ("npx power-apps add-data-source"). Use it only when it is already installed.
+      $npmCli = Join-Path $root 'node_modules\.bin\power-apps.cmd'
+      if (Test-Path $npmCli) {
+        Warn 'Trying the npm power-apps CLI as well.'
+        $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+        $o3 = (& $npmCli add-data-source -a shared_sharepointonline -c $spConn.Id 2>&1) | Out-String
+        $ErrorActionPreference = $prev
+        Write-Host "    $($o3.Trim())" -ForegroundColor Gray
+        $spState = Get-SharePointState
+      }
+    }
+    Write-Host '    After the retry:' -ForegroundColor Gray
+    Show-SharePointState $spState
+  }
+  if ($spState.Complete) { Ok "SharePoint is bound with its actions: $($spState.Ops -join ', ')" }
+  elseif ($spState.InConfig) {
+    Warn 'SharePoint is attached WITHOUT generated actions. The app then uses its own built-in definitions of the SharePoint'
+    Warn 'actions (shown as "builtin" under Diagnostics). If the app shows "SharePoint is connected but its actions were not'
+    Warn 'added to this app", run this script again and give a site address at the question above.'
+  }
+  else {
+    Warn 'SharePoint did NOT end up in power.config.json - the app will say "SharePoint is not connected to this app".'
+    Warn 'Run this script again; if it repeats, send us power.config.json, the .power folder listing and "pac --version".'
+  }
+  $script:SpSummary = $spState
+}
+
 # ---------- 5a. storage preset (baked into the build) ----------
 Step 'Writing the storage preset'
 $storagePath = Join-Path $root 'src\config\storage.json'
@@ -450,6 +555,11 @@ if ($SiteUrl) {
 } else {
   Write-Host 'Storage: on first start the app looks for a "Screen Recordings" library, or a 3-step setup lets the user pick a site.' -ForegroundColor Gray
 }
+if ($script:SpSummary) {
+  if ($script:SpSummary.Complete) { Write-Host "SharePoint: bound with its actions ($($script:SpSummary.Ops -join ', '))." -ForegroundColor Gray }
+  elseif ($script:SpSummary.InConfig) { Write-Host 'SharePoint: attached without generated actions - the app uses its built-in action definitions. Check Diagnostics in the app.' -ForegroundColor Yellow }
+  else { Write-Host 'SharePoint: NOT attached to the app - recordings will stay on the device. Run this script again.' -ForegroundColor Yellow }
+} else { Write-Host 'SharePoint: skipped - the app runs in Local mode (recordings stay on the device).' -ForegroundColor Yellow }
 Write-Host 'Compliance: the app can only ADD files - it has no delete, edit or rename. Real enforcement belongs in SharePoint:' -ForegroundColor Gray
 Write-Host '            give users add-only rights on the library and apply a Purview retention policy or label to it.' -ForegroundColor Gray
 Write-Host 'Phones and tablets: library and player work; screen recording needs a computer.' -ForegroundColor Gray
