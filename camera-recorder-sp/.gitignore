@@ -1,0 +1,6 @@
+node_modules
+dist
+.deploy-logs
+dist-zip
+.power
+.deploy-state
