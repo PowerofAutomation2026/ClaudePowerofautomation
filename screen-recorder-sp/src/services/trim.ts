@@ -150,7 +150,8 @@ export async function joinVideos(blobs: Blob[], bps: number): Promise<Trimmed> {
       const at = dest.stream.getAudioTracks()[0]
       if (at) tracks.push(at)
     } catch (e) { opened.forEach((o) => { o.v.muted = true }); log(`join: audio could not be routed (${String(e)})`) }
-    const mime = MIME_CANDIDATES.slice().reverse().find((m) => { try { return /codecs/.test(m) && MediaRecorder.isTypeSupported(m) } catch { return false } }) ?? ''
+    // VP8 first: the joined file stays WebM like every other recording, and VP8 encodes fastest for a re-record.
+    const mime = ['video/webm;codecs=vp8,opus', ...MIME_CANDIDATES].find((m) => { try { return MediaRecorder.isTypeSupported(m) } catch { return false } }) ?? ''
     const rec = new MediaRecorder(new MediaStream(tracks), { ...(mime ? { mimeType: mime } : {}), videoBitsPerSecond: bps, audioBitsPerSecond: 128_000 })
     const chunks: Blob[] = []
     rec.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }

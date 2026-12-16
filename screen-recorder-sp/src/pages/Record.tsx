@@ -561,8 +561,9 @@ function Review({ result }: { result: RecResult }) {
             <div className="alert-body">
               <b>The browser could not check this recording</b>
               <p>{fmtSize(result.blob.size)} were recorded and nothing has been thrown away, but the preview could not confirm that the file plays here. You can save it anyway, or download the raw file and open it in another player.</p>
-              <div className="row gap6">
-                <button className="btn sm" onClick={() => downloadBlob(result.blob, `${safeFileName(meta.title)} (raw).${result.ext}`)}><Icon name="download" size={14} />Download raw file</button>
+              <div className="row gap6 wrap">
+                <button className="btn sm primary" onClick={() => void save()} disabled={saving || !!trim} data-testid="save-anyway"><Icon name="cloudUp" size={14} />Save anyway</button>
+                <button className="btn sm" data-testid="download-raw" onClick={() => downloadBlob(result.blob, `${safeFileName(meta.title)} (raw).${result.ext}`)}><Icon name="download" size={14} />Download raw file</button>
                 <button className="btn sm" onClick={() => void reverifyResult().then((ok) => toast(ok ? 'The recording plays - verified.' : 'Still not verifiable in this window.', ok ? 'ok' : 'info'))}><Icon name="refresh" size={14} />Check again</button>
               </div>
               {result.detail && <p className="hint">{result.detail}</p>}
@@ -655,7 +656,7 @@ function Saved({ id }: { id: string }) {
           <div className="saved-facts">
             <span className="badge ok"><Icon name="shield" size={13} />{r.cloud?.verified === 'sha256' ? 'Verified byte for byte' : 'Size verified'}</span>
             <span className="badge"><Icon name="lock" size={13} />Permanent record</span>
-            {r.cloud?.label && <span className={`badge${r.cloud.labelState === 'applied' ? ' ok' : ' warn'}`} title={r.cloud.labelNote}><Icon name="tag" size={13} />{r.cloud.labelState === 'applied' ? `Label: ${r.cloud.label}` : `Label "${r.cloud.label}" not applied`}</span>}
+            {r.cloud?.label && <span className={`badge${r.cloud.labelState === 'applied' ? ' ok' : ' warn'}`} title={r.cloud.labelNote} data-testid="label-badge"><Icon name="tag" size={13} />{r.cloud.labelState === 'applied' ? `Label: ${r.cloud.label}` : `Label "${r.cloud.label}" not applied`}</span>}
             <span className="badge mono" title={r.sha256}>SHA-256 {shortHash(r.sha256)}</span>
           </div>
           <div className="row gap10 center wrap">

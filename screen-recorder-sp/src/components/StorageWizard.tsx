@@ -15,7 +15,7 @@ import { Icon } from './Icon'
 
 const errText = (e: unknown) => String((e as Error)?.message ?? e)
 
-export function StorageWizard({ onLater }: { onLater: () => void }) {
+export function StorageWizard({ onLater, onDone }: { onLater: () => void; onDone: () => void }) {
   const loc = useStore(locationStore)
   const user = useStore(userStore)
   const who = user.upn || user.name || user.id
@@ -154,7 +154,7 @@ export function StorageWizard({ onLater }: { onLater: () => void }) {
           <div className="wiz-body center-text">
             <div className="saved-check" aria-hidden="true"><Icon name="check" size={46} /></div>
             <p className="lead">Recordings are saved to <b>{done.siteTitle || done.site}</b> › <b>{done.library}</b>.<br />You can change this later in Settings › Storage.</p>
-            <div className="row center"><button className="btn primary xl" autoFocus data-testid="wiz-done" onClick={() => void initLibrary()}>Start recording</button></div>
+            <div className="row center"><button className="btn primary xl" autoFocus data-testid="wiz-done" onClick={() => { onDone(); void initLibrary() }}>Start recording</button></div>
           </div>
         )}
       </div>
