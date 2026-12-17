@@ -260,6 +260,7 @@ export function PlayerModal({ id }: { id: string }) {
                   <div><dt>Title</dt><dd>{r.title}</dd></div>
                   {r.description && <div><dt>Description</dt><dd>{r.description}</dd></div>}
                   <div><dt>Category</dt><dd>{r.category}</dd></div>
+                  {r.mode && <div><dt>Mode</dt><dd>{r.mode === 'social' ? 'Social media' : 'Testimonial'}</dd></div>}
                   {r.tags.length > 0 && <div><dt>Tags</dt><dd><span className="tags">{r.tags.map((t) => <span key={t} className="chip mini">{t}</span>)}</span></dd></div>}
                   {r.collection && <div><dt>Collection</dt><dd>{r.collection}</dd></div>}
                   <div><dt>Recorded by</dt><dd>{r.owner.name || r.ownerUpn}</dd></div>

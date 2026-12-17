@@ -209,3 +209,9 @@ export function Switch({ checked, onChange, label, hint, disabled }: { checked: 
     </label>
   )
 }
+
+/** Testimonial / Social media recordings carry a badge; the standard mode has none. */
+export function ModeBadge({ r }: { r: { mode?: string } }) {
+  if (r.mode !== 'testimonial' && r.mode !== 'social') return null
+  return <span className={`badge mode-badge mb-${r.mode}`} data-testid="mode-badge" data-mode={r.mode}><Icon name={r.mode === 'social' ? 'bolt' : 'sparkle'} size={12} />{r.mode === 'social' ? 'Social media' : 'Testimonial'}</span>
+}

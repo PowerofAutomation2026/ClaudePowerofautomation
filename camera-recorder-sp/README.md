@@ -6,7 +6,7 @@
 
 **Record with your camera - on a computer or a phone. Save once. It stays. No Azure app registration.**
 
-![Version](https://img.shields.io/badge/version-1.0.1-EF7622?style=for-the-badge)
+![Version](https://img.shields.io/badge/version-1.1.0-EF7622?style=for-the-badge)
 ![Power Apps](https://img.shields.io/badge/Power%20Apps-Code%20App-1F2B3D?style=for-the-badge&logo=powerapps&logoColor=white)
 ![Storage](https://img.shields.io/badge/Storage-SharePoint-EF7622?style=for-the-badge)
 ![Records](https://img.shields.io/badge/Records-Write%20Once-1F2B3D?style=for-the-badge)
@@ -67,6 +67,30 @@
 
 Everything optional is **off** by default and lives under **More options**. Recording consent is required by default,
 but it never disables Start: pressing Start without the tick highlights the box.
+
+### Recording modes (new in 1.1)
+
+The Record page starts with three cards. Every mode records through the same pipeline (MP4 / H.264 where the browser
+can, else WebM) and is saved exactly like any other recording: written once, SHA-256 sealed, no warning after Stop.
+The mode is stored in the record's details file and shown as a badge in the library (with a filter).
+
+| Mode | What you get |
+| --- | --- |
+| **Standard** (default) | The camera exactly as before. |
+| **Testimonial** | 1920x1080 or 1280x720. The person on a brand background - **Navy Gradient**, **Orange Glow** or **Office Blur** (an abstract light-bokeh pattern, drawn by the app). An animated name bar (name, job title, location) slides in at 2 s and stays 8 s; **Show name again** repeats it. Up to five **question cards** (2 s title card, also a chapter). Optional intro / outro card. A consent statement, and the consent box is **always required** in this mode. |
+| **Social media** | 9:16 (1080x1920), 1:1 (1080x1080) or 4:5 (1080x1350), camera centre-cropped. Big word-by-word **captions** from live speech (Bold / Minimal / Boxed - hidden where the browser has no speech recognition), logo bug, orange progress bar, optional **hook title** (first 3 s), optional **end card** with call to action and a QR code, lengths 15 / 30 / 60 / 90 s with a countdown ring, safe-zone guides (on screen only). After saving: **Download for social** and **Copy caption text** (transcript plus hashtags). |
+
+**Background replacement (Testimonial).** "Replace my background" cuts the person out with MediaPipe Selfie
+Segmentation (`@mediapipe/tasks-vision`, Apache-2.0). The WebAssembly program and the model are files of this app
+(`dist/mediapipe/`, about 10 MB, 3 MB compressed); **nothing is loaded from a CDN and no picture leaves the device**.
+If the host page forbids WebAssembly (a Content-Security-Policy without `wasm-unsafe-eval`), the files cannot be loaded
+or it is too slow to start, the app notices and uses the **Studio frame** automatically: the camera in a large rounded
+frame with a soft shadow on the same animated brand background. The setup panel says which one will be used.
+Deploy with `-NoBackgroundRemoval` (or build with `CR_NO_MEDIAPIPE=1`) to leave the 10 MB out.
+
+**Branding.** The modes draw with the brand colours, the brand name and the logo file in `src/brand/` only. The
+packaged logo is a placeholder (a rounded square with the letters); replace it with the brand-approved file
+(`-LogoPath`). No trademark is drawn by code.
 
 ### Save, library, player
 
@@ -169,6 +193,7 @@ and puts a shortcut on the desktop. It deploys next to the older "Video Recorder
 | `-DisplayName <name>` | App name. Default `Camera Recorder`. |
 | `-LogoPath <file>` / `-BrandName <name>` | Official logo (.svg / .png) and organisation name. |
 | `-SkipPrereqInstall`, `-NoDesktopShortcut` | As named. |
+| `-NoBackgroundRemoval` | Leave the background-replacement files (about 10 MB) out of the app. Testimonial mode then always uses the Studio frame. |
 
 ### Connectors
 
@@ -248,6 +273,13 @@ Not verified in a real tenant from here: `pac code push --solutionName`, and how
 Verified in this repository (`npm test`, Playwright against the dev fake SharePoint): camera recording with a fake camera and microphone
 (desktop and a 390x844 phone profile, front/back switch, device-camera fallback, a failed playability check), raw-byte upload through the real SDK executor, checksum round-trip, the write-once guard, wizard / preset / auto-discovery flows.
 
+Also verified (1.1): Testimonial with background replacement on and off (and with the WebAssembly files blocked, and
+under a CSP without `wasm-unsafe-eval`), lower third and question card by pixel checks on the recorded file; Social
+media at 1080x1920 / 1080x1080 / 1080x1350 with captions from stubbed speech events, hook, progress bar, end card and QR.
+Not verifiable here: whether the Power Apps host allows WebAssembly (if not, the Studio frame is what users get),
+whether `pac code push` accepts the 9.4 MB `.wasm` file (use `-NoBackgroundRemoval` if it does not), the quality of the
+browser's speech recognition, and the speed on real phones.
+
 **Best effort until tried on a real tenant** (the REST shapes are the documented ones, but no tenant was available):
 creating the library (`POST _api/web/lists`, BaseTemplate 101), applying the retention label
 (`items(<id>)/SetComplianceTag`), auto-discovery through `GetDataSets`, organisation sharing links, and the exact
@@ -282,6 +314,10 @@ src/lib/spguard.ts          the REST allow-list and forbidden operations
 src/config/storage.json     storage preset written by the deploy script
 tests/                      unit.mjs, upload-proof.mjs
 ```
+
+Release 1.1.0: recording modes - **Testimonial** and **Social media** next to Standard (see "Recording modes").
+New files: `src/services/modes.ts` (all drawing), `src/services/segment.ts` (background replacement, local),
+`src/components/Modes.tsx` (picker, panels, preview, live controls), `public/mediapipe/selfie_segmenter.tflite`.
 
 Release 1.0.1 (playback fix): **Watch** in the library plays the video. Most probable cause in the field: the Power
 Apps host page does not allow `blob:` URLs for media, so a `<video>` fed with a blob URL shows nothing (the same reason

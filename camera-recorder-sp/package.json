@@ -1,7 +1,7 @@
 {
   "name": "camera-recorder-sp",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.1.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
     "test:download": "node tests/download-proof.mjs"
   },
   "dependencies": {
+    "@mediapipe/tasks-vision": "0.10.14",
     "@microsoft/power-apps": "^1.6.1",
     "gifenc": "^1.0.3",
     "qrcode-generator": "^1.5.2",

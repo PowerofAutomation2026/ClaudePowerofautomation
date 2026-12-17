@@ -16,7 +16,7 @@
  *  - Every stage writes a `rec:` line to the operation log (Diagnostics).
  */
 import { loadVideo } from '../lib/media'
-import { CAM_FILTERS, QUALITY, type Bookmark, type CamFilter, type TranscriptLine } from '../types'
+import { CAM_FILTERS, QUALITY, SOCIAL_SIZE, type Bookmark, type CamFilter, type RecMode, type RecordOptions, type TranscriptLine } from '../types'
 import { stamp } from '../lib/format'
 import { log } from '../lib/oplog'
 import { optionsStore, settingsStore } from '../lib/settings'
@@ -25,12 +25,14 @@ import { toast } from '../lib/toast'
 import { appName, brandColors, brandStore, orgName, watermarkText } from '../lib/brand'
 import { displayUser } from './identity'
 import { speechSupported, startSpeech } from './speech'
+import { drawScene, END_MS, LOWER_IN_MS, type Scene } from './modes'
+import { loadSegmenter, personMask, segmenterReady } from './segment'
 import { joinVideos } from './trim'
 import { fixWebmDuration } from './webm'
 
 export type Phase = 'idle' | 'starting' | 'armed' | 'countdown' | 'recording' | 'paused' | 'stopping' | 'review'
 export interface RecError { title: string; message: string; iframe: boolean; device?: boolean }   // device: offer "Record with device camera"
-export interface RecResult { blob: Blob; mime: string; ext: string; durationMs: number; thumb?: string; width: number; height: number; createdAt: string; bookmarks: Bookmark[]; transcript: TranscriptLine[] }
+export interface RecResult { blob: Blob; mime: string; ext: string; durationMs: number; thumb?: string; width: number; height: number; createdAt: string; bookmarks: Bookmark[]; transcript: TranscriptLine[]; mode?: RecMode }
 export interface RecorderState {
   phase: Phase
   count: number
@@ -45,8 +47,13 @@ export interface RecorderState {
   pipeline: string              // how the current / last recording was captured (Diagnostics)
   startAt: number               // scheduled start (epoch ms) while phase === 'armed'
   autoPaused: boolean           // paused by "auto-pause on silence"
+  mode: RecMode                 // mode of the running / last recording
+  question: number              // testimonial: how many question cards were shown
+  questions: number             // testimonial: how many there are
+  limitMs: number               // the recording stops by itself at this length (0 = no limit)
+  cutout: boolean               // testimonial: the background is replaced (false = Studio frame)
 }
-export const recorderStore = createStore<RecorderState>({ phase: 'idle', count: 0, elapsedMs: 0, error: null, micMuted: false, hasMic: false, hasCanvas: false, monitor: null, result: null, bookmarks: [], pipeline: '', startAt: 0, autoPaused: false })
+export const recorderStore = createStore<RecorderState>({ phase: 'idle', count: 0, elapsedMs: 0, error: null, micMuted: false, hasMic: false, hasCanvas: false, monitor: null, result: null, bookmarks: [], pipeline: '', startAt: 0, autoPaused: false, mode: 'standard', question: 0, questions: 0, limitMs: 0, cutout: false })
 const set = (p: Partial<RecorderState>) => recorderStore.set((s) => ({ ...s, ...p }))
 
 /** Consent tick for the "Require recording consent" setting (per session, reset after each recording). */
@@ -327,6 +334,12 @@ interface Session {
   autoPause: boolean
   quietSince: number         // performance.now() since when the microphone has been silent (0 = somebody speaks)
   health: { at: number; frames: number; bytes: number; dropped: number }
+  mode: RecMode
+  scene: Scene | null        // testimonial / social: what is drawn around and over the camera
+  cutout: boolean            // testimonial: person segmentation replaces the background
+  questions: string[]
+  qIdx: number
+  limitMs: number
 }
 let session: Session | null = null
 
@@ -444,7 +457,14 @@ function draw(s: Session) {
   ctx.fillRect(0, 0, W, H)
   // 1. the camera, filling the picture (the canvas has the camera's own shape, so nothing is cropped normally)
   const v = s.camEl
-  if (v && v.videoWidth && v.videoHeight) {
+  if (s.scene) {
+    const sc = s.scene, now = performance.now()
+    const ready = !!v && v.videoWidth > 0 && v.videoHeight > 0
+    const src = ready ? softFrame(s, v!) : null
+    const vw = !src ? 0 : src instanceof HTMLVideoElement ? src.videoWidth : src.width, vh = !src ? 0 : src instanceof HTMLVideoElement ? src.videoHeight : src.height
+    sc.mask = s.cutout && ready ? personMask(v!, now) : null
+    drawScene(ctx, W, H, sc, src, vw, vh, CAM_FILTERS[s.camFilter] ?? 'none', s.recorder ? elapsed(s) : 0, now)
+  } else if (v && v.videoWidth && v.videoHeight) {
     const src = softFrame(s, v)
     const vw = src instanceof HTMLVideoElement ? src.videoWidth : src.width, vh = src instanceof HTMLVideoElement ? src.videoHeight : src.height
     const scale = Math.max(W / vw, H / vh)
@@ -491,7 +511,7 @@ function draw(s: Session) {
     ctx.restore()
   }
   // 4. intro / outro cards
-  if (s.card && s.recorder) {
+  if (s.card && s.recorder && s.mode !== 'social') {
     const ms = elapsed(s)
     if (s.outroStart) drawCard(ctx, W, H, s.card, 'outro', (performance.now() - s.outroStart) / OUTRO_MS)
     else if (s.intro && ms < INTRO_MS) { drawCard(ctx, W, H, s.card, 'intro', ms / INTRO_MS); return }
@@ -510,6 +530,44 @@ function draw(s: Session) {
     ctx.fillStyle = 'rgba(255,255,255,.88)'
     ctx.fillText(text, m + padX, H - m - bh / 2 + 1)
   }
+}
+
+/** The burned-in captions follow the words as the speech service delivers them. */
+function feedWords(sc: Scene | null, text: string) {
+  if (!sc || !sc.captions) return
+  const words = text.split(/\s+/).filter(Boolean)
+  if (!words.length) return
+  if (words.length !== sc.words.length || words[words.length - 1] !== sc.words[sc.words.length - 1]) sc.wordsAt = performance.now()
+  sc.words = words
+}
+/** A testimonial always needs the explicit consent tick; the other modes follow the setting. */
+export const consentNeeded = () => settingsStore.get().requireConsent || optionsStore.get().mode === 'testimonial'
+/** The scene of a mode: used for the recording and, with preview = true, for the picture on the setup page. */
+export function makeScene(o: RecordOptions, preview: boolean, logo: HTMLImageElement | null): Scene {
+  const bc = brandColors(), t = o.testimonial, so = o.social
+  return {
+    mode: o.mode === 'social' ? 'social' : 'testimonial', preview, primary: bc?.primary ?? '#ef7622', primaryDark: bc?.primaryDark ?? '#c85a0e', accent: bc?.accent ?? '#1f2b3d', logo, org: orgName(),
+    theme: t.theme, lower: { name: t.name.trim(), title: t.jobTitle.trim(), location: t.location.trim() }, lowerAt: LOWER_IN_MS, question: null, mask: null,
+    captions: so.captions && speechSupported && o.micOn, captionStyle: so.captionStyle, words: [], wordsAt: 0, hook: so.hook.trim(), cta: so.cta.trim(), link: so.endCard ? so.link.trim() : '', maxMs: Math.max(5, so.maxSec) * 1000, endAt: 0,
+  }
+}
+export const loadBrandLogo = () => { const b = brandStore.get(); return loadCardLogo(b.mark || b.logo) }
+/** Testimonial: slide the lower third in again. */
+export function showLowerThird() {
+  const s = session
+  if (!s?.scene || recorderStore.get().phase !== 'recording') return
+  s.scene.lowerAt = Math.round(elapsed(s))
+}
+/** Testimonial: the next question as a two-second title card, and as a chapter of the recording. */
+export function nextQuestion() {
+  const s = session
+  if (!s?.scene || recorderStore.get().phase !== 'recording' || s.qIdx >= s.questions.length || s.outroStart) return
+  const text = s.questions[s.qIdx++], ms = Math.round(elapsed(s))
+  s.scene.question = { text, n: s.qIdx, of: s.questions.length, at: ms }
+  const label = `Q${s.qIdx}: ${text}`
+  s.bookmarks.push({ t: ms, label: label.length > 60 ? `${label.slice(0, 59)}…` : label })
+  set({ bookmarks: [...s.bookmarks], question: s.qIdx })
+  log(`rec: question card ${s.qIdx} of ${s.questions.length}`)
 }
 
 /** "Start now" while waiting for a scheduled start. */
@@ -639,7 +697,8 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
   if (ph !== 'idle' || session) return
   const o = optionsStore.get()
   const st = settingsStore.get()
-  if (st.requireConsent && !consentStore.get()) { nudgeConsent(); return }
+  const mode = o.mode, social = mode === 'social', testi = mode === 'testimonial'
+  if (consentNeeded() && !consentStore.get()) { nudgeConsent(); return }
   if (!canCamera) { set({ error: { ...NO_LIVE, title: 'Live recording is not supported here' } }); return }
   const q = QUALITY[o.quality]
   stopPreview()
@@ -647,19 +706,21 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
   const s: Session = {
     cam: null, mic: null, audioCtx: null, audioTrack: null, micGain: null, audioDest: null, canvas: null, canvasTrack: null, camEl: null, camFilter: o.camFilter, softFocus: o.softFocus && softFocusSupported,
     output: null, recorder: null, plans: [], attempt: 0, chunks: [], bytes: 0, total: 0, mime: '', ticker: null, watch: 0, acc: 0, segStart: 0, cancelled: false, finalized: false, width: q.w, height: q.h, ticks: 0, frames: 0,
-    strokes: [], bookmarks: [], transcript: [], stopSpeech: null, watermark, bps: q.bps,
-    parts: [], restarts: 0, stopRequested: false, laser: [], card: null, intro: o.introCard, outro: o.outroCard, outroStart: 0,
+    strokes: [], bookmarks: [], transcript: [], stopSpeech: null, watermark, bps: social ? Math.max(q.bps, 3_000_000) : q.bps,
+    parts: [], restarts: 0, stopRequested: false, laser: [], card: null, intro: !social && o.introCard, outro: social ? o.social.endCard : o.outroCard, outroStart: 0,
     proceed: null, autoPause: o.autoPause && o.micOn, quietSince: 0, health: { at: 0, frames: 0, bytes: 0, dropped: 0 },
+    mode, scene: null, cutout: false, questions: testi ? o.testimonial.questions.map((x) => x.trim()).filter(Boolean).slice(0, 5) : [], qIdx: 0,
+    limitMs: social ? Math.max(5, o.social.maxSec) * 1000 : st.maxMinutes * 60_000,
   }
   session = s
   captionStore.set({ interim: '', lines: [] })
   healthStore.set({ fps: 0, kbps: 0, dropped: 0, level: 'idle' })
-  set({ phase: 'starting', error: null, result: null, elapsedMs: 0, count: 0, micMuted: false, hasMic: false, hasCanvas: false, bookmarks: [], pipeline: '', startAt: 0, autoPaused: false })
-  log(`rec: start requested - camera${isMobile ? ` (${o.facing === 'user' ? 'front' : 'back'})` : ''}, ${q.w}x${q.h}, mic ${o.micOn ? `on (noise suppression ${o.noiseSuppression ? 'on' : 'off'}, echo cancellation ${o.echoCancellation ? 'on' : 'off'})` : 'off'}, filter ${o.camFilter}, soft focus ${s.softFocus ? 'on' : 'off'}, watermark ${watermark ? 'on' : 'off'}, in iframe: ${inIframe}`)
+  set({ phase: 'starting', error: null, result: null, elapsedMs: 0, count: 0, micMuted: false, hasMic: false, hasCanvas: false, bookmarks: [], pipeline: '', startAt: 0, autoPaused: false, mode, question: 0, questions: s.questions.length, limitMs: s.limitMs, cutout: false })
+  log(`rec: start requested - mode ${mode}, camera${isMobile ? ` (${o.facing === 'user' ? 'front' : 'back'})` : ''}, ${q.w}x${q.h}, mic ${o.micOn ? `on (noise suppression ${o.noiseSuppression ? 'on' : 'off'}, echo cancellation ${o.echoCancellation ? 'on' : 'off'})` : 'off'}, filter ${o.camFilter}, soft focus ${s.softFocus ? 'on' : 'off'}, watermark ${watermark ? 'on' : 'off'}, in iframe: ${inIframe}`)
 
   // 1. capture
   try {
-    s.cam = await getCam(o.cameraId, q.w, q.h)
+    s.cam = await getCam(o.cameraId, social ? 1920 : q.w, social ? 1080 : q.h)
     const ts = s.cam.getVideoTracks()[0]?.getSettings() ?? {}
     log(`rec: camera granted - ${ts.width}x${ts.height}${ts.facingMode ? `, facing ${ts.facingMode}` : ''}`)
   } catch (e) {
@@ -730,11 +791,22 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
       title: o.cardTitle.trim() || 'Recording', presenter: displayUser().name, org: orgName(), app: appName(), footer: b.packaged.footerText,
       primary: bc?.primary ?? '#ef7622', primaryDark: bc?.primaryDark ?? '#c85a0e', accent: bc?.accent ?? '#1f2b3d', logo: s.intro || s.outro ? await loadCardLogo(b.logo) : null,
     }
+    if (mode !== 'standard') {
+      s.scene = makeScene(o, false, await loadBrandLogo())
+      s.scene.lowerAt = (s.intro ? INTRO_MS : 0) + LOWER_IN_MS
+      if (testi && o.testimonial.background === 'auto') {
+        // background replacement only when the segmenter is really running on this device; else the Studio frame
+        s.cutout = segmenterReady() || (await Promise.race([loadSegmenter(), new Promise<boolean>((r) => setTimeout(() => r(false), 4000))]))
+        if (s.cancelled || session !== s) return
+      }
+      set({ cutout: s.cutout })
+      log(`rec: ${mode} mode - ${testi ? `theme ${o.testimonial.theme}, ${s.cutout ? 'background replaced (person segmentation on this device)' : 'Studio frame (no segmentation)'}, ${s.questions.length} question card(s)` : `${o.social.aspect}, captions ${s.scene.captions ? o.social.captionStyle : 'off'}, max ${o.social.maxSec} s, end card ${s.outro ? 'on' : 'off'}`}`)
+    }
     // Pipelines: on phones without any effect the camera track is recorded directly first (cheapest for the device);
     // everywhere else, and as the fallback, the canvas. MP4 first, then WebM.
     const mimes = MIME_CANDIDATES.filter(supportsMime)
     const pref = mimes[0] ?? ''
-    const effects = !!watermark || s.softFocus || s.intro || s.outro || s.camFilter !== 'none'
+    const effects = !!watermark || s.softFocus || s.intro || s.outro || s.camFilter !== 'none' || mode !== 'standard'
     s.plans = [...(isMobile && !effects ? [{ mime: pref, raw: true }] : []), { mime: pref }, ...mimes.filter((m) => m !== pref && /webm/.test(m)).slice(0, 2).map((mime) => ({ mime }))]
     // The picture follows the camera's real shape (portrait on a phone held upright) instead of forcing 16:9.
     let cw = q.w, ch = q.h
@@ -742,6 +814,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
       const k = Math.min(1, Math.max(q.w, q.h) / Math.max(s.camEl.videoWidth, s.camEl.videoHeight))
       cw = s.camEl.videoWidth * k; ch = s.camEl.videoHeight * k
     }
+    if (testi) { cw = q.w; ch = q.h } else if (social) { cw = SOCIAL_SIZE[o.social.aspect].w; ch = SOCIAL_SIZE[o.social.aspect].h }
     ensureCanvas(s, cw, ch)
 
     // 4. one ticker drives compositing, the timer, the health meter, auto-pause, the auto-stop and the thumbnail - also in background tabs
@@ -753,7 +826,7 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
       if (p !== 'recording' && p !== 'paused') return
       const ms = elapsed(s), now = performance.now()
       set({ elapsedMs: ms })
-      if (!s.thumb && ms > (s.intro ? INTRO_MS + 600 : 900)) s.thumb = grabThumb(s)
+      if (!s.thumb && ms > (s.intro ? INTRO_MS + 600 : 900) + (testi ? 2400 : social && s.scene?.hook ? 500 : 0)) s.thumb = grabThumb(s)
       // health: frames drawn and bytes produced over the last second
       if (p === 'recording' && now - s.health.at >= 1000) {
         const dt = (now - s.health.at) / 1000
@@ -773,8 +846,9 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
           else if (now - s.quietSince > 4000) { s.quietSince = 0; togglePause(true); log('rec: auto-paused (silence)') }
         } else if (recorderStore.get().autoPaused && lvl > 0.09) { togglePause(true); log('rec: auto-resumed (voice)') }
       }
-      const max = settingsStore.get().maxMinutes
-      if (max > 0 && ms >= max * 60_000 && p === 'recording') { toast(`Maximum length of ${max} min reached - recording stopped.`, 'info'); void stopRecording() }
+      const max = social ? s.limitMs : settingsStore.get().maxMinutes * 60_000
+      // the end card / outro belongs to the length: it starts early enough to finish at the limit
+      if (max > 0 && !s.outroStart && ms >= max - (social && s.outro ? END_MS : 0) && p === 'recording') { toast(`Maximum length of ${social ? `${Math.round(max / 1000)} s` : `${Math.round(max / 60_000)} min`} reached - recording stopped.`, 'info'); void stopRecording() }
     })
     set({ monitor: new MediaStream([s.canvasTrack!]), hasMic: !!s.mic })
 
@@ -803,11 +877,11 @@ export async function startRecording(start: StartOptions = {}): Promise<void> {
     s.segStart = performance.now()
     log(`rec: recording (ticker: ${s.ticker.kind()})`)
     set({ phase: 'recording', count: 0, startAt: 0 })
-    if (o.captions && speechSupported && s.mic) {
+    if ((o.captions || !!s.scene?.captions) && speechSupported && s.mic) {
       let warned = false
       s.stopSpeech = startSpeech(
-        (text) => { if (session !== s || recorderStore.get().phase !== 'recording') return; s.transcript.push({ t: Math.max(0, Math.round(elapsed(s)) - 1500), text }); captionStore.set({ interim: '', lines: [...s.transcript] }) },
-        (interim) => { if (session === s) captionStore.set((c) => ({ ...c, interim })) },
+        (text) => { if (session !== s || recorderStore.get().phase !== 'recording') return; s.transcript.push({ t: Math.max(0, Math.round(elapsed(s)) - 1500), text }); captionStore.set({ interim: '', lines: [...s.transcript] }); feedWords(s.scene, text) },
+        (interim) => { if (session === s) { captionStore.set((c) => ({ ...c, interim })); feedWords(s.scene, interim) } },
         (why) => { if (!warned) { warned = true; toast(`Live captions are not available (${why}). The recording continues without a transcript.`, 'info') } },
       )
       log('rec: live captions started')
@@ -869,7 +943,7 @@ async function finalize(s: Session) {
   if (finalMs <= 200 && info.durationMs) finalMs = info.durationMs
   if (checked) log(`rec: result OK - ${Math.round(finalMs / 1000)} s, ${blob.size} bytes, ${base}, decodes as ${info.width}x${info.height}`)
   else log(`rec: playability check inconclusive in this window (${await looksLikeVideo(blob)}; ${diag}) - the recording is kept and can be saved as usual`)
-  const result: RecResult = { blob, mime: base, ext: /mp4/.test(base) ? 'mp4' : 'webm', durationMs: finalMs, thumb: thumb ?? info.thumb, width: width || info.width, height: height || info.height, createdAt: new Date().toISOString(), bookmarks, transcript }
+  const result: RecResult = { blob, mime: base, ext: /mp4/.test(base) ? 'mp4' : 'webm', durationMs: finalMs, thumb: thumb ?? info.thumb, width: width || info.width, height: height || info.height, createdAt: new Date().toISOString(), bookmarks, transcript, mode: s.mode }
   set({ phase: 'review', monitor: null, hasCanvas: false, elapsedMs: finalMs, result })
   if (!checked) void recheckQuietly(result)
 }
@@ -914,6 +988,7 @@ export async function stopRecording(): Promise<void> {
   // Outro card: keep recording three more seconds with the card on the picture (a second Stop skips it).
   if (s.outro && s.card && s.canvas && !s.outroStart && ph === 'recording' && s.recorder?.state === 'recording') {
     s.outroStart = performance.now()
+    if (s.scene) s.scene.endAt = s.outroStart
     log('rec: stop requested - adding the outro card first')
     window.setTimeout(() => { if (session === s && !s.stopRequested) void stopRecording() }, OUTRO_MS)
     return

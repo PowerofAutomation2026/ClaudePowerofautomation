@@ -2,7 +2,7 @@
  * The live camera picture with everything that acts on it while recording: pen / highlighter / laser and the
  * recording-health meter.
  */
-import { useRef, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
+import { useRef, type CSSProperties, type PointerEvent as RPointerEvent, type ReactNode } from 'react'
 import { fmtDuration } from '../lib/format'
 import { optionsStore } from '../lib/settings'
 import { useStore } from '../lib/store'
@@ -71,7 +71,7 @@ export function LiveTools() {
   )
 }
 
-export function LiveStage({ children, waitText = 'Answer the browser prompt…' }: { children?: ReactNode; waitText?: string }) {
+export function LiveStage({ children, waitText = 'Answer the browser prompt…', shape }: { children?: ReactNode; waitText?: string; shape?: { w: number; h: number } | null }) {
   const rec = useStore(recorderStore)
   const cap = useStore(captionStore)
   const o = useStore(optionsStore)
@@ -80,7 +80,7 @@ export function LiveStage({ children, waitText = 'Answer the browser prompt…' 
   const ms = rec.monitor?.getVideoTracks()[0]?.getSettings()
   const portrait = !!ms?.width && !!ms.height && ms.height > ms.width
   return (
-    <div className={`stage card live${recording ? ' is-rec' : ''}${portrait ? ' portrait' : ''}`}>
+    <div className={`stage card live${recording ? ' is-rec' : ''}${shape ? ' shaped' : portrait ? ' portrait' : ''}`} style={shape ? ({ '--ar': shape.w / shape.h } as CSSProperties) : undefined}>
       {rec.monitor ? <StreamView stream={rec.monitor} className="stage-video contain" /> : rec.phase === 'stopping' ? null : (
         <div className="stage-placeholder"><div className="spinner" /><h3>Starting your camera…</h3><p>{waitText}</p></div>
       )}

@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { CATEGORIES, type Recording, type Status } from '../types'
+import { CATEGORIES, MODE_LABEL, type RecMode, type Recording, type Status } from '../types'
 import { audit } from '../lib/audit'
 import { downloadBlob, fmtDate, fmtDuration, fmtSize, safeFileName } from '../lib/format'
 import { toast } from '../lib/toast'
@@ -13,7 +13,7 @@ import { addToPlaylist, createPlaylist, playlistStore } from '../services/playli
 import { cloudAvailable } from '../services/sp'
 import { getRecordingBlob, libraryStore, refreshLibrary, toggleFavorite, uploadRecording } from '../services/library'
 import { Icon } from '../components/Icon'
-import { Empty, StatusBadge, Thumb } from '../components/common'
+import { Empty, ModeBadge, StatusBadge, Thumb } from '../components/common'
 
 type Sort = 'newest' | 'oldest' | 'title' | 'longest' | 'shortest' | 'largest' | 'smallest'
 const SORTS: Record<Sort, { label: string; cmp: (a: Recording, b: Recording) => number }> = {
@@ -38,6 +38,7 @@ export function Library() {
   const settings = useStore(settingsStore)
   const [q, setQ] = useState('')
   const [cat, setCat] = useState('')
+  const [mode, setMode] = useState('')
   const [tag, setTag] = useState('')
   const [status, setStatus] = useState<'' | Status>('')
   const [sort, setSort] = useState<Sort>('newest')
@@ -57,14 +58,14 @@ export function Library() {
   const shown = useMemo(() => {
     const needle = q.trim().toLowerCase()
     return lib.items
-      .filter((r) => (!cat || r.category === cat) && (!tag || r.tags.includes(tag)) && (!status || r.status === status) && (!col || r.collection === col) && (!favOnly || r.favorite) && (!sharedOnly || isRecentlyShared(r)))
+      .filter((r) => (!cat || r.category === cat) && (!mode || (r.mode ?? 'standard') === mode) && (!tag || r.tags.includes(tag)) && (!status || r.status === status) && (!col || r.collection === col) && (!favOnly || r.favorite) && (!sharedOnly || isRecentlyShared(r)))
       .filter((r) => !needle || [r.title, r.description, r.category, r.collection ?? '', ...r.tags, ...(r.transcript ?? []).map((l) => l.text)].some((s) => s.toLowerCase().includes(needle)))
       .sort(sharedOnly ? (a, b) => (b.cloud?.sharedAt ?? '').localeCompare(a.cloud?.sharedAt ?? '') : SORTS[sort].cmp)
-  }, [lib.items, q, cat, tag, status, sort, col, favOnly, sharedOnly])
+  }, [lib.items, q, cat, mode, tag, status, sort, col, favOnly, sharedOnly])
   const needle = q.trim().toLowerCase()
   const saidMatch = (r: Recording) => (needle ? (r.transcript ?? []).find((l) => l.text.toLowerCase().includes(needle)) : undefined)
-  const filtered = !!(q || cat || tag || status || col || favOnly || sharedOnly)
-  const clear = () => { setQ(''); setCat(''); setTag(''); setStatus(''); setCol(''); setFavOnly(false); setSharedOnly(false) }
+  const filtered = !!(q || cat || mode || tag || status || col || favOnly || sharedOnly)
+  const clear = () => { setQ(''); setCat(''); setMode(''); setTag(''); setStatus(''); setCol(''); setFavOnly(false); setSharedOnly(false) }
 
   // ---- multi-select ----
   const sel = shown.filter((r) => picked.has(r.id))
@@ -121,6 +122,10 @@ export function Library() {
         <select className="input select" value={cat} onChange={(e) => setCat(e.target.value)} aria-label="Filter by category">
           <option value="">All categories</option>
           {CATEGORIES.map((c) => <option key={c}>{c}</option>)}
+        </select>
+        <select className="input select" value={mode} onChange={(e) => setMode(e.target.value)} aria-label="Filter by recording mode" data-testid="mode-filter">
+          <option value="">All modes</option>
+          {(Object.keys(MODE_LABEL) as RecMode[]).map((m) => <option key={m} value={m}>{MODE_LABEL[m]}</option>)}
         </select>
         <select className="input select" value={tag} onChange={(e) => setTag(e.target.value)} aria-label="Filter by tag" disabled={!tags.length}>
           <option value="">All tags</option>
@@ -193,6 +198,7 @@ export function Library() {
               {saidMatch(r) && <div className="said"><Icon name="captions" size={13} /><span className="num">{fmtDuration(saidMatch(r)!.t)}</span> “{saidMatch(r)!.text}”</div>}
               <div className="rec-foot">
                 <StatusBadge r={r} />
+                <ModeBadge r={r} />
                 <SharedBadge r={r} />
                 <LabelBadge r={r} />
                 <RetryButton r={r} />
@@ -216,7 +222,7 @@ export function Library() {
                   <td className="num">{fmtDuration(r.durationMs)}</td>
                   <td className="num">{fmtSize(r.size)}</td>
                   <td>{fmtDate(r.createdAt)}</td>
-                  <td><span className="row gap6"><StatusBadge r={r} /><SharedBadge r={r} /><LabelBadge r={r} /><RetryButton r={r} /></span></td>
+                  <td><span className="row gap6"><StatusBadge r={r} /><ModeBadge r={r} /><SharedBadge r={r} /><LabelBadge r={r} /><RetryButton r={r} /></span></td>
                   <td>{actions(r)}</td>
                 </tr>
               ))}

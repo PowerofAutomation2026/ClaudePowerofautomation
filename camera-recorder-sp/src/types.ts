@@ -60,6 +60,7 @@ export interface Recording {
   attendees?: string[]
   meeting?: string
   preset?: string       // recording preset that was used
+  mode?: RecMode        // recording mode ('standard' when absent)
   requestedBy?: string  // "Request a recording": who asked for it
   consent?: boolean     // the consent box was ticked before recording
   cloud?: CloudRef
@@ -85,7 +86,43 @@ export type CamFilter = 'none' | 'warm' | 'bw' | 'contrast'
 export const CAM_FILTERS: Record<CamFilter, string> = { none: 'none', warm: 'sepia(0.28) saturate(1.25) brightness(1.03)', bw: 'grayscale(1) contrast(1.08)', contrast: 'contrast(1.22) saturate(1.12)' }
 export const CAM_FILTER_LABEL: Record<CamFilter, string> = { none: 'None', warm: 'Warm', bw: 'B & W', contrast: 'Vivid' }
 
+/** Recording modes: the plain camera, a branded testimonial and a vertical / square social clip. */
+export type RecMode = 'standard' | 'testimonial' | 'social'
+export const MODE_LABEL: Record<RecMode, string> = { standard: 'Standard', testimonial: 'Testimonial', social: 'Social media' }
+export type TestimonialTheme = 'navy' | 'orange' | 'office'
+export const THEME_LABEL: Record<TestimonialTheme, string> = { navy: 'Navy Gradient', orange: 'Orange Glow', office: 'Office Blur' }
+export type SocialAspect = '9:16' | '1:1' | '4:5'
+export const SOCIAL_SIZE: Record<SocialAspect, { w: number; h: number; label: string; hint: string }> = {
+  '9:16': { w: 1080, h: 1920, label: '9:16', hint: 'Reels · Shorts · TikTok · Stories' },
+  '1:1': { w: 1080, h: 1080, label: '1:1', hint: 'Square feed post' },
+  '4:5': { w: 1080, h: 1350, label: '4:5', hint: 'LinkedIn · Instagram feed' },
+}
+export type CaptionStyle = 'bold' | 'minimal' | 'boxed'
+export const SOCIAL_LENGTHS = [15, 30, 60, 90] as const
+export interface TestimonialOptions {
+  theme: TestimonialTheme
+  background: 'auto' | 'frame'     // auto: replace the background when the device can; frame: always the Studio frame
+  name: string
+  jobTitle: string
+  location: string
+  questions: string[]              // up to 5 interview questions shown as title cards
+}
+export interface SocialOptions {
+  aspect: SocialAspect
+  captions: boolean                // big animated captions burned into the video (Web Speech API)
+  captionStyle: CaptionStyle
+  guides: boolean                  // safe-zone guides on the preview (never recorded)
+  hook: string                     // big title during the first three seconds
+  endCard: boolean
+  cta: string
+  link: string                     // becomes the QR code on the end card
+  maxSec: number                   // 15 / 30 / 60 / 90
+}
+
 export interface RecordOptions {
+  mode: RecMode
+  testimonial: TestimonialOptions
+  social: SocialOptions
   micId: string
   micOn: boolean
   cameraId: string

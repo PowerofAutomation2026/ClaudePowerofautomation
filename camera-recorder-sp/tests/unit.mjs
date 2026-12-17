@@ -181,11 +181,12 @@ await t('recorder: nothing optional waits before recording (no blocking area ste
   assert.ok(!/p === 'armed'\) cancelRecording\(\)/.test(r), 'stop sharing before the start must not end silently')
 })
 await t('defaults: every optional recording feature is off', () => {
-  const m = /DEFAULT_OPTIONS: RecordOptions = (\{.*\})\s*$/m.exec(src('lib/settings.ts'))
+  const m = /DEFAULT_OPTIONS: RecordOptions = (\{[\s\S]*?\})\s*\n\nexport const TEXT_SIZES/.exec(src('lib/settings.ts'))
   const d = new Function(`return ${m[1]}`)()
   for (const k of ['captions', 'introCard', 'outroCard', 'autoPause', 'softFocus']) assert.equal(d[k], false, k)
   assert.equal(d.camFilter, 'none'); assert.equal(d.facing, 'user')
   assert.equal(d.prompter.on, false); assert.equal(d.preset, '')
+  assert.equal(d.mode, 'standard'); assert.equal(d.social.endCard, false); assert.equal(d.social.hook, ''); assert.deepEqual(d.testimonial.questions, [])
 })
 await t('record page: Start is not disabled by the consent box', () => assert.ok(!/disabled=\{blocked/.test(src('pages/Record.tsx'))))
 await t('connector: built-in SharePoint actions cover what the app needs and nothing that changes a file', () => {
@@ -241,5 +242,28 @@ await t('playback: three ways to read, data: URL fallback, Watch in SharePoint, 
   assert.ok(/blobToDataUrl/.test(src('components/common.tsx')) && /onError=\{failed\}/.test(src('components/common.tsx')))
   assert.ok(/watch-in-sp/.test(src('components/PlayerModal.tsx')) && /Loading video from SharePoint/.test(src('services/library.ts')))
   assert.ok(/ensureRawResponse/.test(src('services/connector.ts')))
+})
+// ---------------------------------------------------------------- recording modes (1.1)
+await t('modes: every mode records through the same pipeline; a testimonial always needs consent', () => {
+  const r = src('services/recorder.ts')
+  assert.ok(/consentNeeded = \(\) => settingsStore\.get\(\)\.requireConsent \|\| optionsStore\.get\(\)\.mode === 'testimonial'/.test(r))
+  assert.ok(/if \(consentNeeded\(\) && !consentStore\.get\(\)\) \{ nudgeConsent\(\); return \}/.test(r))
+  assert.ok(/\|\| mode !== 'standard'/.test(r), 'the styled modes never record the raw camera track')
+  assert.ok(/SOCIAL_SIZE\[o\.social\.aspect\]\.w/.test(r))
+  const ty = src('types.ts')
+  assert.ok(/'9:16': \{ w: 1080, h: 1920/.test(ty) && /'1:1': \{ w: 1080, h: 1080/.test(ty) && /'4:5': \{ w: 1080, h: 1350/.test(ty))
+  assert.ok(/mode: result\.mode && result\.mode !== 'standard' \? result\.mode : undefined/.test(src('pages/Record.tsx')), 'the mode goes into the sidecar')
+})
+await t('modes: background replacement runs from the app\'s own files - no CDN, no trademark drawing', () => {
+  const g = src('services/segment.ts'), m = src('services/modes.ts')
+  assert.ok(!/https?:\/\//.test(g) && !/https?:\/\//.test(m.replace(/replace\(\/\^https\?:.*$/m, '')), 'no absolute URL in the mode code')
+  assert.ok(/new URL\('mediapipe\/', document\.baseURI\)/.test(g) && /wasmBlocked/.test(g) && /unavailable\(/.test(g))
+  assert.ok(existsSync(new URL('public/mediapipe/selfie_segmenter.tflite', root)), 'the model is part of the app')
+  const dist = new URL('dist/', root)
+  if (existsSync(dist) && process.env.CR_NO_MEDIAPIPE !== '1') {
+    for (const f of ['mediapipe/selfie_segmenter.tflite', 'mediapipe/wasm/vision_wasm_internal.js', 'mediapipe/wasm/vision_wasm_internal.wasm']) assert.ok(existsSync(new URL(f, dist)), `dist/${f}`)
+    const js = walk2(dist).filter((u) => /\.js$/.test(u.pathname)).map((u) => readFileSync(u, 'utf8')).join('\n')
+    assert.ok(!/cdn\.jsdelivr|unpkg\.com|storage\.googleapis|gstatic\.com/.test(js), 'the bundle names no CDN')
+  }
 })
 console.log(`\nPASS - ${n} unit tests`)

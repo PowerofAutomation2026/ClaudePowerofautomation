@@ -43,6 +43,9 @@ export const tourDue = () => settingsStore.get().tourVersion !== RELEASE
 export const whatsNewDue = () => settingsStore.get().seenVersion !== RELEASE
 
 const NEWS: { icon: IconName; title: string; text: string }[] = [
+  { icon: 'sparkle', title: 'New in 1.1: Testimonial mode', text: 'A branded studio look: the person on a brand background (or in the Studio frame), an animated name bar, question cards that become chapters, intro and outro.' },
+  { icon: 'bolt', title: 'New in 1.1: Social media mode', text: 'Vertical 9:16, square or 4:5 clips with big word-by-word captions, a hook title, a progress bar, an end card with a QR code - then "Download for social" and "Copy caption text".' },
+  { icon: 'film', title: 'Pick the mode on the Record page', text: 'Three cards - Standard, Testimonial, Social media. Standard is the camera exactly as before. The library shows the mode as a badge and can filter by it.' },
   { icon: 'settings', title: 'Set up once, for everyone', text: 'An administrator chooses the SharePoint site one time. After that every user saves there - nobody is asked again.' },
   { icon: 'record', title: 'Recording always starts', text: 'Press Start and the camera records. Filters, presets and other extras are under More options.' },
   { icon: 'site', title: 'Saved to SharePoint', text: 'Recordings go to a SharePoint library - each person in their own folder. One big button, a progress ring, then "Open in SharePoint" and "Copy link".' },

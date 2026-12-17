@@ -16,6 +16,7 @@ import { scopeName } from '../lib/scope'
 import { brandStore, fullName, brandSource, logoIsPlaceholder } from '../lib/brand'
 import { canCamera, canMic, isMobile, devicesStore, inIframe, MIME_CANDIDATES, pickMime, policyAllows, recorderStore, refreshDevices, speechSupported } from '../services/recorder'
 import { RELEASE } from '../components/Delight'
+import { maskCost, segStore, wasmBlocked } from '../services/segment'
 import { Icon } from '../components/Icon'
 
 type Perm = 'granted' | 'denied' | 'prompt' | 'unknown'
@@ -69,6 +70,7 @@ export function Diagnostics() {
     ['Upload mechanism', uploadMechanism()],
     ['Download mechanism', downloadMechanism()],
     ['Video player source', media.detail],
+    ['Background replacement (Testimonial)', (() => { const g = segStore.get(), w = wasmBlocked(); return w ? `not available - ${w}. The Studio frame is used.` : g.state === 'ready' ? `ready (MediaPipe on this device${maskCost() ? `, about ${maskCost()} ms per mask` : ''})` : g.state === 'unavailable' ? `not available - ${g.why}. The Studio frame is used.` : 'WebAssembly allowed; loads when the Testimonial mode is opened' })()],
     ['Last upload check', lastCheckText()],
     ['Settings / audit in SharePoint', cloudAvailable ? `${cloudStateInfo.settings} / ${cloudStateInfo.audit}` : 'n/a (Local mode)'],
     ['Data sources', dataSourceNames.join(', ') || 'none'],

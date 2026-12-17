@@ -1,6 +1,9 @@
 import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
+import * as fs from 'node:fs'
+import * as path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 import pkg from './package.json' with { type: 'json' }
 
@@ -256,6 +259,38 @@ function fakeCloud(): Plugin {
 }
 
 /** Puts the bundled brand name into index.html, so the tab title is right before the script has run. */
+/**
+ * Background replacement (Testimonial mode): the MediaPipe WebAssembly files are served from the app itself -
+ * dist/mediapipe/wasm - next to the model in public/mediapipe. Nothing is loaded from a CDN. Build with
+ * CR_NO_MEDIAPIPE=1 to leave the files out (about 10 MB less); the mode then always uses its Studio frame layout.
+ */
+const HERE = path.dirname(fileURLToPath(import.meta.url))
+function mediapipeFiles(): Plugin {
+  const dir = path.resolve(HERE, 'node_modules/@mediapipe/tasks-vision/wasm')
+  const names = ['vision_wasm_internal.js', 'vision_wasm_internal.wasm']
+  const off = process.env.CR_NO_MEDIAPIPE === '1'
+  return {
+    name: 'mediapipe-files',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const m = /\/mediapipe\/wasm\/([\w.]+)(?:\?.*)?$/.exec(req.url ?? '')
+        if (!m || !names.includes(m[1])) return next()
+        const f = path.join(dir, m[1])
+        if (off || !fs.existsSync(f)) { res.statusCode = 404; res.end(); return }
+        res.setHeader('Content-Type', m[1].endsWith('.wasm') ? 'application/wasm' : 'text/javascript')
+        fs.createReadStream(f).pipe(res)
+      })
+    },
+    generateBundle() {
+      if (off) return
+      for (const n of names) { const f = path.join(dir, n); if (fs.existsSync(f)) this.emitFile({ type: 'asset', fileName: `mediapipe/wasm/${n}`, source: fs.readFileSync(f) }) }
+    },
+    closeBundle() {
+      if (off) { try { fs.rmSync(path.resolve(HERE, 'dist/mediapipe'), { recursive: true, force: true }) } catch { /* nothing to remove */ } }
+    },
+  }
+}
+
 function brandTitle(): Plugin {
   return {
     name: 'brand-title',
@@ -329,7 +364,7 @@ function schemaManifest(): { files: string[]; config: string } {
 export default defineConfig({
   define: { __SCHEMA_MANIFEST__: JSON.stringify(schemaManifest()), __CONNECTIONS__: JSON.stringify(appConnections()), __VERSION__: JSON.stringify(pkg.version), __BUILD__: JSON.stringify(`v${pkg.version} · ${new Date().toISOString().slice(0, 16).replace('T', ' ')}Z`) },
   base: './',
-  plugins: [react(), fakeCloud(), brandTitle()],
+  plugins: [react(), fakeCloud(), brandTitle(), mediapipeFiles()],
   server: { host: '127.0.0.1', port: 3000 },
   build: { outDir: 'dist', sourcemap: false, chunkSizeWarningLimit: 900 }   // one script on purpose: simplest for pac code push,
 })

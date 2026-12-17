@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type ChangeEvent, type MouseEvent } from 'react'
-import { CAM_FILTERS, CAM_FILTER_LABEL, CATEGORIES, QUALITY, type CamFilter, type Category, type QualityKey, type Recording } from '../types'
+import type React from 'react'
+import { CAM_FILTERS, CAM_FILTER_LABEL, CATEGORIES, MODE_LABEL, QUALITY, type CamFilter, type Category, type QualityKey, type Recording } from '../types'
 import { parseRequestInput } from '../lib/dev'
 import { copyText, downloadBlob, fmtDuration, fmtSize, newId, safeFileName, stamp } from '../lib/format'
 import { shortHash } from '../lib/hash'
@@ -29,6 +30,8 @@ import { Teleprompter } from '../components/Teleprompter'
 import { MetaForm, type MetaValues } from '../components/MetaForm'
 import { SmartSuggest } from '../components/SmartSuggest'
 import { RecordFor } from '../components/MeetingPicker'
+import { CountdownRing, LiveModeBar, ModePicker, ModePreview, modeShape, SafeGuides, SocialExtras, SocialPanel, TestimonialPanel } from '../components/Modes'
+import { orgName } from '../lib/brand'
 
 /** The recording that was just saved: the Record page shows its progress and the success card. */
 const savedStore = createStore<string | null>(null)
@@ -119,7 +122,10 @@ function Setup() {
   // The live picture restarts whenever the chosen camera or microphone changes.
   useEffect(() => { void startPreview(); return () => stopPreview() }, [o.cameraId, o.micId, o.micOn, o.facing, o.noiseSuppression, o.echoCancellation])
 
-  const blocked = s.requireConsent && !consent
+  const needConsent = s.requireConsent || o.mode === 'testimonial'
+  const blocked = needConsent && !consent
+  const shape = modeShape(o.mode, o.social.aspect)
+  const styled = o.mode !== 'standard'
   const spBroken = useSpBroken()
   // Start never looks disabled because of the consent box: pressing it without the tick points at the box instead.
   const nudge = useStore(consentNudge)
@@ -162,8 +168,11 @@ function Setup() {
     <div className="studio">
       <div className="studio-main">
         <RequestBanner />
-        <div className={`stage card cam-stage${portrait ? ' portrait' : ''}`} data-testid="cam-stage">
-          {pv.stream
+        <ModePicker />
+        <div className={`stage card cam-stage${styled ? ' shaped' : portrait ? ' portrait' : ''}`} style={styled && shape ? ({ '--ar': shape.w / shape.h } as React.CSSProperties) : undefined} data-testid="cam-stage" data-mode={o.mode}>
+          {pv.stream && styled
+            ? <div className="stage-fill mode-fill"><ModePreview stream={pv.stream} />{o.mode === 'social' && o.social.guides && <SafeGuides aspect={o.social.aspect} />}</div>
+            : pv.stream
             ? <div className="stage-fill" style={{ filter: CAM_FILTERS[o.camFilter] || undefined }}><StreamView stream={pv.stream} mirror={mirror} className="stage-video contain" /></div>
             : (
               <div className="stage-placeholder" data-testid="cam-placeholder">
@@ -174,12 +183,12 @@ function Setup() {
               </div>
             )}
           <Teleprompter auto={false} />
-          <div className="stage-tags">
-            <span className="pill">{preset ? preset.label : 'Camera'}</span>
+          {!styled && <div className="stage-tags">
+            <span className="pill">{styled ? MODE_LABEL[o.mode] : preset ? preset.label : 'Camera'}</span>
             <span className="pill">{q.label} · {q.hint}</span>
             <span className="pill">≈ {estMb.toFixed(0)} MB / min</span>
             {startAt > 0 && <span className="pill">Starts {new Date(startAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
-          </div>
+          </div>}
           {isMobile && pv.stream && <button className="icon-btn cam-switch" onClick={switchCamera} data-testid="switch-cam" aria-label={`Switch to the ${o.facing === 'user' ? 'back' : 'front'} camera`} title="Switch camera"><Icon name="flipH" size={20} /></button>}
         </div>
 
@@ -195,15 +204,15 @@ function Setup() {
             <kbd>R</kbd>
           </button>
           <div className="controls-right">
-            {s.requireConsent ? (
+            {needConsent ? (
               <label key={showNudge ? nudged : 0} ref={consentRef} className={`consent${consent ? ' ok' : ''}${showNudge ? ' nudge' : ''}`} data-testid="consent">
                 <input type="checkbox" checked={consent} onChange={(e) => consentStore.set(e.target.checked)} data-testid="consent-box" />
-                <span>Everyone being recorded has been informed and agrees.{showNudge && <b className="consent-hint" role="alert" data-testid="consent-hint">Tick this box to start</b>}</span>
+                <span>{o.mode === 'testimonial' ? `The person agrees to be recorded and to ${orgName() || 'the organisation'} using this testimonial.` : 'Everyone being recorded has been informed and agrees.'}{showNudge && <b className="consent-hint" role="alert" data-testid="consent-hint">Tick this box to start</b>}</span>
               </label>
             ) : <span className="hint">{s.countdown ? 'A 3-2-1 countdown runs before recording starts.' : 'Recording starts immediately.'}</span>}
           </div>
         </div>
-        {blocked && <p className={`hint center-text consent-help${showNudge ? ' on' : ''}`} id="consent-help" data-testid="consent-help"><Icon name="info" size={14} /> To start, first tick <b>Everyone being recorded has been informed and agrees</b>. (This check can be turned off in Settings.)</p>}
+        {blocked && <p className={`hint center-text consent-help${showNudge ? ' on' : ''}`} id="consent-help" data-testid="consent-help"><Icon name="info" size={14} /> To start, first tick <b>{o.mode === 'testimonial' ? 'the consent box' : 'Everyone being recorded has been informed and agrees'}</b>. {o.mode === 'testimonial' ? '(A testimonial always needs this consent.)' : '(This check can be turned off in Settings.)'}</p>}
         <p className="hint center-text">{spBroken ? 'SharePoint is not usable in this app yet (see the notice at the top): recordings are kept in this browser on this device until it is fixed.' : cloudAvailable ? (loc.loc ? <>Saves to SharePoint: <b>{loc.loc.siteTitle || loc.loc.site}</b> › {loc.loc.library}</> : 'Choose where recordings are saved before you save the first one.') : 'Local mode: recordings stay in this browser on this device.'}</p>
       </div>
 
@@ -244,6 +253,9 @@ function Setup() {
             ))}
           </div>
         </div>
+
+        {o.mode === 'testimonial' && <TestimonialPanel />}
+        {o.mode === 'social' && <SocialPanel />}
 
         <details className="more" data-testid="setup-more">
           <summary><Icon name="settings" size={15} />More options</summary>
@@ -337,13 +349,19 @@ function Live() {
   const recording = rec.phase === 'recording'
   const paused = rec.phase === 'paused'
   const active = recording || paused
-  const max = s.maxMinutes * 60_000
+  const max = rec.mode === 'social' ? rec.limitMs : s.maxMinutes * 60_000
+  // Start was pressed somewhere further down the setup page: bring the live picture into view.
+  const top = useRef<HTMLDivElement>(null)
+  useEffect(() => { const el = top.current; if (!el) return; const r = el.getBoundingClientRect(); if (r.top < 60 || r.top > window.innerHeight * 0.5) el.scrollIntoView({ block: 'start' }) }, [])
   return (
     <div className="studio">
-      <div className="studio-main">
-        <LiveStage waitText="Allow the camera and the microphone when your browser asks.">
+      <div className="studio-main live-main" ref={top}>
+        <LiveStage waitText="Allow the camera and the microphone when your browser asks." shape={modeShape(rec.mode, o.social.aspect)}>
           {(active || rec.phase === 'countdown') && <Teleprompter auto={recording} />}
+          {rec.mode === 'social' && o.social.guides && rec.phase !== 'stopping' && <SafeGuides aspect={o.social.aspect} />}
+          <CountdownRing />
         </LiveStage>
+        <LiveModeBar />
         <LiveTools />
         <div className="controls card">
           <div className="controls-left">
@@ -367,6 +385,7 @@ function Live() {
       <aside className="studio-side card">
         <h2>{rec.phase === 'countdown' ? 'Get ready' : rec.phase === 'armed' ? 'Waiting for the start time' : active ? 'Recording' : 'Starting'}</h2>
         <dl className="facts">
+          {rec.mode !== 'standard' && <div><dt>Mode</dt><dd data-testid="live-mode">{MODE_LABEL[rec.mode]}{rec.mode === 'testimonial' ? (rec.cutout ? ' · background replaced' : ' · Studio frame') : ` · ${o.social.aspect}`}</dd></div>}
           <div><dt>Quality</dt><dd>{QUALITY[o.quality].label} · {QUALITY[o.quality].hint}</dd></div>
           <div><dt>Microphone</dt><dd>{rec.hasMic ? (rec.micMuted ? 'Muted' : 'On') : 'Off'}</dd></div>
           {max > 0 && <div><dt>Auto-stop</dt><dd>{fmtDuration(rec.elapsedMs)} / {fmtDuration(max)}</dd></div>}
@@ -442,11 +461,14 @@ function Review({ result }: { result: RecResult }) {
     const c = contextStore.get(); const p = c.replyTo ? libraryStore.get().items.find((x) => x.id === c.replyTo) : undefined
     const preset = presetById(optionsStore.get().preset)
     const when = stamp(new Date(result.createdAt))
+    const who = optionsStore.get().testimonial.name.trim()
+    const modeTitle = result.mode === 'testimonial' ? `Testimonial${who ? ` - ${who}` : ''}` : result.mode === 'social' ? 'Social clip' : ''
+    const modeTags = result.mode === 'testimonial' ? ['testimonial'] : result.mode === 'social' ? ['social'] : []
     const cat = c.request?.category && (CATEGORIES as string[]).includes(c.request.category) ? (c.request.category as Category) : undefined
     return {
-      title: c.request ? c.request.title : p ? `Re: ${p.title}` : c.meeting ? c.meeting.subject : `${preset ? preset.title : 'Recording'} ${when}`,
+      title: c.request ? c.request.title : p ? `Re: ${p.title}` : c.meeting ? c.meeting.subject : `${modeTitle || (preset ? preset.title : 'Recording')} ${when}`,
       description: c.request?.note ? `Requested${c.request.from ? ` by ${c.request.from}` : ''}: ${c.request.note}` : c.meeting ? `Recorded for the meeting "${c.meeting.subject}" on ${new Date(c.meeting.start).toLocaleString()}.` : '',
-      tags: [...new Set([...(c.request?.tags ?? []), ...(p ? [...p.tags, 'reply'] : []), ...(c.meeting ? ['meeting'] : []), ...(preset?.tags ?? [])])].slice(0, 12),
+      tags: [...new Set([...(c.request?.tags ?? []), ...(p ? [...p.tags, 'reply'] : []), ...(c.meeting ? ['meeting'] : []), ...(modeTitle ? modeTags : preset?.tags ?? [])])].slice(0, 12),
       category: cat ?? (p ? p.category : preset?.category ?? (c.meeting ? 'Meeting' : 'Other')), collection: p?.collection ?? '',
     }
   })
@@ -509,7 +531,8 @@ function Review({ result }: { result: RecResult }) {
       createdAt: result.createdAt, durationMs: result.durationMs, size: result.blob.size, mime: result.mime, ext: result.ext, width: result.width, height: result.height, thumb: result.thumb, sha256: '',
       owner: displayUser(), ownerId: user.id, ownerUpn: user.upn, bookmarks: marks, transcript: result.transcript, collection: meta.collection.trim() || undefined, hasLocal: true, status: 'local',
       replyTo: replyParent?.id, meeting: ctx.meeting?.subject, attendees: ctx.meeting?.attendees.length ? ctx.meeting.attendees : undefined,
-      preset: optionsStore.get().preset || undefined, requestedBy: ctx.request?.from || undefined, consent: s.requireConsent ? true : undefined,
+      preset: optionsStore.get().preset || undefined, requestedBy: ctx.request?.from || undefined, consent: s.requireConsent || result.mode === 'testimonial' ? true : undefined,
+      mode: result.mode && result.mode !== 'standard' ? result.mode : undefined,
     }
     try {
       try { await saveNewRecording(rec, result.blob) }
@@ -634,6 +657,7 @@ function Saved({ id }: { id: string }) {
             <button className="btn sm" onClick={() => { close(); openRecording(r.id); go('library') }}><Icon name="play" size={14} />Watch</button>
             <button className="btn sm" onClick={close} data-testid="record-another"><Icon name="record" size={14} />Record another</button>
           </div>
+          <SocialExtras r={r} />
         </>}
         {r.status === 'failed' && <>
           <div className="saved-check bad" aria-hidden="true"><Icon name="alert" size={42} /></div>
@@ -653,6 +677,7 @@ function Saved({ id }: { id: string }) {
             <button className="btn primary xl" onClick={() => { close(); openRecording(r.id); go('library') }}><Icon name="play" />Watch</button>
             <button className="btn xl" onClick={close} data-testid="record-another"><Icon name="record" />Record another</button>
           </div>
+          <SocialExtras r={r} />
         </>}
         {retentionLabel() && r.status === 'uploading' && <p className="hint">The retention label "{retentionLabel()}" is applied after the upload.</p>}
       </div>

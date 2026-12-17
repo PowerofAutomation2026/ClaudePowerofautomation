@@ -95,7 +95,7 @@ function fromCloud(meta: Partial<Row>, cur: Row | undefined): Row {
     transcript: Array.isArray(meta.transcript) ? meta.transcript.filter((b) => b && Number.isFinite(b.t)).map((b) => ({ t: Number(b.t), text: String(b.text ?? '') })) : undefined,
     collection: meta.collection ? String(meta.collection) : undefined, replyTo: meta.replyTo ? String(meta.replyTo) : undefined, meeting: meta.meeting ? String(meta.meeting) : undefined,
     attendees: Array.isArray(meta.attendees) ? meta.attendees.map(String).filter((a) => /^[^\s@]+@[^\s@]+$/.test(a)).slice(0, 60) : undefined,
-    preset: meta.preset ? String(meta.preset) : undefined, requestedBy: meta.requestedBy ? String(meta.requestedBy) : undefined, consent: meta.consent === true ? true : undefined,
+    preset: meta.preset ? String(meta.preset) : undefined, mode: meta.mode === 'testimonial' || meta.mode === 'social' ? meta.mode : undefined, requestedBy: meta.requestedBy ? String(meta.requestedBy) : undefined, consent: meta.consent === true ? true : undefined,
     cloud: c ? { ...c, links: cur?.cloud?.links ?? meta.cloud?.links, sharedAt: cur?.cloud?.sharedAt ?? meta.cloud?.sharedAt } : undefined,
     notes: cur?.notes ?? (Array.isArray(meta.notes) ? meta.notes : undefined), noteFiles: cur?.noteFiles ?? (Array.isArray(meta.noteFiles) ? meta.noteFiles : undefined),
     favorite: cur?.favorite ?? !!meta.favorite,

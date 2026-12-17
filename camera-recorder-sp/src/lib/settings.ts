@@ -24,7 +24,11 @@ export const DEFAULT_SETTINGS: Settings = {
   view: 'grid',
   textSize: 100,
 }
-export const DEFAULT_OPTIONS: RecordOptions = { cameraId: '', micId: '', micOn: true, facing: 'user', camFilter: 'none', softFocus: false, quality: 'hd', captions: false, noiseSuppression: true, echoCancellation: true, introCard: false, outroCard: false, cardTitle: '', autoPause: false, preset: '', prompter: { on: false, text: '', speed: 40, size: 26, mirror: false } }
+export const DEFAULT_OPTIONS: RecordOptions = {
+  mode: 'standard',
+  testimonial: { theme: 'navy', background: 'auto', name: '', jobTitle: '', location: '', questions: [] },
+  social: { aspect: '9:16', captions: true, captionStyle: 'bold', guides: true, hook: '', endCard: false, cta: 'Follow us', link: '', maxSec: 30 },
+  cameraId: '', micId: '', micOn: true, facing: 'user', camFilter: 'none', softFocus: false, quality: 'hd', captions: false, noiseSuppression: true, echoCancellation: true, introCard: false, outroCard: false, cardTitle: '', autoPause: false, preset: '', prompter: { on: false, text: '', speed: 40, size: 26, mirror: false } }
 
 export const TEXT_SIZES = [90, 100, 115, 130] as const
 const SIZE_KEY = 'cr.textSize'   // per device, like the theme: applied before the user is known
@@ -48,7 +52,12 @@ export const migrateSettings = (st: Partial<Settings>): Partial<Settings> => {
   return rest
 }
 const load = (): Settings => ({ ...DEFAULT_SETTINGS, theme: bootTheme(), textSize: bootSize(), ...migrateSettings(lsGet<Partial<Settings>>('settings', {})), uiVersion: 2 })
-const loadOptions = (): RecordOptions => { const o = lsGet<Partial<RecordOptions>>('options', {}); return { ...DEFAULT_OPTIONS, ...o, prompter: { ...DEFAULT_OPTIONS.prompter, ...(o.prompter ?? {}) } } }
+const loadOptions = (): RecordOptions => { const o = lsGet<Partial<RecordOptions>>('options', {}); return {
+  ...DEFAULT_OPTIONS, ...o, prompter: { ...DEFAULT_OPTIONS.prompter, ...(o.prompter ?? {}) },
+  mode: o.mode === 'testimonial' || o.mode === 'social' ? o.mode : 'standard',
+  testimonial: { ...DEFAULT_OPTIONS.testimonial, ...(o.testimonial ?? {}), questions: Array.isArray(o.testimonial?.questions) ? o.testimonial.questions.map(String).slice(0, 5) : [] },
+  social: { ...DEFAULT_OPTIONS.social, ...(o.social ?? {}) },
+} }
 
 export const settingsStore = createStore<Settings>(load())
 export const optionsStore = createStore<RecordOptions>(loadOptions())

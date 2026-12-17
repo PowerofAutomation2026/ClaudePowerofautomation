@@ -28,6 +28,7 @@
 .PARAMETER RetentionLabel     Optional. Name of a published Purview retention label. The app applies it to every saved
                               recording (best effort). Real enforcement belongs in Purview policies and SharePoint permissions.
 .PARAMETER NoDesktopShortcut  Don't create the "Camera Recorder" desktop shortcut.
+.PARAMETER NoBackgroundRemoval  Leave the background-replacement files (about 10 MB) out; Testimonial mode uses its Studio frame.
 .PARAMETER LogoPath           Optional. Your organisation's official logo file (.svg or .png). Copied to src\brand\logo.<ext> before the build.
 .PARAMETER BrandName          Optional. Organisation name shown in the app ("<BrandName> Camera Recorder"). Written to src\brand\brand.json.
                               Without -LogoPath / -BrandName the files already in src\brand are used as they are.
@@ -52,7 +53,8 @@ param(
   [switch]$SkipPrereqInstall,
   [switch]$NoDesktopShortcut,
   [string]$LogoPath,
-  [string]$BrandName
+  [string]$BrandName,
+  [switch]$NoBackgroundRemoval
 )
 
 $ErrorActionPreference = 'Stop'
@@ -480,6 +482,9 @@ if ($LogoPath -or $BrandName) {
 Step 'Building'
 # pac sometimes generates TypeScript that does not compile. The app does not import src/generated, so the
 # type-check ignores it; if the strict build still fails, fall back to a plain bundle.
+# Testimonial mode: background replacement (MediaPipe, Apache-2.0) is served from the app itself - about 10 MB, no CDN.
+# -NoBackgroundRemoval leaves it out; the mode then uses its Studio frame layout.
+if ($NoBackgroundRemoval) { $env:CR_NO_MEDIAPIPE = '1'; Ok 'Background replacement is left out of this build (-NoBackgroundRemoval).' } else { $env:CR_NO_MEDIAPIPE = '' }
 $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
 & npm run build
 $buildExit = $LASTEXITCODE
