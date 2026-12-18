@@ -7,6 +7,9 @@ transfer ownership of selected items, or everything, to a new owner.
 **No Azure app registration.** It runs on the signed-in admin's own connector connections:
 Power Apps for Admins, Power Platform for Admins, Power Automate Management (+ optional Power Automate for Admins), Office 365 Users.
 
+> **New: [Agent 365 Admin connector](connectors/Agent365Admin/README.md).** A credit-free custom connector to list, inspect, block, unblock
+> and reassign the owner of Microsoft 365 Copilot / Agent Builder agents from Power Automate and Power Apps. Deploy it with `DeployAgent365Connector.cmd`.
+
 ## Deploy (zero touch)
 
 ```powershell

@@ -1,0 +1,665 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Agent 365 Admin",
+    "version": "1.0.0",
+    "description": "Credit-free admin connector for Microsoft 365 Copilot agents (Agent Builder, shared, custom and Microsoft agents) via the Microsoft Graph Copilot admin catalog. List, inspect, block, unblock, reassign owner and download agents. Uses Microsoft Graph only: no Copilot Credits, no Copilot Studio messages, no Work IQ."
+  },
+  "host": "graph.microsoft.com",
+  "basePath": "/beta",
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "securityDefinitions": {
+    "oauth2-auth": {
+      "type": "oauth2",
+      "flow": "accessCode",
+      "authorizationUrl": "https://login.microsoftonline.com/common/oauth2/authorize",
+      "tokenUrl": "https://login.microsoftonline.com/common/oauth2/authorize",
+      "scopes": {
+        "https://graph.microsoft.com/.default": "Delegated permissions granted to the app registration"
+      }
+    }
+  },
+  "security": [
+    {
+      "oauth2-auth": [
+        "https://graph.microsoft.com/.default"
+      ]
+    }
+  ],
+  "paths": {
+    "/copilot/admin/catalog/packages": {
+      "get": {
+        "operationId": "ListAgents",
+        "summary": "List agents",
+        "description": "Lists every Microsoft 365 Copilot agent in the tenant (admin catalog). Requires an admin role that can manage agents (e.g. AI Administrator or Global Administrator).",
+        "x-ms-pageable": {
+          "nextLinkName": "@odata.nextLink"
+        },
+        "parameters": [
+          {
+            "name": "$filter",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Filter",
+            "description": "OData filter, e.g. type eq 'shared'  |  isBlocked eq true  |  supportedHosts/any(h:h eq 'Copilot')"
+          },
+          {
+            "name": "$select",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Select",
+            "x-ms-visibility": "advanced"
+          },
+          {
+            "name": "$top",
+            "in": "query",
+            "required": false,
+            "type": "integer",
+            "x-ms-summary": "Top",
+            "x-ms-visibility": "advanced"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agents",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/definitions/Agent"
+                  }
+                },
+                "@odata.nextLink": {
+                  "type": "string",
+                  "x-ms-visibility": "internal"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/admin/catalog/packages/{id}": {
+      "get": {
+        "operationId": "GetAgent",
+        "summary": "Get agent details",
+        "description": "Gets one agent with usage (active users, sessions, last used), owners and who it is shared with.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent ID",
+            "description": "The agent's package ID, from List agents (e.g. P_... or T_...).",
+            "x-ms-dynamic-values": {
+              "operationId": "ListAgents",
+              "value-collection": "value",
+              "value-path": "id",
+              "value-title": "displayName"
+            }
+          },
+          {
+            "name": "version",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Version",
+            "x-ms-visibility": "advanced"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agent",
+            "schema": {
+              "$ref": "#/definitions/AgentDetail"
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/admin/catalog/packages/{id}/block": {
+      "post": {
+        "operationId": "BlockAgent",
+        "summary": "Block agent",
+        "description": "Blocks the agent for everyone in the tenant. Requires CopilotPackages.ReadWrite.All.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent ID",
+            "description": "The agent's package ID, from List agents (e.g. P_... or T_...).",
+            "x-ms-dynamic-values": {
+              "operationId": "ListAgents",
+              "value-collection": "value",
+              "value-path": "id",
+              "value-title": "displayName"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/admin/catalog/packages/{id}/unblock": {
+      "post": {
+        "operationId": "UnblockAgent",
+        "summary": "Unblock agent",
+        "description": "Unblocks a previously blocked agent.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent ID",
+            "description": "The agent's package ID, from List agents (e.g. P_... or T_...).",
+            "x-ms-dynamic-values": {
+              "operationId": "ListAgents",
+              "value-collection": "value",
+              "value-path": "id",
+              "value-title": "displayName"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/admin/catalog/packages/{id}/reassign": {
+      "post": {
+        "operationId": "ReassignAgent",
+        "summary": "Reassign agent owner",
+        "description": "Makes another user the owner of the agent (e.g. when the creator leaves).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent ID",
+            "description": "The agent's package ID, from List agents (e.g. P_... or T_...).",
+            "x-ms-dynamic-values": {
+              "operationId": "ListAgents",
+              "value-collection": "value",
+              "value-path": "id",
+              "value-title": "displayName"
+            }
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "userId"
+              ],
+              "properties": {
+                "userId": {
+                  "type": "string",
+                  "x-ms-summary": "New owner user ID",
+                  "description": "Entra object ID of the new owner. Use 'Find user' to turn an email into an ID."
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/admin/catalog/packages/{id}/zipFile": {
+      "get": {
+        "operationId": "DownloadAgentPackage",
+        "summary": "Download agent package (.zip)",
+        "description": "Downloads the agent's app package (manifest, declarativeAgent.json with its instructions, icons). Useful for backup before reassigning or blocking.",
+        "produces": [
+          "application/octet-stream"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent ID",
+            "description": "The agent's package ID, from List agents (e.g. P_... or T_...).",
+            "x-ms-dynamic-values": {
+              "operationId": "ListAgents",
+              "value-collection": "value",
+              "value-path": "id",
+              "value-title": "displayName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Package zip",
+            "schema": {
+              "type": "string",
+              "format": "binary"
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/users/{user}": {
+      "get": {
+        "operationId": "FindUser",
+        "summary": "Find user",
+        "description": "Looks up a user by email / UPN (or object ID) and returns their object ID.",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Email or UPN"
+          },
+          {
+            "name": "$select",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "default": "id,displayName,mail,userPrincipalName",
+            "x-ms-visibility": "internal"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "User",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "x-ms-summary": "User ID"
+                },
+                "displayName": {
+                  "type": "string",
+                  "x-ms-summary": "Display name"
+                },
+                "mail": {
+                  "type": "string",
+                  "x-ms-summary": "Mail"
+                },
+                "userPrincipalName": {
+                  "type": "string",
+                  "x-ms-summary": "UPN"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "Agent": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Agent (package) ID, e.g. P_... or T_...",
+          "x-ms-summary": "Agent ID"
+        },
+        "displayName": {
+          "type": "string",
+          "x-ms-summary": "Name"
+        },
+        "shortDescription": {
+          "type": "string",
+          "x-ms-summary": "Short description"
+        },
+        "type": {
+          "type": "string",
+          "description": "microsoft, external, shared or custom",
+          "x-ms-summary": "Type"
+        },
+        "publisher": {
+          "type": "string",
+          "x-ms-summary": "Publisher"
+        },
+        "platform": {
+          "type": "string",
+          "x-ms-summary": "Platform"
+        },
+        "version": {
+          "type": "string",
+          "x-ms-summary": "Version"
+        },
+        "manifestVersion": {
+          "type": "string",
+          "x-ms-summary": "Manifest version"
+        },
+        "manifestId": {
+          "type": "string",
+          "x-ms-summary": "Manifest ID"
+        },
+        "appId": {
+          "type": "string",
+          "x-ms-summary": "App ID"
+        },
+        "assetId": {
+          "type": "string",
+          "x-ms-summary": "Asset ID"
+        },
+        "agentIdentityId": {
+          "type": "string",
+          "x-ms-summary": "Agent identity ID"
+        },
+        "isBlocked": {
+          "type": "boolean",
+          "x-ms-summary": "Is blocked"
+        },
+        "availableTo": {
+          "type": "string",
+          "description": "none, some or all",
+          "x-ms-summary": "Available to"
+        },
+        "deployedTo": {
+          "type": "string",
+          "description": "none, some or all",
+          "x-ms-summary": "Deployed to"
+        },
+        "ownerId": {
+          "type": "string",
+          "x-ms-summary": "Owner ID"
+        },
+        "owners": {
+          "type": "array",
+          "x-ms-summary": "Owners",
+          "items": {
+            "type": "object",
+            "properties": {
+              "resourceId": {
+                "type": "string",
+                "x-ms-summary": "Owner resource ID"
+              },
+              "resourceType": {
+                "type": "string",
+                "x-ms-summary": "Owner resource type"
+              }
+            }
+          }
+        },
+        "elementTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-ms-summary": "Element types"
+        },
+        "supportedHosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-ms-summary": "Supported hosts"
+        },
+        "createdDateTime": {
+          "type": "string",
+          "format": "date-time",
+          "x-ms-summary": "Created"
+        },
+        "lastModifiedDateTime": {
+          "type": "string",
+          "format": "date-time",
+          "x-ms-summary": "Last modified"
+        }
+      }
+    },
+    "AgentDetail": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Agent (package) ID, e.g. P_... or T_...",
+          "x-ms-summary": "Agent ID"
+        },
+        "displayName": {
+          "type": "string",
+          "x-ms-summary": "Name"
+        },
+        "shortDescription": {
+          "type": "string",
+          "x-ms-summary": "Short description"
+        },
+        "type": {
+          "type": "string",
+          "description": "microsoft, external, shared or custom",
+          "x-ms-summary": "Type"
+        },
+        "publisher": {
+          "type": "string",
+          "x-ms-summary": "Publisher"
+        },
+        "platform": {
+          "type": "string",
+          "x-ms-summary": "Platform"
+        },
+        "version": {
+          "type": "string",
+          "x-ms-summary": "Version"
+        },
+        "manifestVersion": {
+          "type": "string",
+          "x-ms-summary": "Manifest version"
+        },
+        "manifestId": {
+          "type": "string",
+          "x-ms-summary": "Manifest ID"
+        },
+        "appId": {
+          "type": "string",
+          "x-ms-summary": "App ID"
+        },
+        "assetId": {
+          "type": "string",
+          "x-ms-summary": "Asset ID"
+        },
+        "agentIdentityId": {
+          "type": "string",
+          "x-ms-summary": "Agent identity ID"
+        },
+        "isBlocked": {
+          "type": "boolean",
+          "x-ms-summary": "Is blocked"
+        },
+        "availableTo": {
+          "type": "string",
+          "description": "none, some or all",
+          "x-ms-summary": "Available to"
+        },
+        "deployedTo": {
+          "type": "string",
+          "description": "none, some or all",
+          "x-ms-summary": "Deployed to"
+        },
+        "ownerId": {
+          "type": "string",
+          "x-ms-summary": "Owner ID"
+        },
+        "owners": {
+          "type": "array",
+          "x-ms-summary": "Owners",
+          "items": {
+            "type": "object",
+            "properties": {
+              "resourceId": {
+                "type": "string",
+                "x-ms-summary": "Owner resource ID"
+              },
+              "resourceType": {
+                "type": "string",
+                "x-ms-summary": "Owner resource type"
+              }
+            }
+          }
+        },
+        "elementTypes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-ms-summary": "Element types"
+        },
+        "supportedHosts": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-ms-summary": "Supported hosts"
+        },
+        "createdDateTime": {
+          "type": "string",
+          "format": "date-time",
+          "x-ms-summary": "Created"
+        },
+        "lastModifiedDateTime": {
+          "type": "string",
+          "format": "date-time",
+          "x-ms-summary": "Last modified"
+        },
+        "longDescription": {
+          "type": "string",
+          "x-ms-summary": "Long description"
+        },
+        "categories": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "x-ms-summary": "Categories"
+        },
+        "activeUsers": {
+          "type": "integer",
+          "x-ms-summary": "Active users"
+        },
+        "totalSessions": {
+          "type": "integer",
+          "x-ms-summary": "Total sessions"
+        },
+        "totalRunTimeInHours": {
+          "type": "number",
+          "x-ms-summary": "Total run time (hours)"
+        },
+        "exceptionRate": {
+          "type": "number",
+          "x-ms-summary": "Exception rate"
+        },
+        "lastUsedDateTime": {
+          "type": "string",
+          "format": "date-time",
+          "x-ms-summary": "Last used"
+        },
+        "sensitivity": {
+          "type": "string",
+          "x-ms-summary": "Sensitivity"
+        },
+        "allowedUsersAndGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "resourceId": {
+                "type": "string",
+                "x-ms-summary": "Resource ID"
+              },
+              "resourceType": {
+                "type": "string",
+                "x-ms-summary": "Resource type"
+              }
+            }
+          },
+          "x-ms-summary": "Allowed users and groups"
+        },
+        "acquireUsersAndGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "resourceId": {
+                "type": "string",
+                "x-ms-summary": "Resource ID"
+              },
+              "resourceType": {
+                "type": "string",
+                "x-ms-summary": "Resource type"
+              }
+            }
+          },
+          "x-ms-summary": "Acquired by users and groups"
+        },
+        "sharedWithUsersAndGroups": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "resourceId": {
+                "type": "string",
+                "x-ms-summary": "Resource ID"
+              },
+              "resourceType": {
+                "type": "string",
+                "x-ms-summary": "Resource type"
+              }
+            }
+          },
+          "x-ms-summary": "Shared with users and groups"
+        }
+      }
+    }
+  },
+  "x-ms-connector-metadata": [
+    {
+      "propertyName": "Categories",
+      "propertyValue": "IT Operations;Productivity"
+    }
+  ]
+}
