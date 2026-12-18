@@ -1,28 +1,34 @@
 <#
 .SYNOPSIS
-  Zero-touch deploy of the "Agent 365 Admin" custom connector (credit-free) into a Power Platform solution.
+  Zero-touch deploy of the "Agent 365 Admin" (credit-free) and "Agent 365 Ask" (uses Copilot Credits) custom
+  connectors into one Power Platform solution.
 
 .DESCRIPTION
-  Manage Microsoft 365 Copilot agents (Agent Builder / shared / custom / Microsoft) from Power Automate and Power Apps:
-  list, get details and usage, block, unblock, reassign owner, download the package, find a user.
+  Agent 365 Admin - manage Microsoft 365 Copilot agents (Agent Builder / shared / custom / Microsoft) from
+  Power Automate and Power Apps: list, get details and usage, block, unblock, reassign owner, download the package,
+  find a user. Uses Microsoft Graph's Copilot admin catalog only (graph.microsoft.com/beta/copilot/admin/catalog/packages).
+  It does NOT consume Copilot Credits, Copilot Studio messages or Work IQ.
 
-  Uses Microsoft Graph's Copilot admin catalog only (graph.microsoft.com/beta/copilot/admin/catalog/packages).
-  It does NOT consume Copilot Credits, Copilot Studio messages or Work IQ. Sending prompts to an agent is
-  deliberately not included: every API that does that (Work IQ A2A/REST) is billed in Copilot Credits.
+  Agent 365 Ask - send a prompt to an Agent Builder agent (or to Microsoft 365 Copilot) and get the answer back.
+  Uses the Work IQ A2A API (workiq.svc.cloud.microsoft). Every Ask action IS billed in Copilot Credits: the tenant needs a
+  usage-based billing plan and each calling user must be assigned to it. Use -SkipAskConnector for a credit-free install.
 
   What the script does:
     1. Installs missing prerequisites (Azure CLI, Power Platform CLI) with winget / dotnet.
     2. Signs in to Azure CLI (Entra) and pac (Power Platform).
     3. Creates or reuses the Entra app registration "Agent 365 Admin Connector" with delegated Graph permissions
-       CopilotPackages.ReadWrite.All, CopilotPackages.Read.All, User.ReadBasic.All, offline_access, and grants admin consent.
+       CopilotPackages.ReadWrite.All, CopilotPackages.Read.All, User.ReadBasic.All, offline_access, plus (unless
+       -SkipAskConnector) the Work IQ service principal and the delegated Work IQ permission WorkIQAgent.Ask,
+       and grants admin consent.
     4. Creates or reuses the unmanaged solution "Agent365Admin" in the target environment.
-    5. Creates the custom connector in that solution, or updates it in place on re-runs.
+    5. Creates both custom connectors in that solution, or updates them in place on re-runs.
     6. Puts the client secret on the clipboard and opens the connector page. pac cannot store OAuth client secrets,
-       so you paste it once: Edit > Security > Client secret > Update connector.
+       so you paste it once per connector: Edit > Security > Client secret > Update connector (same secret for both).
 
 .PARAMETER EnvironmentId     Target environment GUID (needs Dataverse). Prompted if omitted.
 .PARAMETER AppDisplayName    Entra app registration name.
-.PARAMETER RotateSecret      Create a new client secret even if the connector already exists.
+.PARAMETER RotateSecret      Create a new client secret even if the connectors already exist.
+.PARAMETER SkipAskConnector  Credit-free install: deploy only "Agent 365 Admin"; no Work IQ permission, no Ask connector.
 .PARAMETER SkipPrereqInstall Don't install Azure CLI / pac automatically.
 
 .NOTES
@@ -35,6 +41,7 @@ param(
   [string]$EnvironmentId,
   [string]$AppDisplayName = 'Agent 365 Admin Connector',
   [switch]$RotateSecret,
+  [switch]$SkipAskConnector,
   [switch]$SkipPrereqInstall
 )
 
@@ -43,6 +50,8 @@ $root         = Split-Path -Parent $PSScriptRoot
 $connectorDir = Join-Path (Join-Path $root 'connectors') 'Agent365Admin'
 $solutionName = 'Agent365Admin'
 $connectorTitle = 'Agent 365 Admin'
+$askConnectorDir   = Join-Path (Join-Path $root 'connectors') 'Agent365Ask'
+$askConnectorTitle = 'Agent 365 Ask'
 $utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 
 # Microsoft Graph and the delegated permission ids the connector needs
@@ -53,6 +62,10 @@ $GraphScopes = [ordered]@{
   'User.ReadBasic.All'            = 'b340eb25-3456-403f-be2f-af7a0d370277'
   'offline_access'                = '7427e0e9-2fba-42fe-b0c0-848c9e6a8182'
 }
+# Work IQ (send a prompt to an agent). Billed in Copilot Credits.
+$WorkIqAppId    = 'fdcc1f02-fc51-4226-8753-f668596af7f7'
+$WorkIqAskScope = '0b1715fd-f4bf-4c63-b16d-5be31f9847c2'   # WorkIQAgent.Ask (delegated)
+$WorkIqSettleSeconds = 10                                   # wait after creating the Work IQ service principal
 $RedirectUri = 'https://global.consent.azure-apim.net/redirect'
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
@@ -84,6 +97,9 @@ function Az-Json {
 function Write-Json($path, $obj) { [System.IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 50), $utf8NoBom) }
 
 if (-not (Test-Path (Join-Path $connectorDir 'apiDefinition.swagger.json'))) { throw "Connector files not found in $connectorDir" }
+if (-not $SkipAskConnector -and -not (Test-Path (Join-Path $askConnectorDir 'apiDefinition.swagger.json'))) {
+  throw "Connector files not found in $askConnectorDir (use -SkipAskConnector to deploy only '$connectorTitle')"
+}
 
 # ---------- 1. prerequisites ----------
 Step 'Checking prerequisites'
@@ -155,6 +171,29 @@ $perm = ($GraphScopes.Values | ForEach-Object { "$_=Scope" })
 Run az (@('ad','app','permission','add','--id',$ClientId,'--api',$GraphAppId,'--api-permissions') + $perm) | Out-Null
 Ok ("Delegated Graph permissions: " + ($GraphScopes.Keys -join ', '))
 
+$workIqReady = $false
+if (-not $SkipAskConnector) {
+  # The tenant needs the Work IQ service principal before an app can ask for its permission.
+  $null = Try-Native az @('ad','sp','show','--id',$WorkIqAppId,'-o','json')
+  if ($LASTEXITCODE -eq 0) { $workIqReady = $true; Ok 'Work IQ service principal present' }
+  else {
+    $null = Try-Native az @('ad','sp','create','--id',$WorkIqAppId)
+    if ($LASTEXITCODE -eq 0) { $workIqReady = $true; Ok 'Created Work IQ service principal'; Start-Sleep -Seconds $WorkIqSettleSeconds }
+    else {
+      # "already exists" is reported as a failure, so check once more before giving up
+      $null = Try-Native az @('ad','sp','show','--id',$WorkIqAppId,'-o','json')
+      if ($LASTEXITCODE -eq 0) { $workIqReady = $true; Ok 'Work IQ service principal present' }
+    }
+  }
+  if ($workIqReady) {
+    Run az @('ad','app','permission','add','--id',$ClientId,'--api',$WorkIqAppId,'--api-permissions',"$WorkIqAskScope=Scope") | Out-Null
+    Ok 'Delegated Work IQ permission: WorkIQAgent.Ask'
+  } else {
+    Warn "Could not create the Work IQ service principal (needs a Global Administrator). Run: az ad sp create --id $WorkIqAppId"
+    Warn "then re-run this script. '$askConnectorTitle' is still deployed but cannot sign in until that is done."
+  }
+}
+
 $null = Try-Native az @('ad','sp','show','--id',$ClientId,'-o','json')
 if ($LASTEXITCODE -ne 0) { Run az @('ad','sp','create','--id',$ClientId) | Out-Null; Ok 'Created service principal' }
 
@@ -188,69 +227,116 @@ if ($solList -match "(?m)^\s*$solutionName\s") {
   Ok 'Solution created'
 }
 
-# ---------- 6. connector ----------
-Step "Custom connector '$connectorTitle'"
-$tmp = Join-Path ([IO.Path]::GetTempPath()) ("a365c-" + [guid]::NewGuid().ToString('N'))
-New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-$propsText = [System.IO.File]::ReadAllText((Join-Path $connectorDir 'apiProperties.json')).Replace('__CLIENT_ID__',$ClientId).Replace('__TENANT_ID__',$TenantId)
-$propsFile = Join-Path $tmp 'apiProperties.json'
-[System.IO.File]::WriteAllText($propsFile, $propsText, $utf8NoBom)
-$defFile  = Join-Path $connectorDir 'apiDefinition.swagger.json'
-$iconFile = Join-Path $connectorDir 'icon.png'
-$common = @('--api-definition-file',$defFile,'--api-properties-file',$propsFile,'--solution-unique-name',$solutionName,'--environment',$EnvironmentId)
-if (Test-Path $iconFile) { $common += @('--icon-file',$iconFile) }
+# ---------- 6. connectors ----------
+function Deploy-Connector {
+  # Creates the connector in the solution, or updates it in place. Returns @{ Id; IsNew }.
+  param([string]$Dir, [string]$Title, [string]$SavedId, [string]$List)
+  Step "Custom connector '$Title'"
+  $tmp = Join-Path ([IO.Path]::GetTempPath()) ("a365c-" + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+  $propsText = [System.IO.File]::ReadAllText((Join-Path $Dir 'apiProperties.json')).Replace('__CLIENT_ID__',$ClientId).Replace('__TENANT_ID__',$TenantId)
+  $propsFile = Join-Path $tmp 'apiProperties.json'
+  [System.IO.File]::WriteAllText($propsFile, $propsText, $utf8NoBom)
+  $defFile  = Join-Path $Dir 'apiDefinition.swagger.json'
+  $iconFile = Join-Path $Dir 'icon.png'
+  $common = @('--api-definition-file',$defFile,'--api-properties-file',$propsFile,'--solution-unique-name',$solutionName,'--environment',$EnvironmentId)
+  if (Test-Path $iconFile) { $common += @('--icon-file',$iconFile) }
 
-# Find an existing connector: saved id first, then by title in `pac connector list`
-$connectorId = $null
-$list = Try-Native pac @('connector','list','--environment',$EnvironmentId)
-if ($state -and $state.connectorId -and $list -match [regex]::Escape($state.connectorId)) { $connectorId = $state.connectorId }
-if (-not $connectorId) {
-  foreach ($line in ($list -split "`r?`n")) {
-    if ($line -match [regex]::Escape($connectorTitle) -and $line -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $connectorId = $Matches[1]; break }
+  # Find an existing connector: saved id first, then by title in `pac connector list`
+  $id = $null
+  if ($SavedId -and $List -match [regex]::Escape($SavedId)) { $id = $SavedId }
+  if (-not $id) {
+    foreach ($line in ($List -split "`r?`n")) {
+      if ($line -match [regex]::Escape($Title) -and $line -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $id = $Matches[1]; break }
+    }
   }
+
+  $new = $false
+  try {
+    if ($id) {
+      Run pac (@('connector','update','--connector-id',$id) + $common) | Out-Null
+      Ok "Updated connector $id"
+    } else {
+      $out = Run pac (@('connector','create') + $common)
+      if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $id = $Matches[1] }
+      $new = $true
+      Ok "Created connector $id"
+    }
+  } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+  return @{ Id = $id; IsNew = $new }
 }
 
-$isNew = $false
-if ($connectorId) {
-  Run pac (@('connector','update','--connector-id',$connectorId) + $common) | Out-Null
-  Ok "Updated connector $connectorId"
-} else {
-  $out = Run pac (@('connector','create') + $common)
-  if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $connectorId = $Matches[1] }
-  $isNew = $true
-  Ok "Created connector $connectorId"
+$list = Try-Native pac @('connector','list','--environment',$EnvironmentId)
+$savedId = $null; $savedAskId = $null
+if ($state) {
+  if ($state.PSObject.Properties['connectorId'])    { $savedId    = $state.connectorId }
+  if ($state.PSObject.Properties['askConnectorId']) { $savedAskId = $state.askConnectorId }
 }
-Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+
+$r = Deploy-Connector -Dir $connectorDir -Title $connectorTitle -SavedId $savedId -List $list
+$connectorId = $r.Id; $isNew = $r.IsNew
+
+$askConnectorId = $savedAskId
+if (-not $SkipAskConnector) {
+  $r = Deploy-Connector -Dir $askConnectorDir -Title $askConnectorTitle -SavedId $savedAskId -List $list
+  $askConnectorId = $r.Id
+  if ($r.IsNew) { $isNew = $true }
+}
 
 # ---------- 7. client secret (the one paste) ----------
 $secret = $null
 if ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet)) {
   Step 'Client secret'
-  $secret = (Run az @('ad','app','credential','reset','--id',$ClientId,'--append','--display-name','power-platform-connector','--years','2','--query','password','-o','tsv')).Trim()
+  # stdout only: az prints a "protect these credentials" warning on stderr that must not end up in the secret
+  $secret = (Try-Native az @('ad','app','credential','reset','--id',$ClientId,'--append','--display-name','power-platform-connector','--years','2','--query','password','-o','tsv')).Trim()
+  if ($LASTEXITCODE -ne 0 -or -not $secret) { throw "Could not create a client secret. Run: az ad app credential reset --id $ClientId --append" }
   Ok 'New client secret created (valid 2 years)'
 }
 
-Write-Json $statePath ([ordered]@{ connectorId = $connectorId; clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = $true; deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
+Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = $true; deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
 
 $portal = "https://make.powerautomate.com/environments/$EnvironmentId/connections/custom"
+$both = (-not $SkipAskConnector)
 Write-Host ''
 Write-Host '==================================================================' -ForegroundColor Green
-Write-Host " Agent 365 Admin connector deployed to solution '$solutionName'"   -ForegroundColor Green
+if ($both) { Write-Host " Agent 365 Admin + Agent 365 Ask deployed to solution '$solutionName'" -ForegroundColor Green }
+else       { Write-Host " Agent 365 Admin connector deployed to solution '$solutionName'"      -ForegroundColor Green }
 Write-Host '==================================================================' -ForegroundColor Green
-Write-Host "  Environment : $EnvironmentId"
-Write-Host "  Connector   : $connectorId"
-Write-Host "  Entra app   : $ClientId  (tenant $TenantId)"
+Write-Host "  Environment     : $EnvironmentId"
+Write-Host "  Agent 365 Admin : $connectorId"
+if ($both) { Write-Host "  Agent 365 Ask   : $askConnectorId" }
+Write-Host "  Entra app       : $ClientId  (tenant $TenantId)"
 if ($secret) {
   try { Set-Clipboard -Value $secret; $clip = 'It is on your clipboard.' } catch { $clip = "Secret: $secret" }
   Write-Host ''
-  Write-Host ' ONE MANUAL STEP (pac cannot store OAuth secrets):' -ForegroundColor Yellow
-  Write-Host "   $clip"
-  Write-Host "   In the page that opens: '$connectorTitle' > Edit > 2. Security > Client secret > paste > Update connector."
-  Write-Host '   Then 5. Test > New connection, and sign in with an AI Administrator / Global Administrator account.'
+  if ($both) {
+    Write-Host ' ONE MANUAL STEP, DONE TWICE (pac cannot store OAuth secrets):' -ForegroundColor Yellow
+    Write-Host "   $clip"
+    Write-Host '   In the page that opens, paste the SAME secret into BOTH connectors:'
+    Write-Host "     1. '$connectorTitle' > Edit > 2. Security > Client secret > paste > Update connector."
+    Write-Host "     2. '$askConnectorTitle' > Edit > 2. Security > Client secret > paste > Update connector."
+    Write-Host "   Then 5. Test > New connection on each. '$connectorTitle' needs an AI Administrator / Global Administrator;"
+    Write-Host "   '$askConnectorTitle' is signed in to by the person whose agents and work data should answer."
+  } else {
+    Write-Host ' ONE MANUAL STEP (pac cannot store OAuth secrets):' -ForegroundColor Yellow
+    Write-Host "   $clip"
+    Write-Host "   In the page that opens: '$connectorTitle' > Edit > 2. Security > Client secret > paste > Update connector."
+    Write-Host '   Then 5. Test > New connection, and sign in with an AI Administrator / Global Administrator account.'
+  }
   try { Start-Process $portal } catch { Write-Host "   Open: $portal" }
 } else {
   Write-Host '  Client secret unchanged (use -RotateSecret to issue a new one).'
   Write-Host '  If connections fail with invalid_client after this update, re-run with -RotateSecret and paste the new secret.' -ForegroundColor Yellow
 }
 Write-Host ''
-Write-Host '  No Copilot Credits are used: every operation is a Microsoft Graph admin call.'
+Write-Host "  '$connectorTitle' uses no Copilot Credits: every operation is a Microsoft Graph admin call."
+if ($both) {
+  Write-Host ''
+  Write-Host " WARNING: '$askConnectorTitle' actions CONSUME COPILOT CREDITS (Work IQ)." -ForegroundColor Yellow
+  Write-Host '   Before it works, an admin must (this script cannot do it for you):' -ForegroundColor Yellow
+  Write-Host '     - set up a usage-based (pay-as-you-go) billing plan for Copilot Credits with an Azure subscription, and' -ForegroundColor Yellow
+  Write-Host '     - assign every user who signs in to the connector to that billing plan.' -ForegroundColor Yellow
+  Write-Host "   Without it, Ask actions fail with 403 'not a member of a usage-based billing plan'." -ForegroundColor Yellow
+  Write-Host '   For a credit-free install, re-run with -SkipAskConnector and delete the Ask connector from the solution.' -ForegroundColor Yellow
+  if (-not $workIqReady) { Write-Host "   Also still to do: az ad sp create --id $WorkIqAppId, then re-run this script." -ForegroundColor Yellow }
+}

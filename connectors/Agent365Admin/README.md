@@ -6,28 +6,29 @@ There is no built-in connector for this.
 **No Copilot Credits.** Every operation is a Microsoft Graph admin call to the Copilot admin catalog
 (`https://graph.microsoft.com/beta/copilot/admin/catalog/packages`). Nothing goes through Work IQ, Copilot Studio or pay-as-you-go billing.
 
-> **Why there is no "send a prompt to an agent" action:** Microsoft's only API for that is Work IQ
-> (`workiq.svc.cloud.microsoft`, A2A/REST), and it is billed in Copilot Credits, even for Microsoft 365 Copilot licensed users
-> when the call comes from a custom app. The Copilot Studio "execute agent" connector also uses credits. People can still chat with an
-> agent in Copilot Chat under their own licence.
+> **Sending a prompt to an agent** is a separate connector, [Agent 365 Ask](../Agent365Ask/README.md), because Microsoft's only API
+> for that is Work IQ (`workiq.svc.cloud.microsoft`), and it is billed in Copilot Credits. The deploy script installs both connectors.
+> For a credit-free install, run it with `-SkipAskConnector`: you get this connector only.
 
 ## Deploy (zero touch)
 ```powershell
 .\DeployAgent365Connector.cmd                                   # prompts for the environment
 .\scripts\Deploy-Agent365Connector.ps1 -EnvironmentId <guid>
 .\scripts\Deploy-Agent365Connector.ps1 -EnvironmentId <guid> -RotateSecret   # issue a new client secret
+.\scripts\Deploy-Agent365Connector.ps1 -EnvironmentId <guid> -SkipAskConnector   # credit-free: this connector only
 ```
 The script:
 1. Installs Azure CLI and the Power Platform CLI if they are missing.
 2. Signs you in to both.
 3. Creates (or reuses) the Entra app registration **Agent 365 Admin Connector** with delegated Graph permissions
    `CopilotPackages.ReadWrite.All`, `CopilotPackages.Read.All`, `User.ReadBasic.All` and `offline_access`, and grants admin consent.
+   Unless you pass `-SkipAskConnector`, it also creates the Work IQ service principal and adds the delegated permission `WorkIQAgent.Ask`.
 4. Creates (or reuses) the unmanaged solution **Agent365Admin**.
-5. Creates the connector in that solution, or updates it in place when you run it again.
+5. Creates **Agent 365 Admin** and **Agent 365 Ask** in that solution, or updates them in place when you run it again.
 
-**One manual step:** `pac` cannot store OAuth client secrets. The script puts the secret on your clipboard and opens
+**One manual step per connector:** `pac` cannot store OAuth client secrets. The script puts the secret on your clipboard and opens
 the custom connectors page. Open **Agent 365 Admin**, then **Edit > Security > Client secret**, paste, and select **Update connector**.
-Then go to **Test > New connection**.
+Do the same, with the same secret, for **Agent 365 Ask**. Then go to **Test > New connection** on each.
 
 Who runs what:
 * **Running the script:** a Global Administrator, or someone who can create app registrations and grant admin consent.
@@ -39,7 +40,7 @@ Who runs what:
 | Action | Graph call | Permission |
 |---|---|---|
 | List agents (paged, `$filter`) | `GET /copilot/admin/catalog/packages` | CopilotPackages.Read.All |
-| Get agent details (usage, owners, sharing) | `GET /copilot/admin/catalog/packages/{id}` | CopilotPackages.Read.All |
+| Get agent details (usage, owners, sharing, element details) | `GET /copilot/admin/catalog/packages/{id}` | CopilotPackages.Read.All |
 | Block agent | `POST …/packages/{id}/block` | CopilotPackages.ReadWrite.All |
 | Unblock agent | `POST …/packages/{id}/unblock` | CopilotPackages.ReadWrite.All |
 | Reassign agent owner | `POST …/packages/{id}/reassign` `{ "userId": "<object id>" }` | CopilotPackages.ReadWrite.All |

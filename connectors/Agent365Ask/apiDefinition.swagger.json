@@ -1,0 +1,560 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Agent 365 Ask",
+    "version": "1.0.0",
+    "description": "Send a prompt to a Microsoft 365 Copilot agent (including Agent Builder agents) or to Microsoft 365 Copilot itself, and get the answer back. Uses the Work IQ A2A API with the signed-in user's identity. Every Ask action is billed in Copilot Credits through a usage-based billing plan."
+  },
+  "host": "workiq.svc.cloud.microsoft",
+  "basePath": "/a2a",
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "securityDefinitions": {
+    "oauth2-auth": {
+      "type": "oauth2",
+      "flow": "accessCode",
+      "authorizationUrl": "https://login.microsoftonline.com/common/oauth2/authorize",
+      "tokenUrl": "https://login.microsoftonline.com/common/oauth2/token",
+      "scopes": {
+        "api://workiq.svc.cloud.microsoft/.default": "Delegated Work IQ permission (WorkIQAgent.Ask) granted to the app registration"
+      }
+    }
+  },
+  "security": [
+    {
+      "oauth2-auth": [
+        "api://workiq.svc.cloud.microsoft/.default"
+      ]
+    }
+  ],
+  "paths": {
+    "/{agentId}": {
+      "post": {
+        "operationId": "AskAgent",
+        "summary": "Ask agent",
+        "description": "Sends a prompt to one specific Microsoft 365 Copilot agent, such as an agent made in Agent Builder, and returns its answer. Uses Copilot Credits: the signed-in user must be assigned to a usage-based (pay-as-you-go) billing plan. Waits for the full answer; long answers can hit the 120-second connector limit.",
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent ID",
+            "x-ms-url-encoding": "single",
+            "description": "The agent's ID: the part after /chat/agent/ in the address bar when the agent is open in Microsoft 365 Copilot Chat (m365.cloud.microsoft/chat), e.g. P_c0fd1ab0-....8ad61c39-.... Treat it as an opaque string."
+          },
+          {
+            "name": "A2A-Version",
+            "in": "header",
+            "required": true,
+            "type": "string",
+            "default": "1.0",
+            "x-ms-visibility": "internal",
+            "x-ms-summary": "A2A version",
+            "description": "A2A protocol version. Must be 1.0 for the SendMessage method."
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/AskRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The agent's answer (or a JSON-RPC error)",
+            "schema": {
+              "$ref": "#/definitions/AskResponse"
+            }
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "401": {
+            "description": "Not signed in, or the token is not for Work IQ"
+          },
+          "403": {
+            "description": "Forbidden. Usually: the user is not a member of a usage-based billing plan, or has no access to the agent."
+          },
+          "404": {
+            "description": "Agent not found, or not available to this user"
+          },
+          "429": {
+            "description": "Throttled"
+          }
+        }
+      }
+    },
+    "/": {
+      "post": {
+        "operationId": "AskCopilot",
+        "summary": "Ask Microsoft 365 Copilot",
+        "description": "Sends a prompt to Microsoft 365 Copilot (the default agent, grounded in the signed-in user's work data) and returns its answer. Uses Copilot Credits: the signed-in user must be assigned to a usage-based (pay-as-you-go) billing plan. Waits for the full answer; long answers can hit the 120-second connector limit.",
+        "parameters": [
+          {
+            "name": "A2A-Version",
+            "in": "header",
+            "required": true,
+            "type": "string",
+            "default": "1.0",
+            "x-ms-visibility": "internal",
+            "x-ms-summary": "A2A version",
+            "description": "A2A protocol version. Must be 1.0 for the SendMessage method."
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/AskRequest"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The agent's answer (or a JSON-RPC error)",
+            "schema": {
+              "$ref": "#/definitions/AskResponse"
+            }
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "401": {
+            "description": "Not signed in, or the token is not for Work IQ"
+          },
+          "403": {
+            "description": "Forbidden. Usually: the user is not a member of a usage-based billing plan, or has no access to the agent."
+          },
+          "404": {
+            "description": "Agent not found, or not available to this user"
+          },
+          "429": {
+            "description": "Throttled"
+          }
+        }
+      }
+    },
+    "/{agentId}/.well-known/agent-card.json": {
+      "get": {
+        "operationId": "GetAgentCard",
+        "summary": "Get agent card",
+        "description": "Returns the name and description of an agent. Use it to check that an Agent ID is valid and visible to the signed-in user before asking it something.",
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent ID",
+            "x-ms-url-encoding": "single",
+            "description": "The agent's ID: the part after /chat/agent/ in the address bar when the agent is open in Microsoft 365 Copilot Chat (m365.cloud.microsoft/chat), e.g. P_c0fd1ab0-....8ad61c39-.... Treat it as an opaque string."
+          },
+          {
+            "name": "A2A-Version",
+            "in": "header",
+            "required": true,
+            "type": "string",
+            "default": "1.0",
+            "x-ms-visibility": "internal",
+            "x-ms-summary": "A2A version",
+            "description": "A2A protocol version. Must be 1.0 for the SendMessage method."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agent card",
+            "schema": {
+              "$ref": "#/definitions/AgentCard"
+            }
+          },
+          "400": {
+            "description": "Bad request"
+          },
+          "401": {
+            "description": "Not signed in, or the token is not for Work IQ"
+          },
+          "403": {
+            "description": "Forbidden. Usually: the user is not a member of a usage-based billing plan, or has no access to the agent."
+          },
+          "404": {
+            "description": "Agent not found, or not available to this user"
+          },
+          "429": {
+            "description": "Throttled"
+          }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "AskRequest": {
+      "type": "object",
+      "required": [
+        "jsonrpc",
+        "id",
+        "method",
+        "params"
+      ],
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "default": "2.0",
+          "x-ms-visibility": "internal",
+          "x-ms-summary": "JSON-RPC version",
+          "description": "Always 2.0."
+        },
+        "id": {
+          "type": "string",
+          "default": "1",
+          "x-ms-visibility": "internal",
+          "x-ms-summary": "Request ID",
+          "description": "JSON-RPC request id, echoed back in the response. A constant is fine because each call is a single request/response."
+        },
+        "method": {
+          "type": "string",
+          "default": "SendMessage",
+          "x-ms-visibility": "internal",
+          "x-ms-summary": "Method",
+          "description": "Always SendMessage."
+        },
+        "params": {
+          "type": "object",
+          "required": [
+            "message"
+          ],
+          "properties": {
+            "message": {
+              "type": "object",
+              "required": [
+                "role",
+                "messageId",
+                "parts"
+              ],
+              "properties": {
+                "role": {
+                  "type": "string",
+                  "default": "ROLE_USER",
+                  "x-ms-visibility": "internal",
+                  "x-ms-summary": "Role",
+                  "description": "Always ROLE_USER."
+                },
+                "messageId": {
+                  "type": "string",
+                  "x-ms-summary": "Message ID",
+                  "x-ms-visibility": "important",
+                  "description": "A unique ID for this message. Use the expression guid()."
+                },
+                "contextId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (contextId)",
+                  "x-ms-visibility": "important",
+                  "description": "Leave empty to start a new conversation. For a follow-up question, pass the Conversation ID returned by the previous answer."
+                },
+                "parts": {
+                  "type": "array",
+                  "x-ms-summary": "Prompt",
+                  "x-ms-visibility": "important",
+                  "description": "The prompt to send. Add one item and type the prompt.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "text"
+                    ],
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Prompt text",
+                        "x-ms-visibility": "important",
+                        "description": "What you want to ask the agent."
+                      }
+                    }
+                  }
+                },
+                "metadata": {
+                  "type": "object",
+                  "properties": {
+                    "Location": {
+                      "type": "object",
+                      "required": [
+                        "timeZone"
+                      ],
+                      "properties": {
+                        "timeZone": {
+                          "type": "string",
+                          "default": "UTC",
+                          "x-ms-summary": "Time zone",
+                          "x-ms-visibility": "important",
+                          "description": "IANA time zone of the person asking, e.g. Europe/London or America/Los_Angeles. Grounds words like 'today' and 'this week'."
+                        },
+                        "timeZoneOffset": {
+                          "type": "integer",
+                          "format": "int32",
+                          "default": 0,
+                          "x-ms-summary": "Time zone offset (minutes)",
+                          "x-ms-visibility": "advanced",
+                          "description": "Offset from UTC in minutes for that time zone, e.g. 0 for UTC, 60 for UTC+1, -480 for UTC-8."
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "AskResponse": {
+      "type": "object",
+      "properties": {
+        "jsonrpc": {
+          "type": "string",
+          "x-ms-summary": "JSON-RPC version",
+          "x-ms-visibility": "internal"
+        },
+        "id": {
+          "type": "string",
+          "x-ms-summary": "Request ID",
+          "x-ms-visibility": "advanced"
+        },
+        "result": {
+          "type": "object",
+          "x-ms-summary": "Result",
+          "properties": {
+            "task": {
+              "type": "object",
+              "x-ms-summary": "Task",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "x-ms-summary": "Task ID",
+                  "x-ms-visibility": "advanced",
+                  "description": "ID of the task the agent ran."
+                },
+                "contextId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (contextId)",
+                  "description": "Pass this to the next Ask action to continue the same conversation."
+                },
+                "status": {
+                  "type": "object",
+                  "x-ms-summary": "Status",
+                  "properties": {
+                    "state": {
+                      "type": "string",
+                      "x-ms-summary": "State",
+                      "description": "TASK_STATE_COMPLETED when the answer is ready. Other values: TASK_STATE_FAILED, TASK_STATE_CANCELED, TASK_STATE_REJECTED, TASK_STATE_INPUT_REQUIRED, TASK_STATE_AUTH_REQUIRED, TASK_STATE_WORKING, TASK_STATE_SUBMITTED."
+                    },
+                    "message": {
+                      "type": "object",
+                      "x-ms-summary": "Status message",
+                      "properties": {
+                        "parts": {
+                          "type": "array",
+                          "x-ms-summary": "Status message",
+                          "description": "What the agent says when it did not complete, e.g. a question or a sign-in request.",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "text": {
+                                "type": "string",
+                                "x-ms-summary": "Status message text",
+                                "description": "Text of this part."
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "artifacts": {
+                  "type": "array",
+                  "x-ms-summary": "Answers",
+                  "description": "The agent's answer. Normally one item with one text part.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "artifactId": {
+                        "type": "string",
+                        "x-ms-summary": "Answer ID",
+                        "x-ms-visibility": "advanced"
+                      },
+                      "name": {
+                        "type": "string",
+                        "x-ms-summary": "Answer name",
+                        "x-ms-visibility": "advanced"
+                      },
+                      "parts": {
+                        "type": "array",
+                        "x-ms-summary": "Answer",
+                        "description": "Parts of the answer.",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "text": {
+                              "type": "string",
+                              "x-ms-summary": "Answer text",
+                              "description": "Text of this part."
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            },
+            "message": {
+              "type": "object",
+              "x-ms-summary": "Direct reply",
+              "description": "Present instead of Task when the agent replies with a plain message.",
+              "properties": {
+                "messageId": {
+                  "type": "string",
+                  "x-ms-summary": "Reply message ID",
+                  "x-ms-visibility": "advanced"
+                },
+                "contextId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (contextId, direct reply)",
+                  "x-ms-visibility": "advanced"
+                },
+                "role": {
+                  "type": "string",
+                  "x-ms-summary": "Reply role",
+                  "x-ms-visibility": "advanced"
+                },
+                "parts": {
+                  "type": "array",
+                  "x-ms-summary": "Direct reply",
+                  "description": "Parts of the reply.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Direct reply text",
+                        "description": "Text of this part."
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "error": {
+          "type": "object",
+          "x-ms-summary": "Error",
+          "description": "Present instead of Result when the request was rejected (the HTTP status can still be 200).",
+          "properties": {
+            "code": {
+              "type": "integer",
+              "format": "int32",
+              "x-ms-summary": "Error code",
+              "description": "JSON-RPC error code, e.g. -32601 method not found, -32602 invalid params."
+            },
+            "message": {
+              "type": "string",
+              "x-ms-summary": "Error message"
+            }
+          }
+        }
+      }
+    },
+    "AgentCard": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "x-ms-summary": "Agent name"
+        },
+        "description": {
+          "type": "string",
+          "x-ms-summary": "Agent description"
+        },
+        "version": {
+          "type": "string",
+          "x-ms-summary": "Agent version",
+          "x-ms-visibility": "advanced"
+        },
+        "url": {
+          "type": "string",
+          "x-ms-summary": "Agent endpoint URL (legacy field)",
+          "x-ms-visibility": "advanced"
+        },
+        "iconUrl": {
+          "type": "string",
+          "x-ms-summary": "Icon URL",
+          "x-ms-visibility": "advanced"
+        },
+        "supportedInterfaces": {
+          "type": "array",
+          "x-ms-summary": "Endpoints",
+          "x-ms-visibility": "advanced",
+          "items": {
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string",
+                "x-ms-summary": "Endpoint URL",
+                "description": "Where messages for this agent are posted. Should equal https://workiq.svc.cloud.microsoft/a2a/<Agent ID>."
+              },
+              "protocolBinding": {
+                "type": "string",
+                "x-ms-summary": "Protocol binding"
+              },
+              "protocolVersion": {
+                "type": "string",
+                "x-ms-summary": "Protocol version"
+              }
+            }
+          }
+        },
+        "capabilities": {
+          "type": "object",
+          "x-ms-summary": "Capabilities",
+          "properties": {
+            "streaming": {
+              "type": "boolean",
+              "x-ms-summary": "Supports streaming",
+              "x-ms-visibility": "advanced"
+            },
+            "pushNotifications": {
+              "type": "boolean",
+              "x-ms-summary": "Supports push notifications",
+              "x-ms-visibility": "advanced"
+            }
+          }
+        },
+        "provider": {
+          "type": "object",
+          "x-ms-summary": "Provider",
+          "properties": {
+            "organization": {
+              "type": "string",
+              "x-ms-summary": "Provider organization",
+              "x-ms-visibility": "advanced"
+            },
+            "url": {
+              "type": "string",
+              "x-ms-summary": "Provider URL",
+              "x-ms-visibility": "advanced"
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -652,6 +652,37 @@
             }
           },
           "x-ms-summary": "Shared with users and groups"
+        },
+        "elementDetails": {
+          "type": "array",
+          "x-ms-summary": "Element details",
+          "description": "What the package contains, grouped by element type (e.g. declarativeAgent, bot).",
+          "items": {
+            "type": "object",
+            "properties": {
+              "elementType": {
+                "type": "string",
+                "x-ms-summary": "Element type"
+              },
+              "elements": {
+                "type": "array",
+                "x-ms-summary": "Elements",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "x-ms-summary": "Element ID"
+                    },
+                    "definition": {
+                      "type": "string",
+                      "x-ms-summary": "Element definition (JSON)"
+                    }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

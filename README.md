@@ -7,8 +7,12 @@ transfer ownership of selected items, or everything, to a new owner.
 **No Azure app registration.** It runs on the signed-in admin's own connector connections:
 Power Apps for Admins, Power Platform for Admins, Power Automate Management (+ optional Power Automate for Admins), Office 365 Users.
 
-> **New: [Agent 365 Admin connector](connectors/Agent365Admin/README.md).** A credit-free custom connector to list, inspect, block, unblock
-> and reassign the owner of Microsoft 365 Copilot / Agent Builder agents from Power Automate and Power Apps. Deploy it with `DeployAgent365Connector.cmd`.
+> **New: two custom connectors for Microsoft 365 Copilot / Agent Builder agents**, deployed together by `DeployAgent365Connector.cmd`.
+> * **[Agent 365 Admin](connectors/Agent365Admin/README.md)** (credit-free): list, inspect, block, unblock and reassign the owner of agents
+>   from Power Automate and Power Apps.
+> * **[Agent 365 Ask](connectors/Agent365Ask/README.md)** (uses Copilot Credits): send a prompt to an Agent Builder agent, or to
+>   Microsoft 365 Copilot, and get the answer back in your flow. Needs a usage-based billing plan with the calling users assigned to it.
+>   The README has a step-by-step example flow. Use `-SkipAskConnector` to install only the credit-free connector.
 
 ## Deploy (zero touch)
 
