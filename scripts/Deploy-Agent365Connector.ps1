@@ -1,13 +1,17 @@
 <#
 .SYNOPSIS
-  Zero-touch deploy of the "Agent 365 Admin" (credit-free) and "Agent 365 Ask" (uses Copilot Credits) custom
-  connectors into one Power Platform solution.
+  Zero-touch deploy of the "Agent 365 Admin" and "Agent 365 Chat" (both credit-free) and "Agent 365 Ask"
+  (uses Copilot Credits) custom connectors into one Power Platform solution.
 
 .DESCRIPTION
   Agent 365 Admin - manage Microsoft 365 Copilot agents (Agent Builder / shared / custom / Microsoft) from
   Power Automate and Power Apps: list, get details and usage, block, unblock, reassign owner, download the package,
   find a user. Uses Microsoft Graph's Copilot admin catalog only (graph.microsoft.com/beta/copilot/admin/catalog/packages).
   It does NOT consume Copilot Credits, Copilot Studio messages or Work IQ.
+
+  Agent 365 Chat - NO CREDITS. Ask Microsoft 365 Copilot with an Agent Builder agent's instructions and knowledge
+  files, through the Microsoft 365 Copilot Chat API in Microsoft Graph (included with a Microsoft 365 Copilot licence).
+  It cannot call an agent by ID; it reproduces the agent from its instructions. Use -SkipChatConnector to leave it out.
 
   Agent 365 Ask - send a prompt to an Agent Builder agent (or to Microsoft 365 Copilot) and get the answer back.
   Uses the Work IQ A2A API (workiq.svc.cloud.microsoft). Every Ask action IS billed in Copilot Credits: the tenant needs a
@@ -29,6 +33,8 @@
 .PARAMETER AppDisplayName    Entra app registration name.
 .PARAMETER ConnectorId       Existing 'Agent 365 Admin' connector ID to update (overrides the saved one).
 .PARAMETER AskConnectorId    Existing 'Agent 365 Ask' connector ID to update (overrides the saved one).
+.PARAMETER ChatConnectorId   Existing 'Agent 365 Chat' connector ID to update (overrides the saved one).
+.PARAMETER SkipChatConnector Leave out 'Agent 365 Chat' and its Graph permissions (Sites/Mail/People/transcripts/chats/channel messages/connector items).
 .PARAMETER RotateSecret      Create a new client secret even if the connectors already exist.
 .PARAMETER SkipAskConnector  Credit-free install: deploy only "Agent 365 Admin"; no Work IQ permission, no Ask connector.
 .PARAMETER SkipPrereqInstall Don't install Azure CLI / pac automatically.
@@ -44,6 +50,8 @@ param(
   [string]$AppDisplayName = 'Agent 365 Admin Connector',
   [string]$ConnectorId,
   [string]$AskConnectorId,
+  [string]$ChatConnectorId,
+  [switch]$SkipChatConnector,
   [switch]$RotateSecret,
   [switch]$SkipAskConnector,
   [switch]$SkipPrereqInstall
@@ -56,6 +64,8 @@ $solutionName = 'Agent365Admin'
 $connectorTitle = 'Agent 365 Admin'
 $askConnectorDir   = Join-Path (Join-Path $root 'connectors') 'Agent365Ask'
 $askConnectorTitle = 'Agent 365 Ask'
+$chatConnectorDir   = Join-Path (Join-Path $root 'connectors') 'Agent365Chat'
+$chatConnectorTitle = 'Agent 365 Chat'
 $utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 
 # Microsoft Graph and the delegated permission ids the connector needs
@@ -66,6 +76,17 @@ $GraphScopes = [ordered]@{
   'User.ReadBasic.All'            = 'b340eb25-3456-403f-be2f-af7a0d370277'
   'offline_access'                = '7427e0e9-2fba-42fe-b0c0-848c9e6a8182'
 }
+# Agent 365 Chat: the Microsoft 365 Copilot Chat API needs ALL of these delegated permissions
+$ChatScopes = [ordered]@{
+  'Sites.Read.All'                   = '205e70e5-aba6-4c52-a976-6d2d46c48043'
+  'Mail.Read'                        = '570282fd-fa5c-430d-a7fd-fc8dc98a9dca'
+  'People.Read.All'                  = 'b89f9189-71a5-4e70-b041-9887f0bc7e4a'
+  'OnlineMeetingTranscript.Read.All' = '30b87d18-ebb1-45db-97f8-82ccb1f0190c'
+  'Chat.Read'                        = 'f501c180-9344-439a-bca0-6cbf209fd270'
+  'ChannelMessage.Read.All'          = '767156cb-16ae-4d10-8f8b-41b657c8c8c8'
+  'ExternalItem.Read.All'            = '922f9392-b1b7-483c-a4be-0089be7704fb'
+}
+if (-not $SkipChatConnector) { foreach ($k in $ChatScopes.Keys) { $GraphScopes[$k] = $ChatScopes[$k] } }
 # Work IQ (send a prompt to an agent). Billed in Copilot Credits.
 $WorkIqAppId    = 'fdcc1f02-fc51-4226-8753-f668596af7f7'
 $WorkIqAskScope = '0b1715fd-f4bf-4c63-b16d-5be31f9847c2'   # WorkIQAgent.Ask (delegated)
@@ -103,6 +124,10 @@ function Write-Json($path, $obj) { [System.IO.File]::WriteAllText($path, ($obj |
 if (-not (Test-Path (Join-Path $connectorDir 'apiDefinition.swagger.json'))) { throw "Connector files not found in $connectorDir" }
 if (-not $SkipAskConnector -and -not (Test-Path (Join-Path $askConnectorDir 'apiDefinition.swagger.json'))) {
   throw "Connector files not found in $askConnectorDir (use -SkipAskConnector to deploy only '$connectorTitle')"
+}
+
+if (-not $SkipChatConnector -and -not (Test-Path (Join-Path $chatConnectorDir 'apiDefinition.swagger.json'))) {
+  throw "Connector files not found in $chatConnectorDir (use -SkipChatConnector to leave it out)"
 }
 
 # ---------- 1. prerequisites ----------
@@ -280,7 +305,7 @@ function Deploy-Connector {
     }
     if ($List.IndexOf($Title, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($DeployedBefore -and -not $List.Trim())) {
       Warn "'$Title' may already exist but its ID could not be read. Skipped so no duplicate is created."
-      Warn "Re-run with -$(if ($Title -like '*Ask*') {'AskConnectorId'} else {'ConnectorId'}) <id> (the ID is in the connector's URL in the maker portal)."
+      Warn "Re-run with -$(if ($Title -like '*Ask*') {'AskConnectorId'} elseif ($Title -like '*Chat*') {'ChatConnectorId'} else {'ConnectorId'}) <id> (the ID is in the connector's URL in the maker portal)."
       return @{ Id = $null; IsNew = $false }
     }
 
@@ -300,13 +325,15 @@ function Deploy-Connector {
 }
 
 $list = [string](Try-Native pac @('connector','list','--environment',$EnvironmentId))
-$savedId = $null; $savedAskId = $null
+$savedId = $null; $savedAskId = $null; $savedChatId = $null
 if ($state) {
   if ($state.PSObject.Properties['connectorId'])    { $savedId    = $state.connectorId }
   if ($state.PSObject.Properties['askConnectorId']) { $savedAskId = $state.askConnectorId }
+  if ($state.PSObject.Properties['chatConnectorId']) { $savedChatId = $state.chatConnectorId }
 }
 if ($ConnectorId)    { $savedId    = $ConnectorId.Trim() }
 if ($AskConnectorId) { $savedAskId = $AskConnectorId.Trim() }
+if ($ChatConnectorId) { $savedChatId = $ChatConnectorId.Trim() }
 
 $r = Deploy-Connector -Dir $connectorDir -Title $connectorTitle -SavedId $savedId -List $list -DeployedBefore ([bool]$state)
 $connectorId = $(if ($r.Id) { $r.Id } else { $savedId }); $isNew = $r.IsNew
@@ -315,6 +342,13 @@ $askConnectorId = $savedAskId
 if (-not $SkipAskConnector) {
   $r = Deploy-Connector -Dir $askConnectorDir -Title $askConnectorTitle -SavedId $savedAskId -List $list -DeployedBefore ([bool]$state)
   $askConnectorId = $(if ($r.Id) { $r.Id } else { $savedAskId })
+  if ($r.IsNew) { $isNew = $true }
+}
+
+$chatConnectorId = $savedChatId
+if (-not $SkipChatConnector) {
+  $r = Deploy-Connector -Dir $chatConnectorDir -Title $chatConnectorTitle -SavedId $savedChatId -List $list -DeployedBefore ([bool]$state)
+  $chatConnectorId = $(if ($r.Id) { $r.Id } else { $savedChatId })
   if ($r.IsNew) { $isNew = $true }
 }
 
@@ -328,36 +362,32 @@ if ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet)) {
   Ok 'New client secret created (valid 2 years)'
 }
 
-Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = $true; deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
+Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; chatConnectorId = $chatConnectorId; clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = $true; deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
 
 $portal = "https://make.powerautomate.com/environments/$EnvironmentId/connections/custom"
 $both = (-not $SkipAskConnector)
+$deployed = @($connectorTitle)
+if (-not $SkipChatConnector) { $deployed += $chatConnectorTitle }
+if ($both) { $deployed += $askConnectorTitle }
 Write-Host ''
 Write-Host '==================================================================' -ForegroundColor Green
-if ($both) { Write-Host " Agent 365 Admin + Agent 365 Ask deployed to solution '$solutionName'" -ForegroundColor Green }
-else       { Write-Host " Agent 365 Admin connector deployed to solution '$solutionName'"      -ForegroundColor Green }
+Write-Host (" " + ($deployed -join ' + ') + " deployed to solution '$solutionName'") -ForegroundColor Green
 Write-Host '==================================================================' -ForegroundColor Green
 Write-Host "  Environment     : $EnvironmentId"
 Write-Host "  Agent 365 Admin : $connectorId"
+if (-not $SkipChatConnector) { Write-Host "  Agent 365 Chat  : $chatConnectorId" }
 if ($both) { Write-Host "  Agent 365 Ask   : $askConnectorId" }
 Write-Host "  Entra app       : $ClientId  (tenant $TenantId)"
 if ($secret) {
   try { Set-Clipboard -Value $secret; $clip = 'It is on your clipboard.' } catch { $clip = "Secret: $secret" }
   Write-Host ''
-  if ($both) {
-    Write-Host ' ONE MANUAL STEP, DONE TWICE (pac cannot store OAuth secrets):' -ForegroundColor Yellow
-    Write-Host "   $clip"
-    Write-Host '   In the page that opens, paste the SAME secret into BOTH connectors:'
-    Write-Host "     1. '$connectorTitle' > Edit > 2. Security > Client secret > paste > Update connector."
-    Write-Host "     2. '$askConnectorTitle' > Edit > 2. Security > Client secret > paste > Update connector."
-    Write-Host "   Then 5. Test > New connection on each. '$connectorTitle' needs an AI Administrator / Global Administrator;"
-    Write-Host "   '$askConnectorTitle' is signed in to by the person whose agents and work data should answer."
-  } else {
-    Write-Host ' ONE MANUAL STEP (pac cannot store OAuth secrets):' -ForegroundColor Yellow
-    Write-Host "   $clip"
-    Write-Host "   In the page that opens: '$connectorTitle' > Edit > 2. Security > Client secret > paste > Update connector."
-    Write-Host '   Then 5. Test > New connection, and sign in with an AI Administrator / Global Administrator account.'
-  }
+  Write-Host " ONE MANUAL STEP PER CONNECTOR (pac cannot store OAuth secrets):" -ForegroundColor Yellow
+  Write-Host "   $clip"
+  Write-Host '   In the page that opens, paste the SAME secret into each connector:'
+  $n = 1
+  foreach ($t in $deployed) { Write-Host "     $n. '$t' > Edit > 2. Security > Client secret > paste > Update connector."; $n++ }
+  Write-Host "   Then 5. Test > New connection on each. '$connectorTitle' needs an AI Administrator / Global Administrator."
+  if (-not $SkipChatConnector) { Write-Host "   '$chatConnectorTitle' is signed in to by a user WITH a Microsoft 365 Copilot licence." }
   try { Start-Process $portal } catch { Write-Host "   Open: $portal" }
 } else {
   Write-Host '  Client secret unchanged (use -RotateSecret to issue a new one).'
@@ -365,6 +395,10 @@ if ($secret) {
 }
 Write-Host ''
 Write-Host "  '$connectorTitle' uses no Copilot Credits: every operation is a Microsoft Graph admin call."
+if (-not $SkipChatConnector) {
+  Write-Host "  '$chatConnectorTitle' uses no Copilot Credits: the Microsoft 365 Copilot Chat API is included with a Microsoft 365 Copilot licence."
+  Write-Host "  (It answers with the agent's instructions and knowledge files; it does not call the agent by ID.)"
+}
 if ($both) {
   Write-Host ''
   Write-Host " WARNING: '$askConnectorTitle' actions CONSUME COPILOT CREDITS (Work IQ)." -ForegroundColor Yellow

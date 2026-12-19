@@ -1,0 +1,343 @@
+{
+  "swagger": "2.0",
+  "info": {
+    "title": "Agent 365 Chat",
+    "version": "1.0.0",
+    "description": "Credit-free: ask Microsoft 365 Copilot with an Agent Builder agent's instructions and knowledge files, through the Microsoft 365 Copilot Chat API in Microsoft Graph. No Copilot Credits: the Chat API is included with a Microsoft 365 Copilot licence (every user who signs in needs one). It cannot invoke an agent by ID: it reproduces the agent from its instructions and knowledge."
+  },
+  "host": "graph.microsoft.com",
+  "basePath": "/beta",
+  "schemes": [
+    "https"
+  ],
+  "consumes": [
+    "application/json"
+  ],
+  "produces": [
+    "application/json"
+  ],
+  "securityDefinitions": {
+    "oauth2-auth": {
+      "type": "oauth2",
+      "flow": "accessCode",
+      "authorizationUrl": "https://login.microsoftonline.com/common/oauth2/authorize",
+      "tokenUrl": "https://login.microsoftonline.com/common/oauth2/authorize",
+      "scopes": {
+        "https://graph.microsoft.com/.default": "Delegated permissions granted to the app registration"
+      }
+    }
+  },
+  "security": [
+    {
+      "oauth2-auth": [
+        "https://graph.microsoft.com/.default"
+      ]
+    }
+  ],
+  "paths": {
+    "/copilot/conversations": {
+      "post": {
+        "operationId": "StartConversation",
+        "summary": "Start conversation",
+        "description": "Starts a Microsoft 365 Copilot conversation. Use its Conversation ID in 'Ask with agent instructions'. Reuse the same ID for follow-up questions.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "x-ms-visibility": "internal",
+            "schema": {
+              "type": "object",
+              "properties": {}
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Conversation",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID"
+                },
+                "displayName": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation name"
+                },
+                "state": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation state"
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "createdDateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "x-ms-summary": "Conversation created"
+                },
+                "messages": {
+                  "type": "array",
+                  "x-ms-summary": "Messages",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "@odata.type": {
+                        "type": "string",
+                        "x-ms-summary": "Message type",
+                        "description": "#microsoft.graph.copilotConversationResponseMessage"
+                      },
+                      "id": {
+                        "type": "string",
+                        "x-ms-summary": "Message ID"
+                      },
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Message text",
+                        "description": "The first message echoes your prompt; the last message is Copilot's answer."
+                      },
+                      "createdDateTime": {
+                        "type": "string",
+                        "format": "date-time",
+                        "x-ms-summary": "Message created"
+                      },
+                      "attributions": {
+                        "type": "array",
+                        "x-ms-summary": "Citations",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "attributionType": {
+                              "type": "string",
+                              "x-ms-summary": "Citation type"
+                            },
+                            "providerDisplayName": {
+                              "type": "string",
+                              "x-ms-summary": "Citation title"
+                            },
+                            "seeMoreWebUrl": {
+                              "type": "string",
+                              "x-ms-summary": "Citation URL"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/conversations/{conversationId}/chat": {
+      "post": {
+        "operationId": "AskWithAgentInstructions",
+        "summary": "Ask with agent instructions (no credits)",
+        "description": "Sends a prompt to Microsoft 365 Copilot in a conversation, grounded on your work data, with the agent's instructions and knowledge files. The answer is the text of the LAST item in Messages. No Copilot Credits; needs a Microsoft 365 Copilot licence.",
+        "parameters": [
+          {
+            "name": "conversationId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Conversation ID",
+            "description": "From 'Start conversation'."
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "message",
+                "locationHint"
+              ],
+              "properties": {
+                "message": {
+                  "type": "object",
+                  "required": [
+                    "text"
+                  ],
+                  "properties": {
+                    "text": {
+                      "type": "string",
+                      "x-ms-summary": "Prompt",
+                      "description": "What to ask."
+                    }
+                  }
+                },
+                "additionalContext": {
+                  "type": "array",
+                  "x-ms-summary": "Agent instructions",
+                  "description": "Paste the agent's instructions here (Agent Builder > Configure > Instructions) so Copilot answers as that agent.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "text"
+                    ],
+                    "properties": {
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Instructions text"
+                      },
+                      "description": {
+                        "type": "string",
+                        "x-ms-summary": "Instructions label",
+                        "default": "Agent instructions: follow these when answering."
+                      }
+                    }
+                  }
+                },
+                "contextualResources": {
+                  "type": "object",
+                  "properties": {
+                    "files": {
+                      "type": "array",
+                      "x-ms-summary": "Knowledge files",
+                      "description": "OneDrive / SharePoint file URLs the agent uses as knowledge.",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "uri"
+                        ],
+                        "properties": {
+                          "uri": {
+                            "type": "string",
+                            "x-ms-summary": "File URL"
+                          }
+                        }
+                      }
+                    },
+                    "webContext": {
+                      "type": "object",
+                      "properties": {
+                        "isWebEnabled": {
+                          "type": "boolean",
+                          "x-ms-summary": "Use web search",
+                          "default": true,
+                          "description": "Set to No to answer only from work data. Applies to this message only."
+                        }
+                      }
+                    }
+                  }
+                },
+                "locationHint": {
+                  "type": "object",
+                  "required": [
+                    "timeZone"
+                  ],
+                  "properties": {
+                    "timeZone": {
+                      "type": "string",
+                      "x-ms-summary": "Time zone",
+                      "default": "UTC",
+                      "description": "IANA time zone, e.g. Europe/London or America/New_York."
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Conversation with the answer",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID"
+                },
+                "displayName": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation name"
+                },
+                "state": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation state"
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "createdDateTime": {
+                  "type": "string",
+                  "format": "date-time",
+                  "x-ms-summary": "Conversation created"
+                },
+                "messages": {
+                  "type": "array",
+                  "x-ms-summary": "Messages",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "@odata.type": {
+                        "type": "string",
+                        "x-ms-summary": "Message type",
+                        "description": "#microsoft.graph.copilotConversationResponseMessage"
+                      },
+                      "id": {
+                        "type": "string",
+                        "x-ms-summary": "Message ID"
+                      },
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Message text",
+                        "description": "The first message echoes your prompt; the last message is Copilot's answer."
+                      },
+                      "createdDateTime": {
+                        "type": "string",
+                        "format": "date-time",
+                        "x-ms-summary": "Message created"
+                      },
+                      "attributions": {
+                        "type": "array",
+                        "x-ms-summary": "Citations",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "attributionType": {
+                              "type": "string",
+                              "x-ms-summary": "Citation type"
+                            },
+                            "providerDisplayName": {
+                              "type": "string",
+                              "x-ms-summary": "Citation title"
+                            },
+                            "seeMoreWebUrl": {
+                              "type": "string",
+                              "x-ms-summary": "Citation URL"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    }
+  },
+  "x-ms-connector-metadata": [
+    {
+      "propertyName": "Categories",
+      "propertyValue": "AI;Productivity"
+    }
+  ]
+}
