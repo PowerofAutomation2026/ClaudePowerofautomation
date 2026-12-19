@@ -99,7 +99,7 @@ $WorkIqSettleSeconds = 10                                   # wait after creatin
 $GlobalRedirectUri = 'https://global.consent.azure-apim.net/redirect'
 # Connectors get their own redirect URL: $GlobalRedirectUri/<connectorinternalid without 'shared_'>. It is read after the deploy.
 $ConsentHostRx = '^https://[a-z0-9-]+\.consent\.azure-apim\.(net|us|cn)/redirect(/[^\s?#]+)?$'
-$RedirectLookupTries = 5; $RedirectLookupWaitSeconds = 4   # a new connector's internal id can take a moment to appear
+$RedirectLookupTries = 10; $RedirectLookupWaitSeconds = 6   # a new connector's internal id can take a moment to appear
 $extraRedirectUris = @()
 foreach ($u in @($RedirectUri)) { if ($u) { $extraRedirectUris += @(($u -split '[,;\s]+') | Where-Object { $_ }) } }
 foreach ($u in $extraRedirectUris) { if ($u -notmatch '^https://[^\s/]+/\S*$') { throw "-RedirectUri '$u' is not an https URL." } }
@@ -437,6 +437,15 @@ function Get-ConnectorRedirectUris {
     if ($all) {
       $hit = @(@($all.value) | Where-Object { $_ -and $_.properties -and $_.properties.displayName -eq $Title })
       if ($hit.Count -eq 1) { $api = $hit[0] }
+      elseif ($hit.Count -gt 1) {
+        # Several connectors share this name (an older copy is still there): register every one's URL, extra URIs are harmless.
+        foreach ($h in $hit) {
+          $hu = $null
+          try { $hu = [string]$h.properties.connectionParameters.token.oAuthSettings.redirectUrl } catch { }
+          if ($hu -and $hu -match $ConsentHostRx) { $uris += $hu }
+          elseif ("$($h.name)" -like 'shared_*') { $uris += "$GlobalRedirectUri/" + ("$($h.name)" -replace '^shared_','') }
+        }
+      }
     }
   }
   if ($api) {
