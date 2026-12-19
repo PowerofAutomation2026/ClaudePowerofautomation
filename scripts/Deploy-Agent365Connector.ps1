@@ -27,6 +27,8 @@
 
 .PARAMETER EnvironmentId     Target environment GUID (needs Dataverse). Prompted if omitted.
 .PARAMETER AppDisplayName    Entra app registration name.
+.PARAMETER ConnectorId       Existing 'Agent 365 Admin' connector ID to update (overrides the saved one).
+.PARAMETER AskConnectorId    Existing 'Agent 365 Ask' connector ID to update (overrides the saved one).
 .PARAMETER RotateSecret      Create a new client secret even if the connectors already exist.
 .PARAMETER SkipAskConnector  Credit-free install: deploy only "Agent 365 Admin"; no Work IQ permission, no Ask connector.
 .PARAMETER SkipPrereqInstall Don't install Azure CLI / pac automatically.
@@ -40,6 +42,8 @@
 param(
   [string]$EnvironmentId,
   [string]$AppDisplayName = 'Agent 365 Admin Connector',
+  [string]$ConnectorId,
+  [string]$AskConnectorId,
   [switch]$RotateSecret,
   [switch]$SkipAskConnector,
   [switch]$SkipPrereqInstall
@@ -228,18 +232,24 @@ if ($solList -match "(?i)\b$solutionName\b") {
 }
 
 # ---------- 6. connectors ----------
-function Find-ConnectorId {
-  # Reads the connector's ID from `pac connector list` output: a GUID on the line that has the title.
+$GuidRx = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+
+function Find-ConnectorIds {
+  # Every GUID on a line of `pac connector list` that mentions the title (case-insensitive).
   param([string]$List, [string]$Title)
+  $ids = @()
   foreach ($line in ($List -split "`r?`n")) {
-    if ($line -match [regex]::Escape($Title) -and $line -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { return $Matches[1] }
+    if ($line.IndexOf($Title, [StringComparison]::OrdinalIgnoreCase) -ge 0) {
+      foreach ($m in [regex]::Matches($line, $GuidRx)) { $ids += $m.Value }
+    }
   }
-  return $null
+  return ,@($ids | Select-Object -Unique)
 }
 
 function Deploy-Connector {
-  # Creates the connector in the solution, or updates it in place. Returns @{ Id; IsNew }.
-  param([string]$Dir, [string]$Title, [string]$SavedId, [string]$List)
+  # Updates the existing connector in place, or creates it in the solution. Returns @{ Id; IsNew }.
+  # Never creates a second copy: if this environment was deployed to before and the connector can't be found, it stops.
+  param([string]$Dir, [string]$Title, [string]$SavedId, [string]$List, [bool]$DeployedBefore)
   Step "Custom connector '$Title'"
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("a365c-" + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -251,48 +261,60 @@ function Deploy-Connector {
   $common = @('--api-definition-file',$defFile,'--api-properties-file',$propsFile,'--solution-unique-name',$solutionName,'--environment',$EnvironmentId)
   if (Test-Path $iconFile) { $common += @('--icon-file',$iconFile) }
 
-  # Find an existing connector: saved id first, then by title in `pac connector list`
-  $id = $null
-  if ($SavedId -and $List -match [regex]::Escape($SavedId)) { $id = $SavedId }
-  if (-not $id) { $id = Find-ConnectorId $List $Title }
-  if (-not $id -and $List -match ('(?m)^.*' + [regex]::Escape($Title) + '\s*$')) {
-    # The name is listed but no ID could be read: never create a duplicate.
-    Warn "'$Title' already exists but its ID could not be read from 'pac connector list'. Skipped to avoid a duplicate."
-    Warn "Update it in the maker portal, or delete it and re-run."
-    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
-    return @{ Id = $null; IsNew = $false }
-  }
-
-  $new = $false
   try {
-    if ($id) {
+    # 1. The ID passed in or saved by the last run: update it directly.
+    if ($SavedId) {
+      $null = Try-Native pac (@('connector','update','--connector-id',$SavedId) + $common)
+      if ($LASTEXITCODE -eq 0) { Ok "Updated connector $SavedId"; return @{ Id = $SavedId; IsNew = $false } }
+      Warn "Could not update saved connector $SavedId (deleted?). Looking it up by name."
+    }
+
+    # 2. By name in `pac connector list`.
+    $found = Find-ConnectorIds $List $Title
+    if ($found.Count -gt 1) { Warn ("Several connectors named '$Title': " + ($found -join ', ') + ". Updating the first; delete the others.") }
+    if ($found.Count -ge 1) {
+      $id = $found[0]
       Run pac (@('connector','update','--connector-id',$id) + $common) | Out-Null
       Ok "Updated connector $id"
-    } else {
-      $out = Run pac (@('connector','create') + $common)
-      if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $id = $Matches[1] }
-      if (-not $id) { $id = Find-ConnectorId (Try-Native pac @('connector','list','--environment',$EnvironmentId)) $Title }
-      $new = $true
-      Ok "Created connector $id"
+      return @{ Id = $id; IsNew = $false }
     }
+    if ($List.IndexOf($Title, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($DeployedBefore -and -not $List.Trim())) {
+      Warn "'$Title' may already exist but its ID could not be read. Skipped so no duplicate is created."
+      Warn "Re-run with -$(if ($Title -like '*Ask*') {'AskConnectorId'} else {'ConnectorId'}) <id> (the ID is in the connector's URL in the maker portal)."
+      return @{ Id = $null; IsNew = $false }
+    }
+
+    # 3. Create it, then read the new ID: the GUID that wasn't in the list before.
+    $out = Run pac (@('connector','create') + $common)
+    $id = $null
+    if ($out -match $GuidRx) { $id = $Matches[0] }
+    if (-not $id) {
+      $before = @([regex]::Matches($List, $GuidRx) | ForEach-Object { $_.Value })
+      $after  = Find-ConnectorIds (Try-Native pac @('connector','list','--environment',$EnvironmentId)) $Title
+      $id = $after | Where-Object { $before -notcontains $_ } | Select-Object -First 1
+      if (-not $id -and $after.Count -ge 1) { $id = $after[0] }
+    }
+    Ok "Created connector $id"
+    return @{ Id = $id; IsNew = $true }
   } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
-  return @{ Id = $id; IsNew = $new }
 }
 
-$list = Try-Native pac @('connector','list','--environment',$EnvironmentId)
+$list = [string](Try-Native pac @('connector','list','--environment',$EnvironmentId))
 $savedId = $null; $savedAskId = $null
 if ($state) {
   if ($state.PSObject.Properties['connectorId'])    { $savedId    = $state.connectorId }
   if ($state.PSObject.Properties['askConnectorId']) { $savedAskId = $state.askConnectorId }
 }
+if ($ConnectorId)    { $savedId    = $ConnectorId.Trim() }
+if ($AskConnectorId) { $savedAskId = $AskConnectorId.Trim() }
 
-$r = Deploy-Connector -Dir $connectorDir -Title $connectorTitle -SavedId $savedId -List $list
-$connectorId = $r.Id; $isNew = $r.IsNew
+$r = Deploy-Connector -Dir $connectorDir -Title $connectorTitle -SavedId $savedId -List $list -DeployedBefore ([bool]$state)
+$connectorId = $(if ($r.Id) { $r.Id } else { $savedId }); $isNew = $r.IsNew
 
 $askConnectorId = $savedAskId
 if (-not $SkipAskConnector) {
-  $r = Deploy-Connector -Dir $askConnectorDir -Title $askConnectorTitle -SavedId $savedAskId -List $list
-  $askConnectorId = $r.Id
+  $r = Deploy-Connector -Dir $askConnectorDir -Title $askConnectorTitle -SavedId $savedAskId -List $list -DeployedBefore ([bool]$state)
+  $askConnectorId = $(if ($r.Id) { $r.Id } else { $savedAskId })
   if ($r.IsNew) { $isNew = $true }
 }
 
