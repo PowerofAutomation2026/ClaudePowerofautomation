@@ -70,7 +70,7 @@ Each connector has a different URL, so do this for every connector that reports 
 | Block agent | `POST …/packages/{id}/block` | CopilotPackages.ReadWrite.All |
 | Unblock agent | `POST …/packages/{id}/unblock` | CopilotPackages.ReadWrite.All |
 | Reassign agent owner | `POST …/packages/{id}/reassign` `{ "userId": "<object id>" }` | CopilotPackages.ReadWrite.All |
-| Download agent package (.zip) | `GET …/packages/{id}/zipFile` | CopilotPackages.Read.All |
+| Download agent package zip | `GET …/packages/{id}/zipFile` | CopilotPackages.Read.All |
 | Find user (email → object id) | `GET /users/{upn}` | User.ReadBasic.All |
 
 Useful filters for **List agents**: `type eq 'shared'` (agents users built and shared), `type eq 'custom'`, `isBlocked eq true`.

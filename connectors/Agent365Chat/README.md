@@ -1,6 +1,6 @@
 # Agent 365 Chat: call an Agent Builder agent by NAME or ID, no Copilot Credits
 
-## The one action you need: **Ask agent by name or ID (no credits)**
+## The one action you need: **Ask agent by name or ID without credits**
 | Input | Example |
 |---|---|
 | **Agent (name or ID)** | pick **HR Policy** from the drop-down, or type `HR Policy`, or an ID such as `P_19ae1zz1-56bc-…` (from *List agents*) or `P_c0fd….8ad6…` (from the Copilot Chat address bar) |
@@ -38,7 +38,7 @@ pinned (the Chat API takes files only). Every answer lists these under *Knowledg
 
 ### Beginner flow: ask any agent by name
 1. **Manually trigger a flow** → **+ Add an input** → **Text** `Agent` → **Text** `Question`.
-2. **+ New step** → search **Agent 365 Chat** → **Ask agent by name or ID (no credits)**
+2. **+ New step** → search **Agent 365 Chat** → **Ask agent by name or ID without credits**
    - **Agent (name or ID):** ⚡ *Agent*, or pick from the drop-down
    - **Prompt:** ⚡ *Question*
 3. **Send an email (V2)** → Body: ⚡ **Answer**.
@@ -53,7 +53,7 @@ pinned (the Chat API takes files only). Every answer lists these under *Knowledg
 | Action | Call | Inputs | Output |
 |---|---|---|---|
 | **Start conversation** | `POST /copilot/conversations` | none | **Conversation ID** |
-| **Ask with agent instructions (no credits)** | `POST /copilot/conversations/{id}/chat` | Conversation ID, **Prompt**, **Agent instructions** (text), **Knowledge files** (OneDrive/SharePoint URLs, optional), **Use web search** (yes/no), **Time zone** | **Messages**: the last one is the answer, with **Citations** |
+| **Ask with agent instructions without credits** | `POST /copilot/conversations/{id}/chat` | Conversation ID, **Prompt**, **Agent instructions** (text), **Knowledge files** (OneDrive/SharePoint URLs, optional), **Use web search** (yes/no), **Time zone** | **Messages**: the last one is the answer, with **Citations** |
 
 ## Get the agent's instructions
 Open the agent in Copilot Chat → **Edit** (Agent Builder) → **Configure** → copy **Instructions**. Copy the URLs of the
@@ -63,7 +63,7 @@ An admin can also get both from **Agent 365 Admin → Download agent package** (
 ## Example flow
 1. **Manually trigger a flow**, with a text input *Question*.
 2. **Agent 365 Chat → Start conversation**.
-3. **Agent 365 Chat → Ask with agent instructions (no credits)**
+3. **Agent 365 Chat → Ask with agent instructions without credits**
    - Conversation ID: *Conversation ID* from step 2
    - Prompt: *Question*
    - Agent instructions → *Instructions text*: paste the agent's instructions
@@ -72,7 +72,7 @@ An admin can also get both from **Agent 365 Admin → Download agent package** (
    - Time zone: `Europe/London`
 4. **Compose** (Answer):
    ```
-   last(body('Ask_with_agent_instructions_(no_credits)')?['messages'])?['text']
+   last(body('Ask_with_agent_instructions_without_credits')?['messages'])?['text']
    ```
    If you rename the action, use its new name with spaces turned into `_`.
 5. **Send an email** or **Post message in a chat or channel** with the Answer.
@@ -105,7 +105,7 @@ Put the instructions on every call; they apply to that message.
 * **'Ask agent by name or ID' times out or returns a 5xx "script" error:** that action, *Get agent definition* and
   *Start conversation* run as connector custom code, and Microsoft limits custom code to a few seconds (documented as 5 s).
   A slow Copilot answer can exceed it. Use the two-step route instead: *Get agent definition* once (keep its Instructions
-  and Knowledge files), then *Start conversation* and *Ask with agent instructions (no credits)* as in the example flow
+  and Knowledge files), then *Start conversation* and *Ask with agent instructions without credits* as in the example flow
   above. There the slow call, the chat itself, is a plain pass-through with the normal action timeout.
 
 Not yet run against a live tenant: test with one prompt first.

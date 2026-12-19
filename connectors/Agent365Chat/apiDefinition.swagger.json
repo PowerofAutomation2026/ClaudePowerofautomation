@@ -40,18 +40,7 @@
         "operationId": "StartConversation",
         "summary": "Start conversation",
         "description": "Starts a Microsoft 365 Copilot conversation. Use its Conversation ID in 'Ask with agent instructions'. Reuse the same ID for follow-up questions.",
-        "parameters": [
-          {
-            "name": "body",
-            "in": "body",
-            "required": false,
-            "x-ms-visibility": "internal",
-            "schema": {
-              "type": "object",
-              "properties": {}
-            }
-          }
-        ],
+        "parameters": [],
         "responses": {
           "201": {
             "description": "Conversation",
@@ -140,7 +129,7 @@
     "/copilot/conversations/{conversationId}/chat": {
       "post": {
         "operationId": "AskWithAgentInstructions",
-        "summary": "Ask with agent instructions (no credits)",
+        "summary": "Ask with agent instructions without credits",
         "description": "Sends a prompt to Microsoft 365 Copilot in a conversation, grounded on your work data, with the agent's instructions and knowledge files. The answer is the text of the LAST item in Messages. No Copilot Credits; needs a Microsoft 365 Copilot licence.",
         "parameters": [
           {
@@ -354,10 +343,11 @@
           {
             "name": "$select",
             "in": "query",
-            "required": false,
+            "required": true,
             "type": "string",
             "default": "id,displayName,shortDescription,type,isBlocked,lastModifiedDateTime",
-            "x-ms-visibility": "internal"
+            "x-ms-visibility": "internal",
+            "x-ms-summary": "Select"
           }
         ],
         "responses": {
@@ -415,7 +405,7 @@
     "/agentmirror/ask": {
       "post": {
         "operationId": "AskAgentById",
-        "summary": "Ask agent by name or ID (no credits)",
+        "summary": "Ask agent by name or ID without credits",
         "description": "Calls an Agent Builder agent by its NAME or ID with no Copilot Credits: reads the agent's own definition (instructions, knowledge files, web search setting) from its package and asks Microsoft 365 Copilot with it through the Graph Chat API (included with a Microsoft 365 Copilot licence). Returns the answer text. The connection needs a Microsoft 365 Copilot licence and an AI Administrator or Global Administrator role (to read the agent package).",
         "x-ms-visibility": "important",
         "parameters": [

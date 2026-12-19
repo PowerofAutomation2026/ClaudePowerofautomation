@@ -250,7 +250,7 @@
     "/copilot/admin/catalog/packages/{id}/zipFile": {
       "get": {
         "operationId": "DownloadAgentPackage",
-        "summary": "Download agent package (.zip)",
+        "summary": "Download agent package zip",
         "description": "Downloads the agent's app package (manifest, declarativeAgent.json with its instructions, icons). Useful for backup before reassigning or blocking.",
         "produces": [
           "application/octet-stream"
@@ -301,10 +301,11 @@
           {
             "name": "$select",
             "in": "query",
-            "required": false,
+            "required": true,
             "type": "string",
             "default": "id,displayName,mail,userPrincipalName",
-            "x-ms-visibility": "internal"
+            "x-ms-visibility": "internal",
+            "x-ms-summary": "Select"
           }
         ],
         "responses": {
