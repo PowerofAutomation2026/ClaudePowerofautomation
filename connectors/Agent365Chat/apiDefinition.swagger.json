@@ -44,7 +44,7 @@
           {
             "name": "body",
             "in": "body",
-            "required": true,
+            "required": false,
             "x-ms-visibility": "internal",
             "schema": {
               "type": "object",
@@ -397,6 +397,11 @@
                       }
                     }
                   }
+                },
+                "@odata.nextLink": {
+                  "type": "string",
+                  "x-ms-summary": "Next page link",
+                  "x-ms-visibility": "internal"
                 }
               }
             }
