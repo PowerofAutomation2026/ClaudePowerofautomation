@@ -21,7 +21,7 @@
       "type": "oauth2",
       "flow": "accessCode",
       "authorizationUrl": "https://login.microsoftonline.com/common/oauth2/authorize",
-      "tokenUrl": "https://login.microsoftonline.com/common/oauth2/token",
+      "tokenUrl": "https://login.microsoftonline.com/common/oauth2/authorize",
       "scopes": {
         "api://workiq.svc.cloud.microsoft/.default": "Delegated Work IQ permission (WorkIQAgent.Ask) granted to the app registration"
       }
