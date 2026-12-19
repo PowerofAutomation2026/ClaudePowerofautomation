@@ -48,6 +48,10 @@
     "iconBrandColor": "#3a2a8c",
     "capabilities": [],
     "publisher": "Power of Automation",
-    "stackOwner": "Microsoft"
+    "stackOwner": "Microsoft",
+    "scriptOperations": [
+      "AskAgentById",
+      "GetAgentDefinition"
+    ]
   }
 }

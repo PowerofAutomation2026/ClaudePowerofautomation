@@ -1,15 +1,55 @@
-# Agent 365 Chat: ask with an Agent Builder agent's instructions, no Copilot Credits
+# Agent 365 Chat: call an Agent Builder agent by NAME or ID, no Copilot Credits
 
-Uses the **Microsoft 365 Copilot Chat API** in Microsoft Graph (`/beta/copilot/conversations`). Microsoft's docs say it
-*"is available at no extra cost to users with a Microsoft 365 Copilot add-on license."* So it uses **no Copilot Credits**,
-and every user who signs in to the connector needs a **Microsoft 365 Copilot licence**.
+## The one action you need: **Ask agent by name or ID (no credits)**
+| Input | Example |
+|---|---|
+| **Agent (name or ID)** | pick **HR Policy** from the drop-down, or type `HR Policy`, or an ID such as `P_19ae1zz1-56bc-…` (from *List agents*) or `P_c0fd….8ad6…` (from the Copilot Chat address bar) |
+| **Prompt** | `How many days of annual leave do I get?` |
+| Time zone | `Europe/London` (default `UTC`) |
+| Conversation ID *(advanced)* | empty for a new question; the previous answer's **Conversation ID** for a follow-up |
+| Use web search *(advanced)* | empty = the agent's own setting |
+| Extra instructions *(advanced)* | e.g. `Reply in French` |
 
-**What it is and isn't:** the Chat API cannot call an Agent Builder agent by its ID. Only Work IQ can, and that is billed (see
-the *Agent 365 Ask* connector). This connector gets close to the agent by sending Copilot the **agent's instructions** and
-its **knowledge files**, grounded on the signed-in user's Microsoft 365 data. It does not run the agent's own actions or
-connectors, and it can't create files, send email or book meetings (a documented Chat API limitation).
+| Output | |
+|---|---|
+| **Answer** | the agent's reply, ready to email or post |
+| **Conversation ID** | for follow-up questions |
+| Agent name / Agent ID | which agent answered |
+| Citations | title + URL of each source |
+| Knowledge files used / not used | what was passed from the agent's knowledge |
 
-## Actions
+**How it works (no credits):**
+1. It finds the agent by **name** (exact name, any letter case, then a unique partial match) or by **ID**.
+2. It opens the agent's own package from the Copilot admin catalog and reads `declarativeAgent.json`: **instructions**,
+   **knowledge files**, **web search on/off**.
+3. It asks Microsoft 365 Copilot with exactly that definition through the **Microsoft 365 Copilot Chat API**, which
+   Microsoft says *"is available at no extra cost to users with a Microsoft 365 Copilot add-on license."*
+4. It returns the answer text.
+
+When you edit the agent in Agent Builder, the next call uses the new instructions automatically.
+
+**Who can sign in to the connection:** someone with a **Microsoft 365 Copilot licence** *and* the **AI Administrator** or
+**Global Administrator** role, because reading agent packages is an admin API. Use one shared admin connection in your
+flows; anyone can trigger the flow.
+
+**Fidelity:** same instructions, knowledge files, model and Microsoft 365 grounding as the agent. Not reproduced: the
+agent's own actions/plugins and connector-only knowledge; sites or folders are searched as normal work data rather than
+pinned (the Chat API takes files only). Every answer lists these under *Knowledge not used*.
+
+### Beginner flow: ask any agent by name
+1. **Manually trigger a flow** → **+ Add an input** → **Text** `Agent` → **Text** `Question`.
+2. **+ New step** → search **Agent 365 Chat** → **Ask agent by name or ID (no credits)**
+   - **Agent (name or ID):** ⚡ *Agent*, or pick from the drop-down
+   - **Prompt:** ⚡ *Question*
+3. **Send an email (V2)** → Body: ⚡ **Answer**.
+4. **Save** → **Test** → **Manually** → Agent = `HR Policy`, Question = `How much leave do I get?` → **Run flow**.
+
+**Follow-up:** add a second *Ask agent by name or ID* with the same Agent and **Conversation ID** = ⚡ *Conversation ID* from step 2.
+
+**See what the agent is made of:** *Get agent definition* (name or ID) returns its instructions, knowledge, web setting and starters.
+
+## Other actions (manual instructions, for any user with a Copilot licence)
+
 | Action | Call | Inputs | Output |
 |---|---|---|---|
 | **Start conversation** | `POST /copilot/conversations` | none | **Conversation ID** |

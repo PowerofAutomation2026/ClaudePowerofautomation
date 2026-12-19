@@ -3,7 +3,7 @@
   "info": {
     "title": "Agent 365 Chat",
     "version": "1.0.0",
-    "description": "Credit-free: ask Microsoft 365 Copilot with an Agent Builder agent's instructions and knowledge files, through the Microsoft 365 Copilot Chat API in Microsoft Graph. No Copilot Credits: the Chat API is included with a Microsoft 365 Copilot licence (every user who signs in needs one). It cannot invoke an agent by ID: it reproduces the agent from its instructions and knowledge."
+    "description": "Credit-free: call an Agent Builder agent by NAME or ID from Power Automate. Reads the agent's own definition (instructions, knowledge, web search) and asks Microsoft 365 Copilot with it through the Graph Chat API, which is included with a Microsoft 365 Copilot licence (no Copilot Credits)."
   },
   "host": "graph.microsoft.com",
   "basePath": "/beta",
@@ -323,6 +323,302 @@
                       }
                     }
                   }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/admin/catalog/packages": {
+      "get": {
+        "operationId": "ListAgents",
+        "summary": "List agents",
+        "description": "Lists the tenant's Microsoft 365 Copilot agents with their name and ID (admin catalog). Used for the agent drop-down. Needs an AI Administrator or Global Administrator connection.",
+        "x-ms-pageable": {
+          "nextLinkName": "@odata.nextLink"
+        },
+        "parameters": [
+          {
+            "name": "$filter",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Filter",
+            "x-ms-visibility": "advanced",
+            "description": "e.g. type eq 'shared'"
+          },
+          {
+            "name": "$select",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "default": "id,displayName,shortDescription,type,isBlocked,lastModifiedDateTime",
+            "x-ms-visibility": "internal"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agents",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "x-ms-summary": "Agent ID"
+                      },
+                      "displayName": {
+                        "type": "string",
+                        "x-ms-summary": "Agent name"
+                      },
+                      "shortDescription": {
+                        "type": "string",
+                        "x-ms-summary": "Description"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Type"
+                      },
+                      "isBlocked": {
+                        "type": "boolean",
+                        "x-ms-summary": "Is blocked"
+                      },
+                      "lastModifiedDateTime": {
+                        "type": "string",
+                        "x-ms-summary": "Last modified"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/ask": {
+      "post": {
+        "operationId": "AskAgentById",
+        "summary": "Ask agent by name or ID (no credits)",
+        "description": "Calls an Agent Builder agent by its NAME or ID with no Copilot Credits: reads the agent's own definition (instructions, knowledge files, web search setting) from its package and asks Microsoft 365 Copilot with it through the Graph Chat API (included with a Microsoft 365 Copilot licence). Returns the answer text. The connection needs a Microsoft 365 Copilot licence and an AI Administrator or Global Administrator role (to read the agent package).",
+        "x-ms-visibility": "important",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "agentId",
+                "prompt"
+              ],
+              "properties": {
+                "agentId": {
+                  "type": "string",
+                  "x-ms-summary": "Agent (name or ID)",
+                  "description": "Pick the agent by NAME from the list, or type its name (e.g. HR Policy) or its ID (P_... from 'List agents' or from the Copilot Chat address bar).",
+                  "x-ms-dynamic-values": {
+                    "operationId": "ListAgents",
+                    "value-collection": "value",
+                    "value-path": "id",
+                    "value-title": "displayName"
+                  }
+                },
+                "prompt": {
+                  "type": "string",
+                  "x-ms-summary": "Prompt",
+                  "description": "Your question or request for the agent."
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "default": "UTC",
+                  "description": "IANA time zone, e.g. Europe/London."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (follow-up)",
+                  "description": "Leave empty for a new question. For a follow-up, use 'Conversation ID' from the previous answer.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Leave empty to use the agent's own setting.",
+                  "x-ms-visibility": "advanced"
+                },
+                "extraInstructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional, added to the agent's instructions for this request (e.g. 'Reply in French').",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Answer",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Answer",
+                  "description": "The agent's reply."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Pass to a follow-up call to continue the conversation."
+                },
+                "agentId": {
+                  "type": "string",
+                  "x-ms-summary": "Agent ID"
+                },
+                "agentName": {
+                  "type": "string",
+                  "x-ms-summary": "Agent name"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                },
+                "knowledgeFilesUsed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "x-ms-summary": "Knowledge files used"
+                },
+                "knowledgeNotUsed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "x-ms-summary": "Knowledge not used"
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/definition": {
+      "get": {
+        "operationId": "GetAgentDefinition",
+        "summary": "Get agent definition",
+        "description": "Reads an agent's own definition by NAME or ID: instructions, knowledge files, web search setting, capabilities, conversation starters. Needs an AI Administrator or Global Administrator connection.",
+        "parameters": [
+          {
+            "name": "agentId",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent (name or ID)",
+            "description": "Pick the agent by NAME from the list, or type its name (e.g. HR Policy) or its ID (P_... from 'List agents' or from the Copilot Chat address bar).",
+            "x-ms-dynamic-values": {
+              "operationId": "ListAgents",
+              "value-collection": "value",
+              "value-path": "id",
+              "value-title": "displayName"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Definition",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "agentId": {
+                  "type": "string",
+                  "x-ms-summary": "Agent ID"
+                },
+                "name": {
+                  "type": "string",
+                  "x-ms-summary": "Agent name"
+                },
+                "description": {
+                  "type": "string",
+                  "x-ms-summary": "Description"
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Instructions"
+                },
+                "webSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search"
+                },
+                "knowledgeFiles": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "x-ms-summary": "Knowledge files"
+                },
+                "knowledgeNotUsed": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "x-ms-summary": "Knowledge not used"
+                },
+                "capabilities": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "x-ms-summary": "Capabilities"
+                },
+                "conversationStarters": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  },
+                  "x-ms-summary": "Conversation starters"
                 }
               }
             }

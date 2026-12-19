@@ -285,6 +285,8 @@ function Deploy-Connector {
   $iconFile = Join-Path $Dir 'icon.png'
   $common = @('--api-definition-file',$defFile,'--api-properties-file',$propsFile,'--solution-unique-name',$solutionName,'--environment',$EnvironmentId)
   if (Test-Path $iconFile) { $common += @('--icon-file',$iconFile) }
+  $scriptFile = Join-Path $Dir 'script.csx'
+  if (Test-Path $scriptFile) { $common += @('--script-file',$scriptFile) }
 
   try {
     # 1. The ID passed in or saved by the last run: update it directly.
