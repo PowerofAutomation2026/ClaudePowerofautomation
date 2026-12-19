@@ -148,6 +148,7 @@ The states come from Microsoft's documentation. The HTTP rows are the usual caus
 | State `TASK_STATE_AUTH_REQUIRED` | The agent needs the user to sign in to a connected service | The Status message says what is needed; the sign-in link is in the action's raw output. Resuming after sign-in is not supported by this connector, so run the flow again afterwards |
 | State `TASK_STATE_FAILED` | The agent could not answer | Retry, or check the agent in Copilot Chat |
 | Error code `-32601` | Method not found | The `A2A-Version` header was removed from the connector; redeploy |
+| Sign-in error `AADSTS50011` (redirect URI does not match) | This connector's own redirect URL is not on the app registration | Run the deploy script again; see [Agent 365 Admin: AADSTS50011](../Agent365Admin/README.md#sign-in-fails-with-aadsts50011-redirect-uri-does-not-match) |
 | HTTP 401 | The token is not accepted | Paste the client secret again; check admin consent for WorkIQAgent.Ask |
 | HTTP 403 | Not in a usage-based billing plan, or no access to the agent | Assign the user to the billing plan; share the agent with the user |
 | HTTP 404 | Wrong Agent ID, or the agent is not available to this user | Check with Get agent card |

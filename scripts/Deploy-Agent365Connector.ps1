@@ -25,8 +25,10 @@
        -SkipAskConnector) the Work IQ service principal and the delegated Work IQ permission WorkIQAgent.Ask,
        and grants admin consent.
     4. Creates or reuses the unmanaged solution "Agent365Admin" in the target environment.
-    5. Creates both custom connectors in that solution, or updates them in place on re-runs.
-    6. Puts the client secret on the clipboard and opens the connector page. pac cannot store OAuth client secrets,
+    5. Creates the custom connectors in that solution, or updates them in place on re-runs.
+    6. Reads each connector's own redirect URL (https://global.consent.azure-apim.net/redirect/<connector id>) and adds
+       it to the Entra app's redirect URIs. Without it, creating a connection fails with AADSTS50011.
+    7. Puts the client secret on the clipboard and opens the connector page. pac cannot store OAuth client secrets,
        so you paste it once per connector: Edit > Security > Client secret > Update connector (same secret for both).
 
 .PARAMETER EnvironmentId     Target environment GUID (needs Dataverse). Prompted if omitted.
@@ -35,6 +37,8 @@
 .PARAMETER AskConnectorId    Existing 'Agent 365 Ask' connector ID to update (overrides the saved one).
 .PARAMETER ChatConnectorId   Existing 'Agent 365 Chat' connector ID to update (overrides the saved one).
 .PARAMETER SkipChatConnector Leave out 'Agent 365 Chat' and its Graph permissions (Sites/Mail/People/transcripts/chats/channel messages/connector items).
+.PARAMETER RedirectUri       Extra redirect URI(s) to add to the Entra app (comma-separated). Use it when the script could not
+                             read a connector's redirect URL: copy it from the connector's Edit > 2. Security > Redirect URL.
 .PARAMETER RotateSecret      Create a new client secret even if the connectors already exist.
 .PARAMETER SkipAskConnector  Credit-free install: deploy only "Agent 365 Admin"; no Work IQ permission, no Ask connector.
 .PARAMETER SkipPrereqInstall Don't install Azure CLI / pac automatically.
@@ -52,6 +56,7 @@ param(
   [string]$AskConnectorId,
   [string]$ChatConnectorId,
   [switch]$SkipChatConnector,
+  [string[]]$RedirectUri,
   [switch]$RotateSecret,
   [switch]$SkipAskConnector,
   [switch]$SkipPrereqInstall
@@ -91,7 +96,13 @@ if (-not $SkipChatConnector) { foreach ($k in $ChatScopes.Keys) { $GraphScopes[$
 $WorkIqAppId    = 'fdcc1f02-fc51-4226-8753-f668596af7f7'
 $WorkIqAskScope = '0b1715fd-f4bf-4c63-b16d-5be31f9847c2'   # WorkIQAgent.Ask (delegated)
 $WorkIqSettleSeconds = 10                                   # wait after creating the Work IQ service principal
-$RedirectUri = 'https://global.consent.azure-apim.net/redirect'
+$GlobalRedirectUri = 'https://global.consent.azure-apim.net/redirect'
+# Connectors get their own redirect URL: $GlobalRedirectUri/<connectorinternalid without 'shared_'>. It is read after the deploy.
+$ConsentHostRx = '^https://[a-z0-9-]+\.consent\.azure-apim\.(net|us|cn)/redirect(/[^\s?#]+)?$'
+$RedirectLookupTries = 5; $RedirectLookupWaitSeconds = 4   # a new connector's internal id can take a moment to appear
+$extraRedirectUris = @()
+foreach ($u in @($RedirectUri)) { if ($u) { $extraRedirectUris += @(($u -split '[,;\s]+') | Where-Object { $_ }) } }
+foreach ($u in $extraRedirectUris) { if ($u -notmatch '^https://[^\s/]+/\S*$') { throw "-RedirectUri '$u' is not an https URL." } }
 
 function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Ok($m)   { Write-Host "    $m" -ForegroundColor Green }
@@ -118,6 +129,16 @@ function Az-Json {
   $o = Try-Native az ($Args_ + @('-o','json'))
   if ($LASTEXITCODE -ne 0) { throw "'az $($Args_ -join ' ')' failed (exit $LASTEXITCODE). Re-run that command to see the error." }
   if ($o -and $o.Trim()) { return $o | ConvertFrom-Json }
+}
+function Rest-Get {
+  # GET through `az rest` with the az sign-in (token for $Resource). Returns the parsed JSON, or $null on any failure.
+  # Query values go through --url-parameters so no '&', '(' or ')' reaches az.cmd on Windows.
+  param([string]$Url, [string]$Resource, [string[]]$Query)
+  $a = @('rest','--method','get','--url',$Url,'--resource',$Resource)
+  if ($Query) { $a += @('--url-parameters') + $Query }
+  $o = Try-Native az ($a + @('-o','json'))
+  if ($LASTEXITCODE -ne 0 -or -not $o -or -not $o.Trim()) { return $null }
+  try { return ($o | ConvertFrom-Json) } catch { return $null }
 }
 function Write-Json($path, $obj) { [System.IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 50), $utf8NoBom) }
 
@@ -162,7 +183,13 @@ Ok "Tenant: $TenantId ($($acct.user.name))"
 
 Step 'Signing in to Power Platform (pac)'
 $who = Try-Native pac @('auth','who')
-if ($who -notmatch 'Tenant|User') { Run pac @('auth','create','--tenant',$TenantId) | Out-Null } else { Ok 'Existing pac profile found' }
+if ($who -notmatch 'Tenant|User') { Run pac @('auth','create','--tenant',$TenantId) | Out-Null }
+elseif ($who -match '(?i)Tenant Id:\s*([0-9a-f-]{36})' -and $Matches[1] -ne $TenantId) {
+  # The app registration (az) and the connectors (pac) must be in the same tenant, or every connection fails to sign in.
+  Warn "The pac profile is for tenant $($Matches[1]), not $TenantId. Signing pac in to $TenantId..."
+  Run pac @('auth','create','--tenant',$TenantId) | Out-Null
+}
+else { Ok 'Existing pac profile found' }
 
 # ---------- 3. environment ----------
 Step 'Choosing target environment'
@@ -171,7 +198,7 @@ if (-not $EnvironmentId) {
   $EnvironmentId = Read-Host 'Enter the Environment ID (GUID) to deploy to'
 }
 $EnvironmentId = $EnvironmentId.Trim()
-if ($EnvironmentId -notmatch '^[0-9a-fA-F-]{36}$') { throw "'$EnvironmentId' is not a valid environment GUID." }
+if ($EnvironmentId -notmatch '^(Default-)?[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { throw "'$EnvironmentId' is not a valid environment ID (a GUID, or Default-<GUID>)." }
 Run pac @('env','select','--environment',$EnvironmentId) | Out-Null
 Ok "Target: $EnvironmentId"
 $stateDir  = Join-Path (Join-Path $root '.deploy-state') $EnvironmentId
@@ -182,19 +209,34 @@ if (Test-Path $statePath) { try { $state = [System.IO.File]::ReadAllText($stateP
 
 # ---------- 4. Entra app registration ----------
 Step "Entra app registration '$AppDisplayName'"
-$app = Az-Json @('ad','app','list','--display-name',$AppDisplayName,'--query','[0]')
+# --display-name is a "starts with" search, so keep only the exact name
+$apps = Az-Json @('ad','app','list','--display-name',$AppDisplayName)   # into a variable first: PS 5.1 emits a JSON array as ONE object
+$app = $null
+foreach ($a in @($apps)) { if ($a -and -not $app -and $a.displayName -eq $AppDisplayName) { $app = $a } }
 if (-not $app) {
-  $app = Az-Json @('ad','app','create','--display-name',$AppDisplayName,'--sign-in-audience','AzureADMyOrg','--web-redirect-uris',$RedirectUri)
+  $app = Az-Json @('ad','app','create','--display-name',$AppDisplayName,'--sign-in-audience','AzureADMyOrg','--web-redirect-uris',$GlobalRedirectUri)
+  if (-not $app -or -not $app.appId) { throw "Could not create the app registration '$AppDisplayName'." }
   Ok "Created app $($app.appId)"
 } else {
   Ok "Reusing app $($app.appId)"
-  if (-not ($app.web.redirectUris -contains $RedirectUri)) {
-    $uris = @($app.web.redirectUris) + $RedirectUri | Where-Object { $_ }
-    Run az (@('ad','app','update','--id',$app.appId,'--web-redirect-uris') + $uris) | Out-Null
-    Ok 'Added connector redirect URI'
-  }
 }
 $ClientId = $app.appId
+$appRedirectUris = @()
+if ($app.PSObject.Properties['web'] -and $app.web -and $app.web.PSObject.Properties['redirectUris']) { $appRedirectUris = @($app.web.redirectUris | Where-Object { $_ }) }
+
+function Add-AppRedirectUris {
+  # Adds redirect URIs to the Entra app and returns the ones that were missing.
+  # `az ad app update --web-redirect-uris` REPLACES the list, so the existing URIs are always sent too.
+  param([string[]]$Uris)
+  $new = @($Uris | Where-Object { $_ -and ($script:appRedirectUris -notcontains $_) } | Select-Object -Unique)
+  if ($new.Count -eq 0) { return ,@() }
+  $all = @($script:appRedirectUris) + $new
+  Run az (@('ad','app','update','--id',$ClientId,'--web-redirect-uris') + $all) | Out-Null
+  $script:appRedirectUris = $all
+  return ,$new
+}
+$added = Add-AppRedirectUris (@($GlobalRedirectUri) + $extraRedirectUris)
+if ($added.Count -gt 0) { Ok ("Added redirect URI(s): " + ($added -join ', ')) }
 
 $perm = ($GraphScopes.Values | ForEach-Object { "$_=Scope" })
 Run az (@('ad','app','permission','add','--id',$ClientId,'--api',$GraphAppId,'--api-permissions') + $perm) | Out-Null
@@ -313,8 +355,9 @@ function Deploy-Connector {
 
     # 3. Create it, then read the new ID: the GUID that wasn't in the list before.
     $out = Run pac (@('connector','create') + $common)
-    $id = $null
-    if ($out -match $GuidRx) { $id = $Matches[0] }
+    # "Connector created with ID <guid>": take the first GUID that is not the environment / tenant / app.
+    $id = [regex]::Matches($out, $GuidRx) | ForEach-Object { $_.Value } |
+      Where-Object { $EnvironmentId -notlike "*$_" -and $_ -ne $TenantId -and $_ -ne $ClientId } | Select-Object -First 1
     if (-not $id) {
       $before = @([regex]::Matches($List, $GuidRx) | ForEach-Object { $_.Value })
       $after  = Find-ConnectorIds (Try-Native pac @('connector','list','--environment',$EnvironmentId)) $Title
@@ -354,7 +397,83 @@ if (-not $SkipChatConnector) {
   if ($r.IsNew) { $isNew = $true }
 }
 
-# ---------- 7. client secret (the one paste) ----------
+# ---------- 7. each connector's own redirect URL -> Entra app ----------
+# Power Platform signs connections in through a per-connector redirect URL,
+#   https://global.consent.azure-apim.net/redirect/<connectorinternalid without 'shared_'>
+# whatever redirectUrl the properties file asked for. If it is not on the app registration, sign-in fails with AADSTS50011.
+function Get-OrgUrl {
+  # The environment's Dataverse URL: 'Org URL:' from `pac org who`, else this environment's row in `pac env list`.
+  $t = Try-Native pac @('org','who','--environment',$EnvironmentId)
+  if ($t -match '(?im)^\s*Org URL:\s*(https://[^\s/]+)') { return $Matches[1] }
+  foreach ($line in ((Try-Native pac @('env','list')) -split "`r?`n")) {
+    if ($line.IndexOf($EnvironmentId, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $line -match '(https://[^\s/]+)') { return $Matches[1] }
+  }
+  return $null
+}
+
+function Get-ConnectorRedirectUris {
+  # Returns the redirect URL(s) of one connector, or an empty list when they cannot be read.
+  param([string]$Id, [string]$Title, [string]$OrgUrl)
+  $uris = @(); $internal = $null
+  # 1. Dataverse: connectors row -> connectorinternalid (shared_<name>-5f<hex>)
+  if ($OrgUrl -and $Id) {
+    for ($i = 1; $i -le $RedirectLookupTries -and -not $internal; $i++) {
+      $rows = Rest-Get "$OrgUrl/api/data/v9.2/connectors" $OrgUrl @('$select=name,displayname,connectorinternalid', "`$filter=connectorid eq $Id")
+      if (-not $rows) { break }   # no access / no answer: retrying will not help
+      $row = @($rows.value) | Where-Object { $_ } | Select-Object -First 1
+      if ($row -and $row.connectorinternalid) { $internal = [string]$row.connectorinternalid }
+      elseif ($i -lt $RedirectLookupTries) { Start-Sleep -Seconds $RedirectLookupWaitSeconds }
+    }
+  }
+  # 2. Power Apps API: the connector as the runtime sees it, with the exact redirectUrl
+  $papi = 'https://api.powerapps.com/providers/Microsoft.PowerApps/apis'
+  $envFilter = "environment eq '$EnvironmentId'"
+  $api = $null
+  if ($internal) {
+    $uris += "$GlobalRedirectUri/" + ($internal -replace '^shared_','')
+    $api = Rest-Get "$papi/$internal" 'https://service.powerapps.com/' @('api-version=2016-11-01', "`$filter=$envFilter")
+  } else {
+    $all = Rest-Get $papi 'https://service.powerapps.com/' @('api-version=2016-11-01', "`$filter=$envFilter and IsCustomApi eq 'True'")
+    if ($all) {
+      $hit = @(@($all.value) | Where-Object { $_ -and $_.properties -and $_.properties.displayName -eq $Title })
+      if ($hit.Count -eq 1) { $api = $hit[0] }
+    }
+  }
+  if ($api) {
+    $u = $null
+    try { $u = [string]$api.properties.connectionParameters.token.oAuthSettings.redirectUrl } catch { }
+    if ($u -and $u -match $ConsentHostRx) { $uris += $u }
+    elseif (-not $internal -and $api.PSObject.Properties['name'] -and "$($api.name)" -like 'shared_*') { $uris += "$GlobalRedirectUri/" + ("$($api.name)" -replace '^shared_','') }
+  }
+  return ,@($uris | Where-Object { $_ -and $_ -ne $GlobalRedirectUri } | Select-Object -Unique)
+}
+
+Step 'Redirect URLs on the Entra app'
+$targets = @(@{ Title = $connectorTitle; Id = $connectorId })
+if (-not $SkipChatConnector) { $targets += @{ Title = $chatConnectorTitle; Id = $chatConnectorId } }
+if (-not $SkipAskConnector)  { $targets += @{ Title = $askConnectorTitle;  Id = $askConnectorId } }
+$orgUrl = Get-OrgUrl
+$redirectTodo = @(); $found = @()
+foreach ($t in $targets) {
+  $uris = @()
+  if ($t.Id) { $uris = Get-ConnectorRedirectUris -Id $t.Id -Title $t.Title -OrgUrl $orgUrl }
+  if ($uris.Count -eq 0) { Warn "'$($t.Title)': could not read its redirect URL (see the end of this output)."; $redirectTodo += $t.Title }
+  else { $found += @{ Title = $t.Title; Uris = $uris } }
+}
+if ($found.Count -gt 0) {
+  try {
+    $added = Add-AppRedirectUris @($found | ForEach-Object { $_.Uris })   # one update for all connectors
+    foreach ($f in $found) {
+      $isAdded = @($f.Uris | Where-Object { $added -contains $_ }).Count -gt 0
+      Ok ("'$($f.Title)': " + $(if ($isAdded) { 'added ' } else { 'already registered: ' }) + ($f.Uris -join ', '))
+    }
+  } catch {
+    Warn "Could not add the redirect URLs to the app: $($_.Exception.Message)"
+    foreach ($f in $found) { Warn "  '$($f.Title)': $($f.Uris -join ', ')"; $redirectTodo += $f.Title }
+  }
+}
+
+# ---------- 8. client secret (the one paste) ----------
 $secret = $null
 if ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet)) {
   Step 'Client secret'
@@ -364,7 +483,7 @@ if ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet)) {
   Ok 'New client secret created (valid 2 years)'
 }
 
-Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; chatConnectorId = $chatConnectorId; clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = $true; deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
+Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; chatConnectorId = $chatConnectorId; redirectUris = @($appRedirectUris); clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = $true; deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
 
 $portal = "https://make.powerautomate.com/environments/$EnvironmentId/connections/custom"
 $both = (-not $SkipAskConnector)
@@ -394,6 +513,22 @@ if ($secret) {
 } else {
   Write-Host '  Client secret unchanged (use -RotateSecret to issue a new one).'
   Write-Host '  If connections fail with invalid_client after this update, re-run with -RotateSecret and paste the new secret.' -ForegroundColor Yellow
+}
+if ($redirectTodo.Count -gt 0) {
+  $switches = "-EnvironmentId $EnvironmentId"
+  if ($SkipAskConnector)  { $switches += ' -SkipAskConnector' }
+  if ($SkipChatConnector) { $switches += ' -SkipChatConnector' }
+  Write-Host ''
+  Write-Host " REDIRECT URL STILL TO ADD for: $($redirectTodo -join ', ')" -ForegroundColor Yellow
+  Write-Host '   Until then, New connection fails with AADSTS50011 (redirect URI does not match). For each connector listed:' -ForegroundColor Yellow
+  if ($extraRedirectUris.Count -gt 0) { Write-Host '   (Ignore this for a connector whose Redirect URL you just passed with -RedirectUri: it has been added.)' }
+  Write-Host "     1. $portal > the connector > Edit > 2. Security > copy 'Redirect URL' (bottom of the page)."
+  Write-Host '        It looks like https://global.consent.azure-apim.net/redirect/<connector name>-5f<letters and digits>.'
+  Write-Host '        (It is also the redirect URI quoted in the AADSTS50011 error message.)'
+  Write-Host '     2. Add it to the Entra app with ONE of these (several URLs: separate them with commas / spaces):'
+  Write-Host "          .\DeployAgent365Connector.cmd $switches -RedirectUri <Redirect URL>"
+  Write-Host "          az ad app update --id $ClientId --web-redirect-uris $(@($appRedirectUris) -join ' ') <Redirect URL>"
+  Write-Host "          Entra admin center > App registrations > $AppDisplayName > Authentication > Web > Add URI"
 }
 Write-Host ''
 Write-Host "  '$connectorTitle' uses no Copilot Credits: every operation is a Microsoft Graph admin call."

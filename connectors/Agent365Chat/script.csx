@@ -3,6 +3,7 @@
 //                     then asks Microsoft 365 Copilot through the Graph Chat API with that agent's instructions,
 //                     knowledge files and web-search setting, and returns the answer text.
 // GetAgentDefinition: returns the parsed definition (name, instructions, knowledge, web search, starters).
+// StartConversation:  passed through, with the empty JSON body {} Graph requires when the caller sent none.
 // Every other operation is passed through unchanged.
 // Only Microsoft Graph is called: the Chat API is included with a Microsoft 365 Copilot licence (no credits).
 public class Script : ScriptBase
@@ -17,6 +18,7 @@ public class Script : ScriptBase
             {
                 case "AskAgentById": return await AskAgentById().ConfigureAwait(false);
                 case "GetAgentDefinition": return await GetAgentDefinition().ConfigureAwait(false);
+                case "StartConversation": return await StartConversation().ConfigureAwait(false);
                 default: return await this.Context.SendAsync(this.Context.Request, this.CancellationToken).ConfigureAwait(false);
             }
         }
@@ -24,20 +26,39 @@ public class Script : ScriptBase
         {
             return Json(ex.Status, new JObject { ["error"] = new JObject { ["code"] = ex.Code, ["message"] = ex.Message } });
         }
+        catch (Newtonsoft.Json.JsonException ex)
+        {
+            return Json(HttpStatusCode.BadGateway, new JObject { ["error"] = new JObject { ["code"] = "UnexpectedResponse", ["message"] = "Could not read a JSON document (a Graph response or the agent package): " + ex.Message } });
+        }
+        catch (InvalidDataException ex)
+        {
+            return Json(HttpStatusCode.BadGateway, new JObject { ["error"] = new JObject { ["code"] = "BadAgentPackage", ["message"] = "The agent package is not a readable zip: " + ex.Message } });
+        }
     }
 
     // ---------------- operations ----------------
 
+    private async Task<HttpResponseMessage> StartConversation()
+    {
+        var req = this.Context.Request;
+        var sent = req.Content == null ? "" : await req.Content.ReadAsStringAsync().ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(sent)) req.Content = CreateJsonContent("{}");
+        return await this.Context.SendAsync(req, this.CancellationToken).ConfigureAwait(false);
+    }
+
     private async Task<HttpResponseMessage> GetAgentDefinition()
     {
         var id = QueryValue("agentId");
+        if (string.IsNullOrWhiteSpace(id)) throw new ConnectorException(HttpStatusCode.BadRequest, "MissingAgentId", "Agent (name or ID) is required.");
         var def = await LoadDefinition(id).ConfigureAwait(false);
         return Json(HttpStatusCode.OK, def.ToJson());
     }
 
     private async Task<HttpResponseMessage> AskAgentById()
     {
-        var input = JObject.Parse(await this.Context.Request.Content.ReadAsStringAsync().ConfigureAwait(false));
+        JObject input;
+        try { input = JObject.Parse(this.Context.Request.Content == null ? "" : await this.Context.Request.Content.ReadAsStringAsync().ConfigureAwait(false)); }
+        catch (Newtonsoft.Json.JsonException) { throw new ConnectorException(HttpStatusCode.BadRequest, "BadRequest", "The request body must be a JSON object with agentId and prompt."); }
         string agentId = (string)input["agentId"];
         string prompt = (string)input["prompt"];
         string timeZone = string.IsNullOrWhiteSpace((string)input["timeZone"]) ? "UTC" : (string)input["timeZone"];

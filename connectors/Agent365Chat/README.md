@@ -90,4 +90,14 @@ Put the instructions on every call; they apply to that message.
   ExternalItem.Read.All. Answers only use data the signed-in user can already see.
 * **Preview:** beta / preview API, so Microsoft can change it. Long-running prompts can time out.
 
+## Troubleshooting
+* **Sign-in fails with `AADSTS50011` (redirect URI does not match):** this connector's own redirect URL is not on the app
+  registration. Run the deploy script again, or add the URL by hand:
+  see [Agent 365 Admin: AADSTS50011](../Agent365Admin/README.md#sign-in-fails-with-aadsts50011-redirect-uri-does-not-match).
+* **'Ask agent by name or ID' times out or returns a 5xx "script" error:** that action, *Get agent definition* and
+  *Start conversation* run as connector custom code, and Microsoft limits custom code to a few seconds (documented as 5 s).
+  A slow Copilot answer can exceed it. Use the two-step route instead: *Get agent definition* once (keep its Instructions
+  and Knowledge files), then *Start conversation* and *Ask with agent instructions (no credits)* as in the example flow
+  above. There the slow call, the chat itself, is a plain pass-through with the normal action timeout.
+
 Not yet run against a live tenant: test with one prompt first.

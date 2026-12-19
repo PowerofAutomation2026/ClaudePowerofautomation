@@ -70,6 +70,10 @@ connection references re-pointed after transfer.
 | Power Platform for Admins V2 | `shared_powerplatformadminv2` | **Copilot Studio agents**: tenant-wide inventory query + *Reassign the owner of the bot* |
 
 ## Troubleshooting
+* **Agent 365 connectors: `AADSTS50011` "redirect URI … does not match" on New connection** → each custom connector has its own
+  redirect URL (`https://global.consent.azure-apim.net/redirect/<connector id>`). Re-run `DeployAgent365Connector.cmd -EnvironmentId <guid>`:
+  it reads every connector's URL and adds it to the Entra app. Manual fix:
+  [connectors/Agent365Admin/README.md](connectors/Agent365Admin/README.md#sign-in-fails-with-aadsts50011-redirect-uri-does-not-match).
 * **"Connector operation … not found"** → open 🩺 Diagnostics, click *Copy diagnostics*; each connector's real operations are listed.
   Re-run the deploy script to add the missing connector, then redeploy.
 * Re-running the script on an existing folder reuses `power.config.json` (same app, updated in place). Extract new versions *over* the old folder.

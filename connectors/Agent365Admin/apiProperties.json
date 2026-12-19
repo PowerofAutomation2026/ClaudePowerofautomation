@@ -9,7 +9,7 @@
           "scopes": [
             "https://graph.microsoft.com/.default"
           ],
-          "redirectMode": "Global",
+          "redirectMode": "GlobalPerConnector",
           "redirectUrl": "https://global.consent.azure-apim.net/redirect",
           "properties": {
             "IsFirstParty": "False",

@@ -24,7 +24,8 @@ The script:
    `CopilotPackages.ReadWrite.All`, `CopilotPackages.Read.All`, `User.ReadBasic.All` and `offline_access`, and grants admin consent.
    Unless you pass `-SkipAskConnector`, it also creates the Work IQ service principal and adds the delegated permission `WorkIQAgent.Ask`.
 4. Creates (or reuses) the unmanaged solution **Agent365Admin**.
-5. Creates **Agent 365 Admin** and **Agent 365 Ask** in that solution, or updates them in place when you run it again.
+5. Creates **Agent 365 Admin**, **Agent 365 Chat** and **Agent 365 Ask** in that solution, or updates them in place when you run it again.
+6. Reads each connector's own redirect URL and adds it to the app registration (see [AADSTS50011](#sign-in-fails-with-aadsts50011-redirect-uri-does-not-match)).
 
 **One manual step per connector:** `pac` cannot store OAuth client secrets. The script puts the secret on your clipboard and opens
 the custom connectors page. Open **Agent 365 Admin**, then **Edit > Security > Client secret**, paste, and select **Update connector**.
@@ -35,6 +36,31 @@ Who runs what:
 * **Creating a connection:** an **AI Administrator** or **Global Administrator**. The catalog is an admin API.
 * **Environment:** must have Dataverse, because the connector lives in a solution.
 * **Licence:** custom connectors need Power Apps or Power Automate **premium**. That is a licence cost, not Copilot Credits.
+
+## Sign-in fails with AADSTS50011 (redirect URI does not match)
+`AADSTS50011: The redirect URI 'https://global.consent.azure-apim.net/redirect/new-5fagent-20365-20…' specified in the request does
+not match the redirect URIs configured for the application`
+
+Every custom connector signs in through **its own** redirect URL,
+`https://global.consent.azure-apim.net/redirect/<connector id>`, and that exact URL must be on the Entra app registration.
+The deploy script reads it for each connector and adds it for you (step *Redirect URLs on the Entra app*), so the first fix is:
+
+```powershell
+.\DeployAgent365Connector.cmd -EnvironmentId <guid>        # add the switches you used before, e.g. -SkipAskConnector
+```
+Existing redirect URIs, connectors and the client secret are kept.
+
+If the script prints **REDIRECT URL STILL TO ADD**, add it by hand:
+1. Copy the URL: it is quoted in the AADSTS50011 message, and it is shown in the maker portal under
+   **Custom connectors > the connector > Edit > 2. Security > Redirect URL**.
+2. Add it to the app registration, any one of:
+   * `.\DeployAgent365Connector.cmd -EnvironmentId <guid> -RedirectUri <Redirect URL>` (several: separate with commas);
+   * Entra admin center > **App registrations > Agent 365 Admin Connector > Authentication > Web > Add URI > Save**;
+   * `az ad app update --id <app id> --web-redirect-uris <every URI already on the app> <Redirect URL>`.
+     This command **replaces** the list, so include the existing ones (`az ad app show --id <app id> --query web.redirectUris`).
+3. **New connection** again. No need to re-paste the secret.
+
+Each connector has a different URL, so do this for every connector that reports the error.
 
 ## Operations
 | Action | Graph call | Permission |
