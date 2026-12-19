@@ -228,6 +228,15 @@ if ($solList -match "(?m)^\s*$solutionName\s") {
 }
 
 # ---------- 6. connectors ----------
+function Find-ConnectorId {
+  # Reads the connector's ID from `pac connector list` output: a GUID on the line that has the title.
+  param([string]$List, [string]$Title)
+  foreach ($line in ($List -split "`r?`n")) {
+    if ($line -match [regex]::Escape($Title) -and $line -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { return $Matches[1] }
+  }
+  return $null
+}
+
 function Deploy-Connector {
   # Creates the connector in the solution, or updates it in place. Returns @{ Id; IsNew }.
   param([string]$Dir, [string]$Title, [string]$SavedId, [string]$List)
@@ -245,10 +254,13 @@ function Deploy-Connector {
   # Find an existing connector: saved id first, then by title in `pac connector list`
   $id = $null
   if ($SavedId -and $List -match [regex]::Escape($SavedId)) { $id = $SavedId }
-  if (-not $id) {
-    foreach ($line in ($List -split "`r?`n")) {
-      if ($line -match [regex]::Escape($Title) -and $line -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $id = $Matches[1]; break }
-    }
+  if (-not $id) { $id = Find-ConnectorId $List $Title }
+  if (-not $id -and $List -match ('(?m)^.*' + [regex]::Escape($Title) + '\s*$')) {
+    # The name is listed but no ID could be read: never create a duplicate.
+    Warn "'$Title' already exists but its ID could not be read from 'pac connector list'. Skipped to avoid a duplicate."
+    Warn "Update it in the maker portal, or delete it and re-run."
+    Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    return @{ Id = $null; IsNew = $false }
   }
 
   $new = $false
@@ -259,6 +271,7 @@ function Deploy-Connector {
     } else {
       $out = Run pac (@('connector','create') + $common)
       if ($out -match '([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})') { $id = $Matches[1] }
+      if (-not $id) { $id = Find-ConnectorId (Try-Native pac @('connector','list','--environment',$EnvironmentId)) $Title }
       $new = $true
       Ok "Created connector $id"
     }
