@@ -399,7 +399,7 @@ Write-Host ''
 Write-Host "  '$connectorTitle' uses no Copilot Credits: every operation is a Microsoft Graph admin call."
 if (-not $SkipChatConnector) {
   Write-Host "  '$chatConnectorTitle' uses no Copilot Credits: the Microsoft 365 Copilot Chat API is included with a Microsoft 365 Copilot licence."
-  Write-Host "  (It answers with the agent's instructions and knowledge files; it does not call the agent by ID.)"
+  Write-Host "  Use 'Ask agent by name or ID (no credits)': it reads the agent's own instructions and knowledge and answers with them."
 }
 if ($both) {
   Write-Host ''
