@@ -208,7 +208,7 @@ else { Warn "Admin consent failed. Grant it in Entra: App registrations > $AppDi
 # ---------- 5. solution ----------
 Step "Solution '$solutionName'"
 $solList = Try-Native pac @('solution','list','--environment',$EnvironmentId)
-if ($solList -match "(?m)^\s*$solutionName\s") {
+if ($solList -match "(?i)\b$solutionName\b") {
   Ok 'Solution exists - reusing'
 } else {
   $work = Join-Path ([IO.Path]::GetTempPath()) ("a365-" + [guid]::NewGuid().ToString('N'))
