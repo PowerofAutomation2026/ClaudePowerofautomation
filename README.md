@@ -74,6 +74,10 @@ connection references re-pointed after transfer.
   redirect URL (`https://global.consent.azure-apim.net/redirect/<connector id>`). Re-run `DeployAgent365Connector.cmd -EnvironmentId <guid>`:
   it reads every connector's URL and adds it to the Entra app. Manual fix:
   [connectors/Agent365Admin/README.md](connectors/Agent365Admin/README.md#sign-in-fails-with-aadsts50011-redirect-uri-does-not-match).
+* **Agent 365 connectors: a connector is reported as `NOT DEPLOYED`, or the solution was deleted** → run
+  `DeployAgent365Connector.cmd -EnvironmentId <guid>` again. One run re-creates the solution if needed, updates the connectors
+  that exist, creates the missing ones and registers every redirect URL. A connector's ID is only reported once it is really in the
+  environment; a failed one is listed in red with what `pac` answered, and no duplicate is ever created.
 * **"Connector operation … not found"** → open 🩺 Diagnostics, click *Copy diagnostics*; each connector's real operations are listed.
   Re-run the deploy script to add the missing connector, then redeploy.
 * Re-running the script on an existing folder reuses `power.config.json` (same app, updated in place). Extract new versions *over* the old folder.

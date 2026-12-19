@@ -91,6 +91,14 @@ Put the instructions on every call; they apply to that message.
 * **Preview:** beta / preview API, so Microsoft can change it. Long-running prompts can time out.
 
 ## Troubleshooting
+* **The deploy script says `Agent 365 Chat ... NOT DEPLOYED`, or the connector is missing from *Custom connectors*:**
+  Power Platform did not accept the connector. The script prints what `pac connector create` answered, saves nothing for
+  it, never creates a duplicate and still deploys the other connectors. Run the same command again; if it repeats, the
+  printed output is what to send for help. The connector's custom code (`script.csx`) must compile as **.NET Standard 2.0**
+  with only the namespaces Microsoft allows for connector code - an earlier version used an API that is not in
+  .NET Standard 2.0 (`HttpStatusCode.UnprocessableEntity`), which is fixed.
+* **The solution `Agent365Admin` was deleted:** run the deploy script again. It re-creates the solution, puts the
+  connectors that still exist back into it, and creates the missing ones, all in one run.
 * **Sign-in fails with `AADSTS50011` (redirect URI does not match):** this connector's own redirect URL is not on the app
   registration. Run the deploy script again, or add the URL by hand:
   see [Agent 365 Admin: AADSTS50011](../Agent365Admin/README.md#sign-in-fails-with-aadsts50011-redirect-uri-does-not-match).

@@ -230,7 +230,7 @@ public class Script : ScriptBase
             var daEntry = (daFile != null ? find(daFile) : null)
                 ?? zip.Entries.FirstOrDefault(e => e.Name.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
                                                    && e.Name.IndexOf("declarativeAgent", StringComparison.OrdinalIgnoreCase) >= 0);
-            if (daEntry == null) throw new ConnectorException(HttpStatusCode.UnprocessableEntity, "NotADeclarativeAgent",
+            if (daEntry == null) throw new ConnectorException((HttpStatusCode)422, "NotADeclarativeAgent",
                 "The package has no declarative agent (declarativeAgent.json). Only Agent Builder / declarative agents can be used.");
 
             var da = JObject.Parse(read(daEntry));

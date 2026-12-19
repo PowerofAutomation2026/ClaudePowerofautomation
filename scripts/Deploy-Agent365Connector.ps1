@@ -11,7 +11,7 @@
 
   Agent 365 Chat - NO CREDITS. Ask Microsoft 365 Copilot with an Agent Builder agent's instructions and knowledge
   files, through the Microsoft 365 Copilot Chat API in Microsoft Graph (included with a Microsoft 365 Copilot licence).
-  It cannot call an agent by ID; it reproduces the agent from its instructions. Use -SkipChatConnector to leave it out.
+  'Ask agent by name or ID' reads the agent's own package and reproduces it. Use -SkipChatConnector to leave it out.
 
   Agent 365 Ask - send a prompt to an Agent Builder agent (or to Microsoft 365 Copilot) and get the answer back.
   Uses the Work IQ A2A API (workiq.svc.cloud.microsoft). Every Ask action IS billed in Copilot Credits: the tenant needs a
@@ -25,7 +25,10 @@
        -SkipAskConnector) the Work IQ service principal and the delegated Work IQ permission WorkIQAgent.Ask,
        and grants admin consent.
     4. Creates or reuses the unmanaged solution "Agent365Admin" in the target environment.
-    5. Creates the custom connectors in that solution, or updates them in place on re-runs.
+    5. Creates the custom connectors in that solution, or updates them in place on re-runs (a connector that is still
+       there after the solution was deleted is put back into the new solution). A new connector's ID is only reported
+       and saved once the connector is really in the environment; one that fails is reported as NOT deployed, the
+       others are still deployed, and the script ends with exit code 1.
     6. Reads each connector's own redirect URL (https://global.consent.azure-apim.net/redirect/<connector id>) and adds
        it to the Entra app's redirect URIs. Without it, creating a connection fails with AADSTS50011.
     7. Puts the client secret on the clipboard and opens the connector page. pac cannot store OAuth client secrets,
@@ -100,6 +103,7 @@ $GlobalRedirectUri = 'https://global.consent.azure-apim.net/redirect'
 # Connectors get their own redirect URL: $GlobalRedirectUri/<connectorinternalid without 'shared_'>. It is read after the deploy.
 $ConsentHostRx = '^https://[a-z0-9-]+\.consent\.azure-apim\.(net|us|cn)/redirect(/[^\s?#]+)?$'
 $RedirectLookupTries = 10; $RedirectLookupWaitSeconds = 6   # a new connector's internal id can take a moment to appear
+$CreateVerifyTries = 6; $CreateVerifyWaitSeconds = 5        # a new connector must show up in `pac connector list` before its ID is trusted
 $extraRedirectUris = @()
 foreach ($u in @($RedirectUri)) { if ($u) { $extraRedirectUris += @(($u -split '[,;\s]+') | Where-Object { $_ }) } }
 foreach ($u in $extraRedirectUris) { if ($u -notmatch '^https://[^\s/]+/\S*$') { throw "-RedirectUri '$u' is not an https URL." } }
@@ -277,11 +281,13 @@ if ($consented) { Ok 'Admin consent granted' }
 else { Warn "Admin consent failed. Grant it in Entra: App registrations > $AppDisplayName > API permissions > Grant admin consent." }
 
 # ---------- 5. solution ----------
+$script:solutionCreated = $false
 Step "Solution '$solutionName'"
 $solList = Try-Native pac @('solution','list','--environment',$EnvironmentId)
 if ($solList -match "(?i)\b$solutionName\b") {
   Ok 'Solution exists - reusing'
 } else {
+  $script:solutionCreated = $true
   $work = Join-Path ([IO.Path]::GetTempPath()) ("a365-" + [guid]::NewGuid().ToString('N'))
   $solDir = Join-Path $work $solutionName
   New-Item -ItemType Directory -Force -Path $solDir | Out-Null
@@ -300,6 +306,27 @@ if ($solList -match "(?i)\b$solutionName\b") {
 
 # ---------- 6. connectors ----------
 $GuidRx = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+$PowerAppsApis     = 'https://api.powerapps.com/providers/Microsoft.PowerApps/apis'
+$PowerAppsResource = 'https://service.powerapps.com/'
+
+function Get-ConnectorList {
+  # `pac connector list` as text ('' when it cannot be read). One retry: the first call after sign-in sometimes fails.
+  for ($i = 1; $i -le 2; $i++) {
+    $t = [string](Try-Native pac @('connector','list','--environment',$EnvironmentId))
+    if ($LASTEXITCODE -eq 0 -and $t.Trim()) { return $t }
+    if ($i -lt 2) { Start-Sleep -Seconds 3 }
+  }
+  # pac could not list them: read the same table from Dataverse, in the same "<id>  <name>  <display name>" shape.
+  if ($orgUrl) {
+    $rows = Rest-Get "$orgUrl/api/data/v9.2/connectors" $orgUrl @('$select=connectorid,name,displayname', '$filter=statecode eq 0')
+    if ($rows -and $rows.PSObject.Properties['value']) {
+      $lines = @(@($rows.value) | Where-Object { $_ -and $_.connectorid } | ForEach-Object { "$($_.connectorid)  $($_.name)  $($_.displayname)" })
+      if ($lines.Count -eq 0) { return 'No connectors found in the environment.' }
+      return ($lines -join "`n")
+    }
+  }
+  return ''
+}
 
 function Find-ConnectorIds {
   # Every GUID on a line of `pac connector list` that mentions the title (case-insensitive).
@@ -313,10 +340,43 @@ function Find-ConnectorIds {
   return ,@($ids | Select-Object -Unique)
 }
 
+function Get-RuntimeApis {
+  # The environment's custom connectors as Power Platform runs them (Power Apps API). $null when it cannot be read.
+  $all = Rest-Get $PowerAppsApis $PowerAppsResource @('api-version=2016-11-01', "`$filter=environment eq '$EnvironmentId' and IsCustomApi eq 'True'")
+  if (-not $all -or -not $all.PSObject.Properties['value']) { return $null }
+  return ,@(@($all.value) | Where-Object { $_ -and $_.PSObject.Properties['properties'] -and $_.properties })
+}
+
+function Find-RuntimeApis {
+  # The runtime connectors with exactly this display name.
+  param($Apis, [string]$Title)
+  return ,@(@($Apis) | Where-Object { $_ -and "$($_.properties.displayName)" -eq $Title })
+}
+
+function Get-OrgUrl {
+  # The environment's Dataverse URL: 'Org URL:' from `pac org who`, else this environment's row in `pac env list`.
+  $t = Try-Native pac @('org','who','--environment',$EnvironmentId)
+  if ($t -match '(?im)^\s*Org URL:\s*(https://[^\s/]+)') { return $Matches[1] }
+  foreach ($line in ((Try-Native pac @('env','list')) -split "`r?`n")) {
+    if ($line.IndexOf($EnvironmentId, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $line -match '(https://[^\s/]+)') { return $Matches[1] }
+  }
+  return $null
+}
+
+function Get-ConnectorRow {
+  # The connector's Dataverse row. Returns @{ Read = <could Dataverse be read>; Row = <the row or $null> }.
+  param([string]$Id)
+  if (-not $orgUrl -or -not $Id) { return @{ Read = $false; Row = $null } }
+  $rows = Rest-Get "$orgUrl/api/data/v9.2/connectors" $orgUrl @('$select=name,displayname,connectorinternalid,statecode', "`$filter=connectorid eq $Id")
+  if (-not $rows) { return @{ Read = $false; Row = $null } }
+  return @{ Read = $true; Row = (@($rows.value) | Where-Object { $_ } | Select-Object -First 1) }
+}
+
 function Deploy-Connector {
-  # Updates the existing connector in place, or creates it in the solution. Returns @{ Id; IsNew }.
-  # Never creates a second copy: if this environment was deployed to before and the connector can't be found, it stops.
-  param([string]$Dir, [string]$Title, [string]$SavedId, [string]$List, [bool]$DeployedBefore)
+  # Updates the existing connector in place, or creates it in the solution.
+  # Returns @{ Id; Status } with Status 'updated' | 'created' | 'skipped' (exists, ID unknown) | 'failed'.
+  # Never creates a second copy, and never reports an ID that is not a connector in this environment.
+  param([string]$Dir, [string]$Title, [string]$SavedId, [bool]$SavedIdFromState, [string]$IdSwitch, [string]$List, [bool]$DeployedBefore)
   Step "Custom connector '$Title'"
   $tmp = Join-Path ([IO.Path]::GetTempPath()) ("a365c-" + [guid]::NewGuid().ToString('N'))
   New-Item -ItemType Directory -Force -Path $tmp | Out-Null
@@ -329,13 +389,23 @@ function Deploy-Connector {
   if (Test-Path $iconFile) { $common += @('--icon-file',$iconFile) }
   $scriptFile = Join-Path $Dir 'script.csx'
   if (Test-Path $scriptFile) { $common += @('--script-file',$scriptFile) }
+  $listReadable = [regex]::IsMatch($List, $GuidRx) -or $List -match '(?i)No connectors found'
+
+  function Add-ToSolution([string]$Id) {
+    # `connector update --solution-unique-name` should already do this; a freshly re-created solution gets an explicit add too.
+    if ($script:solutionCreated) { $null = Try-Native pac @('solution','add-solution-component','--solutionUniqueName',$solutionName,'--component',$Id,'--componentType','372','--environment',$EnvironmentId) }
+  }
 
   try {
-    # 1. The ID passed in or saved by the last run: update it directly.
+    # 1. The ID passed in or saved by the last run: update it directly - unless it is plainly gone.
     if ($SavedId) {
-      $null = Try-Native pac (@('connector','update','--connector-id',$SavedId) + $common)
-      if ($LASTEXITCODE -eq 0) { Ok "Updated connector $SavedId"; return @{ Id = $SavedId; IsNew = $false } }
-      Warn "Could not update saved connector $SavedId (deleted?). Looking it up by name."
+      if ($SavedIdFromState -and $listReadable -and $List.IndexOf($SavedId, [StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        Warn "The ID saved by an earlier run ($SavedId) is not a connector in this environment (any more). Ignoring it."
+      } else {
+        $null = Try-Native pac (@('connector','update','--connector-id',$SavedId) + $common)
+        if ($LASTEXITCODE -eq 0) { Add-ToSolution $SavedId; Ok "Updated connector $SavedId"; return @{ Id = $SavedId; Status = 'updated' } }
+        Warn "Could not update connector $SavedId (deleted?). Looking it up by name."
+      }
     }
 
     # 2. By name in `pac connector list`.
@@ -344,130 +414,139 @@ function Deploy-Connector {
     if ($found.Count -ge 1) {
       $id = $found[0]
       Run pac (@('connector','update','--connector-id',$id) + $common) | Out-Null
+      Add-ToSolution $id
       Ok "Updated connector $id"
-      return @{ Id = $id; IsNew = $false }
+      return @{ Id = $id; Status = 'updated' }
     }
-    if ($List.IndexOf($Title, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($DeployedBefore -and -not $List.Trim())) {
+    if ($List.IndexOf($Title, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($DeployedBefore -and -not $listReadable)) {
       Warn "'$Title' may already exist but its ID could not be read. Skipped so no duplicate is created."
-      Warn "Re-run with -$(if ($Title -like '*Ask*') {'AskConnectorId'} elseif ($Title -like '*Chat*') {'ChatConnectorId'} else {'ConnectorId'}) <id> (the ID is in the connector's URL in the maker portal)."
-      return @{ Id = $null; IsNew = $false }
+      Warn "Re-run with -$IdSwitch <id> (the ID is in the connector's URL in the maker portal)."
+      return @{ Id = $null; Status = 'skipped' }
     }
 
-    # 3. Create it, then read the new ID: the GUID that wasn't in the list before.
+    # 3. Not in Dataverse. If Power Platform already runs a connector with this name (made outside a solution), do not add a second one.
+    $live = Find-RuntimeApis $script:runtimeApis $Title
+    if ($live.Count -ge 1) {
+      Warn "A connector named '$Title' already exists in this environment, outside a solution ($(@($live | ForEach-Object { $_.name }) -join ', '))."
+      Warn "Skipped so no duplicate is created. Delete it in the maker portal (Custom connectors) and re-run, or re-run with -$IdSwitch <id>."
+      return @{ Id = $null; Status = 'skipped' }
+    }
+
+    # 4. Create it. The new ID is only accepted once the connector is really there.
     $out = Run pac (@('connector','create') + $common)
-    # "Connector created with ID <guid>": take the first GUID that is not the environment / tenant / app.
-    $id = [regex]::Matches($out, $GuidRx) | ForEach-Object { $_.Value } |
-      Where-Object { $EnvironmentId -notlike "*$_" -and $_ -ne $TenantId -and $_ -ne $ClientId } | Select-Object -First 1
+    $cands  = @([regex]::Matches($out, $GuidRx) | ForEach-Object { $_.Value } |
+      Where-Object { $EnvironmentId -notlike "*$_" -and $_ -ne $TenantId -and $_ -ne $ClientId } | Select-Object -Unique)
+    $before = @([regex]::Matches($List, $GuidRx) | ForEach-Object { $_.Value })
+    $id = $null; $after = ''
+    for ($i = 1; $i -le $CreateVerifyTries -and -not $id; $i++) {
+      $after = Get-ConnectorList
+      $id = $cands | Where-Object { $after.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -First 1   # pac's "created with ID", confirmed
+      if (-not $id) { $id = (Find-ConnectorIds $after $Title) | Where-Object { $before -notcontains $_ } | Select-Object -First 1 }   # or the new row with this name
+      if (-not $id -and $i -lt $CreateVerifyTries) { Start-Sleep -Seconds $CreateVerifyWaitSeconds }
+    }
+    if (-not $id -and -not [regex]::IsMatch($after, $GuidRx)) {
+      # `pac connector list` cannot be read at all: ask Dataverse for the row instead.
+      foreach ($c in $cands) { if (-not $id) { $row = Get-ConnectorRow $c; if ($row.Row) { $id = $c } } }
+    }
     if (-not $id) {
-      $before = @([regex]::Matches($List, $GuidRx) | ForEach-Object { $_.Value })
-      $after  = Find-ConnectorIds (Try-Native pac @('connector','list','--environment',$EnvironmentId)) $Title
-      $id = $after | Where-Object { $before -notcontains $_ } | Select-Object -First 1
-      if (-not $id -and $after.Count -ge 1) { $id = $after[0] }
+      Write-Host "    pac connector create said:" -ForegroundColor Yellow
+      Write-Host (($out.Trim() -split "`r?`n" | ForEach-Object { "      $_" }) -join "`n")
+      foreach ($c in $cands) {
+        $row = Get-ConnectorRow $c
+        Write-Host ("      Dataverse row $c : " + $(if (-not $row.Read) { 'could not be read' } elseif ($row.Row) { "exists (statecode $($row.Row.statecode), internal id '$($row.Row.connectorinternalid)')" } else { 'does not exist' }))
+      }
+      Write-Host "    '$Title' was NOT created: pac reported success, but no such connector is in the environment." -ForegroundColor Red
+      return @{ Id = $null; Status = 'failed'; Why = 'pac connector create reported success, but the connector is not in the environment (Power Platform rejected it afterwards).' }
     }
     Ok "Created connector $id"
-    return @{ Id = $id; IsNew = $true }
+    return @{ Id = $id; Status = 'created' }
+  } catch {
+    Write-Host "    '$Title' was NOT deployed (the error is in the lines above)." -ForegroundColor Red
+    return @{ Id = $null; Status = 'failed'; Why = ("$($_.Exception.Message)" -replace "^'pac connector (\w+) .*' failed", "'pac connector `$1' failed") + ' - its output is just above the red line.' }
   } finally { Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue }
 }
 
-$list = [string](Try-Native pac @('connector','list','--environment',$EnvironmentId))
+$orgUrl = Get-OrgUrl
+$list = Get-ConnectorList
+$script:runtimeApis = Get-RuntimeApis
 $savedId = $null; $savedAskId = $null; $savedChatId = $null
 if ($state) {
   if ($state.PSObject.Properties['connectorId'])    { $savedId    = $state.connectorId }
   if ($state.PSObject.Properties['askConnectorId']) { $savedAskId = $state.askConnectorId }
   if ($state.PSObject.Properties['chatConnectorId']) { $savedChatId = $state.chatConnectorId }
 }
-if ($ConnectorId)    { $savedId    = $ConnectorId.Trim() }
-if ($AskConnectorId) { $savedAskId = $AskConnectorId.Trim() }
-if ($ChatConnectorId) { $savedChatId = $ChatConnectorId.Trim() }
-
-$r = Deploy-Connector -Dir $connectorDir -Title $connectorTitle -SavedId $savedId -List $list -DeployedBefore ([bool]$state)
-$connectorId = $(if ($r.Id) { $r.Id } else { $savedId }); $isNew = $r.IsNew
-
-$askConnectorId = $savedAskId
-if (-not $SkipAskConnector) {
-  $r = Deploy-Connector -Dir $askConnectorDir -Title $askConnectorTitle -SavedId $savedAskId -List $list -DeployedBefore ([bool]$state)
-  $askConnectorId = $(if ($r.Id) { $r.Id } else { $savedAskId })
-  if ($r.IsNew) { $isNew = $true }
+foreach ($pair in @(@('ConnectorId',$ConnectorId), @('AskConnectorId',$AskConnectorId), @('ChatConnectorId',$ChatConnectorId))) {
+  if ($pair[1] -and $pair[1].Trim() -notmatch "^$GuidRx$") { throw "-$($pair[0]) '$($pair[1])' is not a connector ID (a GUID)." }
 }
 
-$chatConnectorId = $savedChatId
-if (-not $SkipChatConnector) {
-  $r = Deploy-Connector -Dir $chatConnectorDir -Title $chatConnectorTitle -SavedId $savedChatId -List $list -DeployedBefore ([bool]$state)
-  $chatConnectorId = $(if ($r.Id) { $r.Id } else { $savedChatId })
-  if ($r.IsNew) { $isNew = $true }
+# One entry per connector to deploy, in order: Admin, Chat, Ask.
+$connectors = @(@{ Key = 'admin'; Dir = $connectorDir; Title = $connectorTitle; Saved = $savedId; Explicit = $ConnectorId; Switch = 'ConnectorId' })
+if (-not $SkipChatConnector) { $connectors += @{ Key = 'chat'; Dir = $chatConnectorDir; Title = $chatConnectorTitle; Saved = $savedChatId; Explicit = $ChatConnectorId; Switch = 'ChatConnectorId' } }
+if (-not $SkipAskConnector)  { $connectors += @{ Key = 'ask';  Dir = $askConnectorDir;  Title = $askConnectorTitle;  Saved = $savedAskId;  Explicit = $AskConnectorId;  Switch = 'AskConnectorId' } }
+foreach ($c in $connectors) {
+  $fromState = -not $c.Explicit
+  $tryId = $(if ($c.Explicit) { $c.Explicit.Trim() } else { $c.Saved })
+  $r = Deploy-Connector -Dir $c.Dir -Title $c.Title -SavedId $tryId -SavedIdFromState $fromState -IdSwitch $c.Switch -List $list -DeployedBefore ([bool]$state)
+  $c.Id = $r.Id; $c.Status = $r.Status; $c.Why = $(if ($r.ContainsKey('Why')) { $r.Why } else { $null })
 }
+$connectorId = $connectors[0].Id
+$chatConnectorId = $savedChatId; $askConnectorId = $savedAskId   # a connector left out of this run keeps its saved ID
+foreach ($c in $connectors) { if ($c.Key -eq 'chat') { $chatConnectorId = $c.Id } elseif ($c.Key -eq 'ask') { $askConnectorId = $c.Id } }
+$isNew = @($connectors | Where-Object { $_.Status -eq 'created' }).Count -gt 0
+$failed = @($connectors | Where-Object { $_.Status -eq 'failed' })
+$live = @($connectors | Where-Object { $_.Status -eq 'updated' -or $_.Status -eq 'created' })
 
 # ---------- 7. each connector's own redirect URL -> Entra app ----------
 # Power Platform signs connections in through a per-connector redirect URL,
 #   https://global.consent.azure-apim.net/redirect/<connectorinternalid without 'shared_'>
 # whatever redirectUrl the properties file asked for. If it is not on the app registration, sign-in fails with AADSTS50011.
-function Get-OrgUrl {
-  # The environment's Dataverse URL: 'Org URL:' from `pac org who`, else this environment's row in `pac env list`.
-  $t = Try-Native pac @('org','who','--environment',$EnvironmentId)
-  if ($t -match '(?im)^\s*Org URL:\s*(https://[^\s/]+)') { return $Matches[1] }
-  foreach ($line in ((Try-Native pac @('env','list')) -split "`r?`n")) {
-    if ($line.IndexOf($EnvironmentId, [StringComparison]::OrdinalIgnoreCase) -ge 0 -and $line -match '(https://[^\s/]+)') { return $Matches[1] }
-  }
-  return $null
-}
-
-function Get-ConnectorRedirectUris {
-  # Returns the redirect URL(s) of one connector, or an empty list when they cannot be read.
-  param([string]$Id, [string]$Title, [string]$OrgUrl)
-  $uris = @(); $internal = $null
+function Get-ConnectorRuntime {
+  # Reads one connector as Power Platform runs it.
+  # Returns @{ Uris = <its redirect URL(s)>; Missing = <$true when it is certainly not provisioned> }.
+  param([string]$Id, [string]$Title, $Apis)
+  $uris = @(); $internal = $null; $rowRead = $false
   # 1. Dataverse: connectors row -> connectorinternalid (shared_<name>-5f<hex>)
-  if ($OrgUrl -and $Id) {
+  if ($Id) {
     for ($i = 1; $i -le $RedirectLookupTries -and -not $internal; $i++) {
-      $rows = Rest-Get "$OrgUrl/api/data/v9.2/connectors" $OrgUrl @('$select=name,displayname,connectorinternalid', "`$filter=connectorid eq $Id")
-      if (-not $rows) { break }   # no access / no answer: retrying will not help
-      $row = @($rows.value) | Where-Object { $_ } | Select-Object -First 1
-      if ($row -and $row.connectorinternalid) { $internal = [string]$row.connectorinternalid }
+      $row = Get-ConnectorRow $Id
+      if (-not $row.Read) { break }   # no access / no answer: retrying will not help
+      $rowRead = $true
+      if ($row.Row -and $row.Row.connectorinternalid) { $internal = [string]$row.Row.connectorinternalid }
       elseif ($i -lt $RedirectLookupTries) { Start-Sleep -Seconds $RedirectLookupWaitSeconds }
     }
   }
   # 2. Power Apps API: the connector as the runtime sees it, with the exact redirectUrl
-  $papi = 'https://api.powerapps.com/providers/Microsoft.PowerApps/apis'
-  $envFilter = "environment eq '$EnvironmentId'"
-  $api = $null
+  $hits = @()
   if ($internal) {
     $uris += "$GlobalRedirectUri/" + ($internal -replace '^shared_','')
-    $api = Rest-Get "$papi/$internal" 'https://service.powerapps.com/' @('api-version=2016-11-01', "`$filter=$envFilter")
+    $api = Rest-Get "$PowerAppsApis/$internal" $PowerAppsResource @('api-version=2016-11-01', "`$filter=environment eq '$EnvironmentId'")
+    if ($api) { $hits = @($api) }
   } else {
-    $all = Rest-Get $papi 'https://service.powerapps.com/' @('api-version=2016-11-01', "`$filter=$envFilter and IsCustomApi eq 'True'")
-    if ($all) {
-      $hit = @(@($all.value) | Where-Object { $_ -and $_.properties -and $_.properties.displayName -eq $Title })
-      if ($hit.Count -eq 1) { $api = $hit[0] }
-      elseif ($hit.Count -gt 1) {
-        # Several connectors share this name (an older copy is still there): register every one's URL, extra URIs are harmless.
-        foreach ($h in $hit) {
-          $hu = $null
-          try { $hu = [string]$h.properties.connectionParameters.token.oAuthSettings.redirectUrl } catch { }
-          if ($hu -and $hu -match $ConsentHostRx) { $uris += $hu }
-          elseif ("$($h.name)" -like 'shared_*') { $uris += "$GlobalRedirectUri/" + ("$($h.name)" -replace '^shared_','') }
-        }
-      }
-    }
+    # by display name; several with this name (an older copy is still there): register every one's URL, extra URIs are harmless
+    $hits = Find-RuntimeApis $Apis $Title
   }
-  if ($api) {
+  foreach ($h in $hits) {
     $u = $null
-    try { $u = [string]$api.properties.connectionParameters.token.oAuthSettings.redirectUrl } catch { }
+    try { $u = [string]$h.properties.connectionParameters.token.oAuthSettings.redirectUrl } catch { }
     if ($u -and $u -match $ConsentHostRx) { $uris += $u }
-    elseif (-not $internal -and $api.PSObject.Properties['name'] -and "$($api.name)" -like 'shared_*') { $uris += "$GlobalRedirectUri/" + ("$($api.name)" -replace '^shared_','') }
+    elseif (-not $internal -and $h.PSObject.Properties['name'] -and "$($h.name)" -like 'shared_*') { $uris += "$GlobalRedirectUri/" + ("$($h.name)" -replace '^shared_','') }
   }
-  return ,@($uris | Where-Object { $_ -and $_ -ne $GlobalRedirectUri } | Select-Object -Unique)
+  $missing = (-not $internal) -and $rowRead -and ($null -ne $Apis) -and ($hits.Count -eq 0)
+  return @{ Uris = @($uris | Where-Object { $_ -and $_ -ne $GlobalRedirectUri } | Select-Object -Unique); Missing = $missing }
 }
 
 Step 'Redirect URLs on the Entra app'
-$targets = @(@{ Title = $connectorTitle; Id = $connectorId })
-if (-not $SkipChatConnector) { $targets += @{ Title = $chatConnectorTitle; Id = $chatConnectorId } }
-if (-not $SkipAskConnector)  { $targets += @{ Title = $askConnectorTitle;  Id = $askConnectorId } }
-$orgUrl = Get-OrgUrl
-$redirectTodo = @(); $found = @()
-foreach ($t in $targets) {
-  $uris = @()
-  if ($t.Id) { $uris = Get-ConnectorRedirectUris -Id $t.Id -Title $t.Title -OrgUrl $orgUrl }
-  if ($uris.Count -eq 0) { Warn "'$($t.Title)': could not read its redirect URL (see the end of this output)."; $redirectTodo += $t.Title }
-  else { $found += @{ Title = $t.Title; Uris = $uris } }
+$runtimeApisNow = Get-RuntimeApis
+$redirectTodo = @(); $found = @(); $notProvisioned = @()
+foreach ($c in $connectors) {
+  if ($c.Status -eq 'failed') { continue }
+  $rt = Get-ConnectorRuntime -Id $c.Id -Title $c.Title -Apis $runtimeApisNow
+  if ($rt.Uris.Count -gt 0) { $found += @{ Title = $c.Title; Uris = $rt.Uris } }
+  elseif ($rt.Missing -and $c.Id) {
+    Warn "'$($c.Title)': Dataverse has the connector ($($c.Id)) but Power Platform has not provisioned it (see the end of this output)."
+    $notProvisioned += $c
+  }
+  else { Warn "'$($c.Title)': could not read its redirect URL (see the end of this output)."; $redirectTodo += $c.Title }
 }
 if ($found.Count -gt 0) {
   try {
@@ -484,7 +563,7 @@ if ($found.Count -gt 0) {
 
 # ---------- 8. client secret (the one paste) ----------
 $secret = $null
-if ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet)) {
+if ($live.Count -gt 0 -and ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet))) {
   Step 'Client secret'
   # stdout only: az prints a "protect these credentials" warning on stderr that must not end up in the secret
   $secret = (Try-Native az @('ad','app','credential','reset','--id',$ClientId,'--append','--display-name','power-platform-connector','--years','2','--query','password','-o','tsv')).Trim()
@@ -492,21 +571,21 @@ if ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet)) {
   Ok 'New client secret created (valid 2 years)'
 }
 
-Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; chatConnectorId = $chatConnectorId; redirectUris = @($appRedirectUris); clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = $true; deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
+Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; chatConnectorId = $chatConnectorId; redirectUris = @($appRedirectUris); clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = [bool]($secret -or ($state -and $state.secretSet)); deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
 
 $portal = "https://make.powerautomate.com/environments/$EnvironmentId/connections/custom"
-$both = (-not $SkipAskConnector)
-$deployed = @($connectorTitle)
-if (-not $SkipChatConnector) { $deployed += $chatConnectorTitle }
-if ($both) { $deployed += $askConnectorTitle }
+$deployed = @($live | ForEach-Object { $_.Title })
+$banner = $(if ($failed.Count -eq 0 -and $deployed.Count -gt 0) { 'Green' } else { 'Yellow' })
 Write-Host ''
-Write-Host '==================================================================' -ForegroundColor Green
-Write-Host (" " + ($deployed -join ' + ') + " deployed to solution '$solutionName'") -ForegroundColor Green
-Write-Host '==================================================================' -ForegroundColor Green
+Write-Host '==================================================================' -ForegroundColor $banner
+if ($deployed.Count -gt 0) { Write-Host (" " + ($deployed -join ' + ') + " deployed to solution '$solutionName'") -ForegroundColor $banner }
+if ($failed.Count -gt 0)   { Write-Host (" NOT deployed: " + (@($failed | ForEach-Object { $_.Title }) -join ', ') + " (details below)") -ForegroundColor Red }
+Write-Host '==================================================================' -ForegroundColor $banner
 Write-Host "  Environment     : $EnvironmentId"
-Write-Host "  Agent 365 Admin : $connectorId"
-if (-not $SkipChatConnector) { Write-Host "  Agent 365 Chat  : $chatConnectorId" }
-if ($both) { Write-Host "  Agent 365 Ask   : $askConnectorId" }
+foreach ($c in $connectors) {
+  $what = $(if ($c.Status -eq 'created') { "$($c.Id)  (new)" } elseif ($c.Status -eq 'updated') { "$($c.Id)  (updated)" } elseif ($c.Status -eq 'skipped') { 'skipped (see above)' } else { 'NOT DEPLOYED' })
+  Write-Host ("  {0,-16}: {1}" -f $c.Title, $what)
+}
 Write-Host "  Entra app       : $ClientId  (tenant $TenantId)"
 if ($secret) {
   try { Set-Clipboard -Value $secret; $clip = 'It is on your clipboard.' } catch { $clip = "Secret: $secret" }
@@ -517,11 +596,25 @@ if ($secret) {
   $n = 1
   foreach ($t in $deployed) { Write-Host "     $n. '$t' > Edit > 2. Security > Client secret > paste > Update connector."; $n++ }
   Write-Host "   Then 5. Test > New connection on each. '$connectorTitle' needs an AI Administrator / Global Administrator."
-  if (-not $SkipChatConnector) { Write-Host "   '$chatConnectorTitle' is signed in to by a user WITH a Microsoft 365 Copilot licence." }
+  if ($deployed -contains $chatConnectorTitle) { Write-Host "   '$chatConnectorTitle' is signed in to by a user WITH a Microsoft 365 Copilot licence." }
   try { Start-Process $portal } catch { Write-Host "   Open: $portal" }
-} else {
+} elseif ($live.Count -gt 0) {
   Write-Host '  Client secret unchanged (use -RotateSecret to issue a new one).'
   Write-Host '  If connections fail with invalid_client after this update, re-run with -RotateSecret and paste the new secret.' -ForegroundColor Yellow
+}
+if ($notProvisioned.Count -gt 0) {
+  Write-Host ''
+  Write-Host (" CHECK: " + (@($notProvisioned | ForEach-Object { $_.Title }) -join ', ') + " - saved in Dataverse, but not (yet) visible to Power Platform") -ForegroundColor Yellow
+  Write-Host "   Open $portal and look for it. If it is listed, copy its Redirect URL as described below (if shown) and you are done."
+  Write-Host '   If it is NOT listed after a few minutes, Power Platform rejected it. Re-run this script once; if it happens again, send this whole output.'
+  $redirectTodo += @($notProvisioned | ForEach-Object { $_.Title })
+}
+if ($failed.Count -gt 0) {
+  Write-Host ''
+  Write-Host ' NOT DEPLOYED:' -ForegroundColor Red
+  foreach ($c in $failed) { Write-Host "   '$($c.Title)': $($c.Why)" -ForegroundColor Red }
+  Write-Host '   Nothing was saved for these connectors and no duplicate was created.'
+  Write-Host '   Fix the cause (or send this whole output for help) and run the same command again: it only does what is still missing.'
 }
 if ($redirectTodo.Count -gt 0) {
   $switches = "-EnvironmentId $EnvironmentId"
@@ -541,11 +634,11 @@ if ($redirectTodo.Count -gt 0) {
 }
 Write-Host ''
 Write-Host "  '$connectorTitle' uses no Copilot Credits: every operation is a Microsoft Graph admin call."
-if (-not $SkipChatConnector) {
+if ($deployed -contains $chatConnectorTitle) {
   Write-Host "  '$chatConnectorTitle' uses no Copilot Credits: the Microsoft 365 Copilot Chat API is included with a Microsoft 365 Copilot licence."
   Write-Host "  Use 'Ask agent by name or ID (no credits)': it reads the agent's own instructions and knowledge and answers with them."
 }
-if ($both) {
+if ($deployed -contains $askConnectorTitle) {
   Write-Host ''
   Write-Host " WARNING: '$askConnectorTitle' actions CONSUME COPILOT CREDITS (Work IQ)." -ForegroundColor Yellow
   Write-Host '   Before it works, an admin must (this script cannot do it for you):' -ForegroundColor Yellow
@@ -555,3 +648,4 @@ if ($both) {
   Write-Host '   For a credit-free install, re-run with -SkipAskConnector and delete the Ask connector from the solution.' -ForegroundColor Yellow
   if (-not $workIqReady) { Write-Host "   Also still to do: az ad sp create --id $WorkIqAppId, then re-run this script." -ForegroundColor Yellow }
 }
+if ($failed.Count -gt 0) { exit 1 }
