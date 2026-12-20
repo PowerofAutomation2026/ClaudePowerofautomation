@@ -9,8 +9,10 @@
   find a user. Uses Microsoft Graph's Copilot admin catalog only (graph.microsoft.com/beta/copilot/admin/catalog/packages).
   It does NOT consume Copilot Credits, Copilot Studio messages or Work IQ.
 
-  Agent 365 Chat - NO CREDITS. Ask Microsoft 365 Copilot with an Agent Builder agent's instructions and knowledge
-  files, through the Microsoft 365 Copilot Chat API in Microsoft Graph (included with a Microsoft 365 Copilot licence).
+  Agent 365 Chat - NO CREDITS. Everything Microsoft Graph offers at no extra cost with a Microsoft 365 Copilot licence:
+  ask Copilot or an Agent Builder agent by name, ready-made skills (summarize, translate, classify, extract, draft a
+  reply...), the Copilot Retrieval and Search APIs, meeting recaps (AI insights) and Copilot usage reports.
+  It asks Microsoft 365 Copilot through the Microsoft 365 Copilot Chat API in Microsoft Graph.
   'Ask agent by name or ID' reads the agent's definition and reproduces it: from your SharePoint "Agent Library" list
   (needs only the Copilot licence; see -AgentLibrarySiteUrl) or from the Copilot admin catalog (needs Agent 365).
   Use -SkipChatConnector to leave it out.
@@ -41,7 +43,7 @@
 .PARAMETER ConnectorId       Existing 'Agent 365 Admin' connector ID to update (overrides the saved one).
 .PARAMETER AskConnectorId    Existing 'Agent 365 Ask' connector ID to update (overrides the saved one).
 .PARAMETER ChatConnectorId   Existing 'Agent 365 Chat' connector ID to update (overrides the saved one).
-.PARAMETER SkipChatConnector Leave out 'Agent 365 Chat' and its Graph permissions (Sites/Mail/People/transcripts/chats/channel messages/connector items).
+.PARAMETER SkipChatConnector Leave out 'Agent 365 Chat' and its Graph permissions (Sites/Files/Mail/People/transcripts/chats/channel messages/connector items/meeting insights/usage reports).
 .PARAMETER RedirectUri       Extra redirect URI(s) to add to the Entra app (comma-separated). Use it when the script could not
                              read a connector's redirect URL: copy it from the connector's Edit > 2. Security > Redirect URL.
 .PARAMETER AgentLibrarySiteUrl  SharePoint site (e.g. https://contoso.sharepoint.com/sites/AI) in which to create the
@@ -101,6 +103,13 @@ $ChatScopes = [ordered]@{
   'Chat.Read'                        = 'f501c180-9344-439a-bca0-6cbf209fd270'
   'ChannelMessage.Read.All'          = '767156cb-16ae-4d10-8f8b-41b657c8c8c8'
   'ExternalItem.Read.All'            = '922f9392-b1b7-483c-a4be-0089be7704fb'
+  # The other credit-free actions of Agent 365 Chat (all included with a Microsoft 365 Copilot licence):
+  'Files.Read.All'                   = 'df85f4d6-205c-4ac5-a5ea-6bf408dba283'   # Copilot Retrieval API + Copilot Search API (with Sites.Read.All)
+  'Sites.ReadWrite.All'              = '89fe6a52-be36-487e-b7d8-d061c450a026'   # add / update / remove rows of the Agent Library list
+  'OnlineMeetingAiInsight.Read.All'  = '166741d6-eeb8-46fe-91f4-817d2af7bc88'   # meeting recap (Copilot AI insights)
+  'OnlineMeetings.Read'              = '9be106e1-f4e3-4df5-bdff-e4bc531cbe43'   # find the meeting from its join link
+  'Reports.Read.All'                 = '02e97553-ed7b-43d0-ab3c-f8bace0d040c'   # Copilot usage reports (the user also needs a reports/admin role)
+  'User.Read'                        = 'e1fe6dd8-ba31-4d61-89e7-88639da4683d'   # 'Get my profile'
 }
 if (-not $SkipChatConnector) { foreach ($k in $ChatScopes.Keys) { $GraphScopes[$k] = $ChatScopes[$k] } }
 # Work IQ (send a prompt to an agent). Billed in Copilot Credits.
@@ -759,6 +768,12 @@ Write-Host "  '$connectorTitle' uses no Copilot Credits: every operation is a Mi
 if ($deployed -contains $chatConnectorTitle) {
   Write-Host "  '$chatConnectorTitle' uses no Copilot Credits: the Microsoft 365 Copilot Chat API is included with a Microsoft 365 Copilot licence."
   Write-Host "  Use 'Ask agent by name or ID without credits': it reads the agent's own instructions and knowledge and answers with them."
+  Write-Host "  Also in '$chatConnectorTitle' (all credit-free): Ask Copilot, Summarize text / a file, Draft an email reply, Translate, Classify,"
+  Write-Host '  Extract fields as JSON, Meeting recap, Retrieve work content, Search OneDrive files, Copilot usage reports. See its README.'
+  if ($live.Count -gt 0 -and -not $secret) {
+    Write-Host "  New Graph permissions were added and consented for these actions. An existing '$chatConnectorTitle' connection picks them up" -ForegroundColor Yellow
+    Write-Host "  within about an hour; to use the new actions straight away (or if one answers 403), create a NEW connection (5. Test > New connection)." -ForegroundColor Yellow
+  }
   Write-Host "  '$chatConnectorTitle' has custom code: wait about 5 minutes after this deploy before you save or test it in the maker portal." -ForegroundColor Yellow
   if (-not $libraryDone -and -not $libraryManual) { Write-Host "  No Agent 365 licence? Agents are then read from a SharePoint 'Agent Library' list: re-run with -AgentLibrarySiteUrl <site URL>, or see the README." }
 }

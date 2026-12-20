@@ -1,16 +1,116 @@
-# Agent 365 Chat: call an Agent Builder agent by NAME or ID, no Copilot Credits
+# Agent 365 Chat: Microsoft 365 Copilot in Power Automate, no Copilot Credits
 
-**Licences:** a **Microsoft 365 Copilot** licence (for the person who signs in to the connection) and **Power Automate
-Premium** (custom connector). That is all, when the agents are kept in an **Agent library list** (next section).
-An **Agent 365** licence is only needed if you want the connector to read agents straight from the Copilot admin catalog.
+One custom connector with every Microsoft 365 Copilot action that Microsoft Graph gives you **at no extra cost with a
+Microsoft 365 Copilot licence**: ask Copilot, ask one of your Agent Builder agents by name, summarize, translate,
+classify, extract data, draft email replies, search and retrieve work content, read meeting recaps and usage reports.
 
-| Where the agent's definition comes from | Fill in | Licences | Who signs in |
+**Licences:** a **Microsoft 365 Copilot** licence for the person who signs in to the connection, and **Power Automate
+Premium** for the flow (custom connector). **No Copilot Credits, no Copilot Studio messages, no Agent 365 licence.**
+
+## All actions
+
+**Credits = none for every action.** "Copilot" in the Licence column means: the connection's user has a Microsoft 365
+Copilot licence.
+
+### Ask
+| Action | What it does | Licence | Copilot Credits |
 |---|---|---|---|
-| **Agent library list** in SharePoint (recommended) | **Agent library site URL** | Microsoft 365 Copilot + Power Automate Premium | any Copilot user who can read the list |
-| Copilot admin catalog | leave **Agent library site URL** empty | the above **+ Agent 365** | AI Administrator or Global Administrator |
+| **Ask Copilot** | One step: prompt in, answer out. Grounded on your mail, chats, files and meetings, optionally the web. Optional instructions and SharePoint / OneDrive files | Copilot | none |
+| **Continue conversation** | A follow-up question in the same conversation (give the previous **Conversation ID**) | Copilot | none |
+| **Ask agent by name or ID without credits** | Asks as one of your Agent Builder agents: its instructions, knowledge files and web setting are read from your Agent library list | Copilot | none |
+| *Start conversation* / *Ask with agent instructions without credits* (advanced) | The raw two-step Chat API, for long answers (see Troubleshooting) | Copilot | none |
 
-Without Agent 365 the catalog answers `403 Customer must be a licensed for Agent 365 in order to use Agent 365 Graph`.
-The connector then tells you to fill in the Site URL.
+### Skills (ready-made prompts: fill in the text, get a clean result)
+| Action | What it does | Licence | Copilot Credits |
+|---|---|---|---|
+| **Summarize text** | Summary of any text (email body, chat thread). Length, bullets or paragraphs, language, focus. HTML is cleaned up | Copilot | none |
+| **Summarize a file** | Summary of a Word / PowerPoint / PDF file in SharePoint or OneDrive, from its link | Copilot | none |
+| **Ask a question about a file** | Answers a question from the content of one or more files | Copilot | none |
+| **Draft an email reply** | Writes the reply to an email (what to say, tone, signature, text or HTML). You send it | Copilot | none |
+| **Translate text** | Returns only the translation | Copilot | none |
+| **Rewrite text in another tone** | Professional, friendly, formal, concise... keeps the facts | Copilot | none |
+| **Classify text into categories** | Picks ONE of your categories; returns **Category**, **Confidence**, **Reason** | Copilot | none |
+| **Analyze sentiment** | positive / neutral / negative / mixed, a score, and urgency | Copilot | none |
+| **Extract fields as JSON** | Pulls the values you name (invoice number, total, due date...) out of a text; returns **JSON**, **Data**, **Values** | Copilot | none |
+| **Generate meeting follow-up** | From a transcript: follow-up email, summary, decisions, action items | Copilot | none |
+
+### Find work content (no AI answer, just the content)
+| Action | What it does | Licence | Copilot Credits |
+|---|---|---|---|
+| **Retrieve work content** | Copilot Retrieval API: the most relevant text extracts from SharePoint, OneDrive or Copilot connectors for a question (with an optional KQL filter) | Copilot | none |
+| **Search OneDrive files** | Copilot Search API (preview): the OneDrive files that best match a plain-language query | Copilot | none |
+
+### Meetings
+| Action | What it does | Licence | Copilot Credits |
+|---|---|---|---|
+| **Get meeting recap** | Copilot's notes and action items for a Teams meeting, from its join link, as ready-to-send text | Copilot | none |
+| *List meeting AI insights* / *Get meeting AI insight* / *Get my profile* (advanced) | The raw Meeting insights API | Copilot | none |
+
+### Agent library (your SharePoint list of agents)
+| Action | What it does | Licence | Copilot Credits |
+|---|---|---|---|
+| **List agents in the Agent library** | Every agent in the list (name, ID, description) | any Microsoft 365 | none |
+| **Get agent definition** | One agent's instructions, knowledge files, web setting | any Microsoft 365 | none |
+| **Add or update agent in the Agent library** | Creates the agent's row, or updates it when the name or ID already exists | any Microsoft 365 (Edit access to the list) | none |
+| **Remove agent from the Agent library** | Deletes the agent's row (exact name or ID) | any Microsoft 365 (Edit access to the list) | none |
+
+### Reports (admins)
+| Action | What it does | Licence | Copilot Credits |
+|---|---|---|---|
+| **Get Copilot usage per user** | Last Copilot activity date per user and app | Copilot in the tenant; the user needs a role such as **Reports Reader** | none |
+| **Get Copilot user count summary** | Enabled and active Copilot users per app over the period | same | none |
+| **Get Copilot user count trend** | Enabled and active Copilot users per day | same | none |
+
+### The only action that needs more
+| Action | What it does | Licence | Copilot Credits |
+|---|---|---|---|
+| *List agents in the admin catalog* (advanced), and *Ask agent* / *Get agent definition* with an **empty** Site URL | Reads agents straight from the Copilot admin catalog | Copilot **+ Agent 365** + AI / Global Administrator | none |
+
+Not in this connector, on purpose: sending a prompt to the *real* agent (with its actions) is **Agent 365 Ask**, which is
+billed in Copilot Credits; blocking / reassigning agents is **Agent 365 Admin** (Agent 365 licence).
+
+**What every "ask" and skill action returns:** **Answer** (or Summary / Reply / Translation: the text you want),
+**Conversation ID** (for *Continue conversation*), **Citations** (title + URL of the sources), *Turn count*, *Web search used*.
+Errors come back as `{"error":{"code":"...","message":"..."}}` with a message that says what to fix.
+
+## Three beginner flows
+
+### Flow 1: ask an agent from the library
+First create the list and add your agent: [Agent library list](#no-agent-365-licence-use-an-agent-library-list) (3 minutes).
+1. **+ Create** → **Instant cloud flow** → **Manually trigger a flow** → **+ Add an input** → **Text** → name it `Question`.
+2. **+ New step** → search **Agent 365 Chat** → **Ask agent by name or ID without credits**
+   - **Agent library site URL:** `https://contoso.sharepoint.com/sites/AI`
+   - **Agent library list name:** `Agent Library`
+   - **Agent (name or ID):** pick your agent from the drop-down
+   - **Prompt:** ⚡ *Question*
+3. **+ New step** → **Send an email (V2)** → To: yourself → Subject: `Agent answer` → Body: ⚡ **Answer**.
+4. **Save** → **Test** → **Manually** → Question = `How much leave do I get?` → **Run flow**.
+
+### Flow 2: summarize a SharePoint file and email it
+1. **Manually trigger a flow** → **+ Add an input** → **Text** → name it `File link`.
+2. **+ New step** → **Agent 365 Chat** → **Summarize a file**
+   - **File URL:** ⚡ *File link*
+   - **Length:** `medium` · **Format:** `bullets`
+3. **+ New step** → **Send an email (V2)** → Subject: `File summary` → Body: ⚡ **Summary**.
+4. **Save** → **Test** → File link = the file's link: in SharePoint select the file → **Copy link** (or **⋯** → **Details** →
+   **Path**). The person who signed in to the connection must be able to open the file.
+
+Automatic version: trigger **When a file is created (properties only)** (SharePoint) and use ⚡ **Link to item** as the File URL.
+
+### Flow 3: classify incoming emails
+1. Trigger **When a new email arrives (V3)** (Office 365 Outlook) → Folder: `Inbox`.
+2. **+ New step** → **Agent 365 Chat** → **Classify text into categories**
+   - **Text:** ⚡ *Subject* then ⚡ *Body* (HTML is fine)
+   - **Categories:** `Billing, Technical, Sales, Other`
+3. **+ New step** → **Switch** → On: ⚡ **Category**
+   - Case `Billing` → **Forward an email (V2)** to `billing@contoso.com`
+   - Case `Technical` → **Post message in a chat or channel** with ⚡ *Subject* and ⚡ **Reason**
+   - Default → nothing
+4. **Save**, then send yourself a test email. **Confidence** (0 to 1) tells how sure Copilot is: add a **Condition**
+   `Confidence is greater than 0.7` if you only want to act on clear cases.
+
+Next ideas: *Draft an email reply* → **Reply to email (V3)**; *Extract fields as JSON* → **Add a row** in Excel;
+*Get meeting recap* → post ⚡ **Notes (text)** to a Teams channel.
 
 ## No Agent 365 licence? Use an Agent library list
 
@@ -75,7 +175,7 @@ for one agent.
 `AgentLibraryListNotFound` (it names the lists that do exist), `AgentLibraryAccessDenied` (give the connection's user
 Read access to the list), `AgentNotFound` (it names the rows it found), `AgentNameNotUnique` (use the full name or the ID).
 
-## The one action you need: **Ask agent by name or ID without credits**
+## Ask agent by name or ID without credits: the details
 | Input | Example |
 |---|---|
 | **Agent library site URL** | `https://contoso.sharepoint.com/sites/AI` = read the agent from the Agent library list there. Empty = read it from the Copilot admin catalog (Agent 365) |
@@ -130,7 +230,7 @@ pinned (the Chat API takes files only). Every answer lists these under *Knowledg
 
 **See what the agent is made of:** *Get agent definition* (name or ID) returns its instructions, knowledge, web setting and starters.
 
-## Other actions (manual instructions, for any user with a Copilot licence)
+## The two-step route (advanced, for long answers)
 
 | Action | Call | Inputs | Output |
 |---|---|---|---|
@@ -142,7 +242,7 @@ Open the agent in Copilot Chat → **Edit** (Agent Builder) → **Configure** �
 SharePoint/OneDrive files listed under **Knowledge** too.
 An admin can also get both from **Agent 365 Admin → Download agent package** (`declarativeAgent.json` inside the zip).
 
-## Example flow
+## Example flow for the two-step route
 1. **Manually trigger a flow**, with a text input *Question*.
 2. **Agent 365 Chat → Start conversation**.
 3. **Agent 365 Chat → Ask with agent instructions without credits**
@@ -166,13 +266,32 @@ Put the instructions on every call; they apply to that message.
 *Ask agent by name or ID* reads it for you.
 
 ## Requirements
-* **Licence:** a Microsoft 365 Copilot licence for every user who signs in to the connection (other users get an error),
-  and Power Automate Premium for the flow (custom connector). **Agent 365** only for reading agents from the admin catalog
-  (*List agents*, and *Ask agent by name or ID* / *Get agent definition* with an empty Site URL).
-* **Permissions:** all of these delegated Graph permissions, which the deploy script adds and consents:
-  Sites.Read.All, Mail.Read, People.Read.All, OnlineMeetingTranscript.Read.All, Chat.Read, ChannelMessage.Read.All,
-  ExternalItem.Read.All. Answers only use data the signed-in user can already see.
-* **Preview:** beta / preview API, so Microsoft can change it. Long-running prompts can time out.
+* **Licence:** a Microsoft 365 Copilot licence for every user who signs in to the connection (other users get an error
+  from the Copilot actions), and Power Automate Premium for the flow (custom connector). **Agent 365** only for reading
+  agents from the admin catalog (*List agents in the admin catalog*, and *Ask agent by name or ID* / *Get agent definition*
+  with an empty Site URL).
+* **Permissions:** these delegated Microsoft Graph permissions, which the deploy script adds and consents for the tenant:
+
+  | Permission | Used by |
+  |---|---|
+  | Sites.Read.All, Mail.Read, People.Read.All, OnlineMeetingTranscript.Read.All, Chat.Read, ChannelMessage.Read.All, ExternalItem.Read.All | every Copilot Chat action (the Chat API requires all of them) |
+  | Files.Read.All (+ Sites.Read.All) | *Retrieve work content*, *Search OneDrive files* |
+  | OnlineMeetingAiInsight.Read.All, OnlineMeetings.Read | *Get meeting recap* and the meeting insight actions |
+  | Sites.ReadWrite.All | *Add or update* / *Remove agent* in the Agent library |
+  | Reports.Read.All | the three Copilot usage reports (the user also needs a reports or admin role) |
+  | User.Read | *Get my profile* |
+
+  Answers only use data the signed-in user can already see. Sites.ReadWrite.All is delegated: the connector can change
+  only lists that the signed-in user can already edit.
+* **After an update that adds permissions:** an existing connection picks them up within about an hour. To use the new
+  actions straight away, or if one answers `403`, create a **new connection**.
+* **Where "no extra cost" comes from (Microsoft Learn, Microsoft 365 Copilot APIs):** Chat API, Retrieval API and Search
+  API: *"available at no extra cost to users with a Microsoft 365 Copilot add-on license"*. Meeting insights: *"All users
+  of applications that use this API must have a Microsoft 365 Copilot license"* (no usage-based billing). Usage reports
+  and SharePoint lists are standard Microsoft Graph.
+* **Limits:** Retrieval: 200 requests per user per hour, 25 results, one data source per call. Search: OneDrive only.
+  Chat API: text answers only (it does not send mail or create files: your flow does that).
+* **Preview:** the connector calls Microsoft Graph **beta**; the Chat and Search APIs are in preview, so Microsoft can change them.
 
 ## Troubleshooting
 * **`403 Customer must be a licensed for Agent 365 in order to use Agent 365 Graph`** (or `AgentCatalogNotAvailable`):
@@ -182,10 +301,18 @@ Put the instructions on every call; they apply to that message.
   the rows of that list), or choose *Enter custom value* and type the agent's name.
 * **Saving the connector in the maker portal fails right after a deploy** (custom code error): the connector's code is
   still being set up. Wait about 5 minutes and save again.
-* **'List agents in the Agent library' or the drop-down returns 404 / "ResourceNotFound" from Graph, while 'Ask agent'
-  worked before the update:** the custom code is not switched on for the new operation. The deploy script does this for
-  you (`Custom code now runs for: ...`); if it printed a manual step instead: connector → **Edit** → **4. Code** →
-  **Operations** → tick *AskAgentById, GetAgentDefinition, ListLibraryAgents, StartConversation* → **Update connector**.
+* **A new action returns 404 / "ResourceNotFound" / "Resource not found for the segment 'agentmirror'" from Graph, while
+  older actions work:** the custom code is not switched on for that operation. The deploy script does this for you
+  (`Custom code now runs for: ...`); if it printed a manual step instead: connector → **Edit** → **4. Code** →
+  **Operations** → clear the selection (no operation selected = the code runs for all operations) → **Update connector**.
+* **A new action returns `403` (missing scope / access denied):** the connection was made before the permission was
+  added. Create a new connection. For the reports, the user also needs a role such as Reports Reader; for the Agent
+  library write actions, Edit access to the list.
+* **`NotAFileUrl` / `FileLinkNotOpened`:** give the link of one file (not a folder or site) that the connection's user can open.
+* **`NoMeetingInsights`:** the meeting was not transcribed or recorded, the insights are not ready yet (up to 4 hours
+  after the meeting), or the user has no Copilot licence.
+* **Classify / Extract returns *Parsed* = No:** Copilot answered in prose instead of JSON; *Raw answer* holds what it said.
+  Run it again, or make the categories / field names clearer.
 * **The deploy script says `Agent 365 Chat ... NOT DEPLOYED`, or the connector is missing from *Custom connectors*:**
   Power Platform did not accept the connector. The script prints what `pac connector create` answered, saves nothing for
   it, never creates a duplicate and still deploys the other connectors. Run the same command again; if it repeats, the
@@ -197,10 +324,12 @@ Put the instructions on every call; they apply to that message.
 * **Sign-in fails with `AADSTS50011` (redirect URI does not match):** this connector's own redirect URL is not on the app
   registration. Run the deploy script again, or add the URL by hand:
   see [Agent 365 Admin: AADSTS50011](../Agent365Admin/README.md#sign-in-fails-with-aadsts50011-redirect-uri-does-not-match).
-* **'Ask agent by name or ID' times out or returns a 5xx "script" error:** that action, *Get agent definition* and
-  *Start conversation* run as connector custom code, and Microsoft limits custom code to a few seconds (documented as 5 s).
-  A slow Copilot answer can exceed it. Use the two-step route instead: *Get agent definition* once (keep its Instructions
-  and Knowledge files), then *Start conversation* and *Ask with agent instructions without credits* as in the example flow
-  above. There the slow call, the chat itself, is a plain pass-through with the normal action timeout.
+* **An ask or skill action times out or returns a 5xx "script" error:** these actions run as connector custom code, and
+  Microsoft limits custom code to a few seconds (documented as 5 s). A slow Copilot answer (long text, big file) can
+  exceed it. Shorten the input, or use the two-step route instead: *Start conversation*, then *Ask with agent
+  instructions without credits* (put your instructions in *Agent instructions* and the file in *Knowledge files*).
+  There the slow call, the chat itself, is a plain pass-through with the normal action timeout.
+  *Retrieve work content*, *Search OneDrive files* and the advanced meeting actions are plain pass-through too.
 
-The Agent library route has not been run against a live tenant yet: test with one prompt first.
+Checked offline against the Microsoft Graph metadata and documentation and with mocked Graph responses; the actions added
+in this version have not been run against a live tenant yet. Test each one once with a small input first.

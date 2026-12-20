@@ -3,7 +3,7 @@
   "info": {
     "title": "Agent 365 Chat",
     "version": "1.0.0",
-    "description": "Credit-free: call an Agent Builder agent by NAME or ID from Power Automate. Reads the agent's definition (instructions, knowledge, web search) from your SharePoint 'Agent library' list, or from the Copilot admin catalog (needs Agent 365), and asks Microsoft 365 Copilot with it through the Graph Chat API, which is included with a Microsoft 365 Copilot licence (no Copilot Credits)."
+    "description": "Credit-free Microsoft 365 Copilot for Power Automate: ask Copilot or one of your Agent Builder agents by name, summarize, translate, classify, extract data, draft email replies, search and retrieve work content, read meeting recaps and Copilot usage reports. Uses only Microsoft Graph APIs that are included with a Microsoft 365 Copilot licence (no Copilot Credits)."
   },
   "host": "graph.microsoft.com",
   "basePath": "/beta",
@@ -39,7 +39,7 @@
       "post": {
         "operationId": "StartConversation",
         "summary": "Start conversation",
-        "description": "Starts a Microsoft 365 Copilot conversation. Use its Conversation ID in 'Ask with agent instructions'. Reuse the same ID for follow-up questions.",
+        "description": "Starts an empty Microsoft 365 Copilot conversation and returns its Conversation ID. Only needed for 'Ask with agent instructions'; 'Ask Copilot' starts its own.",
         "parameters": [],
         "responses": {
           "201": {
@@ -123,7 +123,8 @@
           "default": {
             "description": "Error"
           }
-        }
+        },
+        "x-ms-visibility": "advanced"
       }
     },
     "/copilot/conversations/{conversationId}/chat": {
@@ -138,7 +139,8 @@
             "required": true,
             "type": "string",
             "x-ms-summary": "Conversation ID",
-            "description": "From 'Start conversation'."
+            "description": "From 'Start conversation'.",
+            "x-ms-url-encoding": "single"
           },
           {
             "name": "body",
@@ -319,13 +321,14 @@
           "default": {
             "description": "Error"
           }
-        }
+        },
+        "x-ms-visibility": "advanced"
       }
     },
     "/copilot/admin/catalog/packages": {
       "get": {
         "operationId": "ListAgents",
-        "summary": "List agents",
+        "summary": "List agents in the admin catalog",
         "description": "Lists the agents in the Copilot admin catalog. Needs an Agent 365 licence and an AI Administrator or Global Administrator connection. Without them, use 'List agents in the Agent library'.",
         "x-ms-pageable": {
           "nextLinkName": "@odata.nextLink"
@@ -399,7 +402,8 @@
           "default": {
             "description": "Error"
           }
-        }
+        },
+        "x-ms-visibility": "advanced"
       }
     },
     "/agentmirror/ask": {
@@ -728,6 +732,2882 @@
                       }
                     }
                   }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      },
+      "post": {
+        "operationId": "SaveLibraryAgent",
+        "summary": "Add or update agent in the Agent library",
+        "description": "Adds an agent to your SharePoint Agent library list, or updates it when a row with the same Agent ID or name already exists. Only the inputs you fill in are changed. The connection's user needs Edit access to the list. No Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "siteUrl",
+                "name"
+              ],
+              "properties": {
+                "siteUrl": {
+                  "type": "string",
+                  "x-ms-summary": "Agent library site URL",
+                  "description": "Address of the SharePoint site that holds your Agent library list, e.g. https://contoso.sharepoint.com/sites/AI."
+                },
+                "listName": {
+                  "type": "string",
+                  "x-ms-summary": "Agent library list name",
+                  "description": "Name of the list on that site. Default: Agent Library.",
+                  "default": "Agent Library"
+                },
+                "name": {
+                  "type": "string",
+                  "x-ms-summary": "Agent name",
+                  "description": "The agent's name (the Title column), e.g. HR Policy."
+                },
+                "agentId": {
+                  "type": "string",
+                  "x-ms-summary": "Agent ID",
+                  "description": "Optional. The agent's ID, e.g. P_c0fd... from the Copilot Chat address bar."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Instructions",
+                  "description": "The agent's instructions (Agent Builder > Configure > Instructions)."
+                },
+                "knowledgeUrls": {
+                  "type": "string",
+                  "x-ms-summary": "Knowledge file URLs",
+                  "description": "Optional. SharePoint / OneDrive file links the agent uses, one per line."
+                },
+                "webSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search",
+                  "description": "Yes = the agent may search the web."
+                },
+                "description": {
+                  "type": "string",
+                  "x-ms-summary": "Description",
+                  "description": "Optional. One line about the agent."
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Saved",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "action": {
+                  "type": "string",
+                  "x-ms-summary": "Action",
+                  "description": "created or updated."
+                },
+                "itemId": {
+                  "type": "string",
+                  "x-ms-summary": "List item ID"
+                },
+                "name": {
+                  "type": "string",
+                  "x-ms-summary": "Agent name"
+                },
+                "agentId": {
+                  "type": "string",
+                  "x-ms-summary": "Agent ID"
+                },
+                "agentCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Agents in the library"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      },
+      "delete": {
+        "operationId": "RemoveLibraryAgent",
+        "summary": "Remove agent from the Agent library",
+        "description": "Deletes an agent's row from your SharePoint Agent library list (it goes to the site's recycle bin). The agent itself in Copilot is not touched. The connection's user needs Edit access to the list. No Copilot Credits.",
+        "parameters": [
+          {
+            "name": "siteUrl",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent library site URL",
+            "description": "Address of the SharePoint site that holds your Agent library list, e.g. https://contoso.sharepoint.com/sites/AI."
+          },
+          {
+            "name": "listName",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Agent library list name",
+            "description": "Name of the list on that site. Default: Agent Library.",
+            "default": "Agent Library"
+          },
+          {
+            "name": "agentId",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent (name or ID)",
+            "description": "Pick the agent from the list, or type its exact name or ID.",
+            "x-ms-dynamic-values": {
+              "operationId": "ListLibraryAgents",
+              "value-collection": "value",
+              "value-path": "id",
+              "value-title": "name",
+              "parameters": {
+                "siteUrl": {
+                  "parameter": "siteUrl"
+                },
+                "listName": {
+                  "parameter": "listName"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Removed",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "removed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Removed"
+                },
+                "itemId": {
+                  "type": "string",
+                  "x-ms-summary": "List item ID"
+                },
+                "name": {
+                  "type": "string",
+                  "x-ms-summary": "Agent name"
+                },
+                "agentId": {
+                  "type": "string",
+                  "x-ms-summary": "Agent ID"
+                },
+                "agentCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Agents in the library"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/copilot/ask": {
+      "post": {
+        "operationId": "AskCopilot",
+        "summary": "Ask Copilot",
+        "description": "One step: send a prompt to Microsoft 365 Copilot and get the answer as text, grounded on your work data (mail, chats, files, meetings) and optionally the web. Starts the conversation itself. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "x-ms-visibility": "important",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "prompt"
+              ],
+              "properties": {
+                "prompt": {
+                  "type": "string",
+                  "x-ms-summary": "Prompt",
+                  "description": "Your question or request, e.g. 'What did Anna email me about the budget?'"
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Instructions",
+                  "description": "Optional. How Copilot should answer, e.g. 'Answer in three bullet points for a manager'."
+                },
+                "files": {
+                  "type": "string",
+                  "x-ms-summary": "Files",
+                  "description": "Optional. Address of a SharePoint or OneDrive file Copilot should read; several: one per line. Use the file's direct URL (ends in the file name) or a 'Copy link' link. At most 20."
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "No = answer only from your work data. Default: Yes."
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (follow-up)",
+                  "description": "Leave empty for a new question. For a follow-up, use 'Conversation ID' from the previous answer.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Answer",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Answer",
+                  "description": "Copilot's reply, ready to email or post."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                },
+                "filesUsed": {
+                  "type": "array",
+                  "x-ms-summary": "Files used",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/copilot/continue": {
+      "post": {
+        "operationId": "ContinueConversation",
+        "summary": "Continue conversation",
+        "description": "Asks a follow-up question in an existing Copilot conversation, so Copilot keeps the context of the earlier answers. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "conversationId",
+                "prompt"
+              ],
+              "properties": {
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "'Conversation ID' from 'Ask Copilot', 'Ask agent by name or ID' or any skill."
+                },
+                "prompt": {
+                  "type": "string",
+                  "x-ms-summary": "Prompt",
+                  "description": "Your follow-up question. Copilot remembers the conversation so far."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Instructions",
+                  "description": "Optional. How Copilot should answer this message.",
+                  "x-ms-visibility": "advanced"
+                },
+                "files": {
+                  "type": "string",
+                  "x-ms-summary": "Files",
+                  "description": "Optional. Address of a SharePoint or OneDrive file Copilot should read; several: one per line. Use the file's direct URL (ends in the file name) or a 'Copy link' link. At most 20.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "No = answer only from your work data. Default: Yes.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Answer",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Answer",
+                  "description": "Copilot's reply, ready to email or post."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                },
+                "filesUsed": {
+                  "type": "array",
+                  "x-ms-summary": "Files used",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/summarize-text": {
+      "post": {
+        "operationId": "SummarizeText",
+        "summary": "Summarize text",
+        "description": "Summarizes any text (an email body, a document's text, a chat thread) with Microsoft 365 Copilot. HTML is cleaned up automatically. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "x-ms-visibility": "important",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "x-ms-summary": "Text",
+                  "description": "The text to summarize, e.g. the Body of an email."
+                },
+                "length": {
+                  "type": "string",
+                  "x-ms-summary": "Length",
+                  "description": "How long the summary should be.",
+                  "enum": [
+                    "short",
+                    "medium",
+                    "detailed"
+                  ],
+                  "default": "medium"
+                },
+                "format": {
+                  "type": "string",
+                  "x-ms-summary": "Format",
+                  "description": "Paragraphs or a bulleted list.",
+                  "enum": [
+                    "paragraph",
+                    "bullets"
+                  ],
+                  "default": "paragraph"
+                },
+                "language": {
+                  "type": "string",
+                  "x-ms-summary": "Language",
+                  "description": "Optional. Language of the result, e.g. English, French, German. Empty = the language of the text."
+                },
+                "focus": {
+                  "type": "string",
+                  "x-ms-summary": "Focus",
+                  "description": "Optional. What to concentrate on, e.g. 'deadlines and who must act'."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Summary",
+                  "description": "The summary."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/summarize-file": {
+      "post": {
+        "operationId": "SummarizeFile",
+        "summary": "Summarize a file",
+        "description": "Summarizes a Word, PowerPoint, PDF or other file stored in SharePoint or OneDrive with Microsoft 365 Copilot. The connection's user must be able to open the file. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "x-ms-visibility": "important",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "fileUrl"
+              ],
+              "properties": {
+                "fileUrl": {
+                  "type": "string",
+                  "x-ms-summary": "File URL",
+                  "description": "Address of the SharePoint / OneDrive file: its direct URL (ends in the file name) or a 'Copy link' link. Several files: one per line."
+                },
+                "length": {
+                  "type": "string",
+                  "x-ms-summary": "Length",
+                  "description": "How long the summary should be.",
+                  "enum": [
+                    "short",
+                    "medium",
+                    "detailed"
+                  ],
+                  "default": "medium"
+                },
+                "format": {
+                  "type": "string",
+                  "x-ms-summary": "Format",
+                  "description": "Paragraphs or a bulleted list.",
+                  "enum": [
+                    "paragraph",
+                    "bullets"
+                  ],
+                  "default": "paragraph"
+                },
+                "language": {
+                  "type": "string",
+                  "x-ms-summary": "Language",
+                  "description": "Optional. Language of the result, e.g. English, French, German. Empty = the language of the file."
+                },
+                "focus": {
+                  "type": "string",
+                  "x-ms-summary": "Focus",
+                  "description": "Optional. What to concentrate on, e.g. 'risks and costs'."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Summary",
+                  "description": "The summary of the file."
+                },
+                "filesUsed": {
+                  "type": "array",
+                  "x-ms-summary": "Files used",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/ask-file": {
+      "post": {
+        "operationId": "AskAboutFile",
+        "summary": "Ask a question about a file",
+        "description": "Answers a question from the content of one or more SharePoint / OneDrive files with Microsoft 365 Copilot. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "fileUrl",
+                "question"
+              ],
+              "properties": {
+                "fileUrl": {
+                  "type": "string",
+                  "x-ms-summary": "File URL",
+                  "description": "Address of the SharePoint / OneDrive file: its direct URL (ends in the file name) or a 'Copy link' link. Several files: one per line."
+                },
+                "question": {
+                  "type": "string",
+                  "x-ms-summary": "Question",
+                  "description": "What you want to know, e.g. 'What is the notice period?'"
+                },
+                "language": {
+                  "type": "string",
+                  "x-ms-summary": "Language",
+                  "description": "Optional. Language of the result, e.g. English, French, German. Empty = the language of the question."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Answer",
+                  "description": "The answer found in the file."
+                },
+                "filesUsed": {
+                  "type": "array",
+                  "x-ms-summary": "Files used",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/draft-email-reply": {
+      "post": {
+        "operationId": "DraftEmailReply",
+        "summary": "Draft an email reply",
+        "description": "Writes a reply to an email with Microsoft 365 Copilot. Returns the reply text only; send it with 'Reply to email' or save it as a draft. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "emailBody"
+              ],
+              "properties": {
+                "emailBody": {
+                  "type": "string",
+                  "x-ms-summary": "Email body",
+                  "description": "The email you are replying to (Body from the Outlook trigger; HTML is fine)."
+                },
+                "subject": {
+                  "type": "string",
+                  "x-ms-summary": "Subject",
+                  "description": "Optional. The email's subject."
+                },
+                "from": {
+                  "type": "string",
+                  "x-ms-summary": "From",
+                  "description": "Optional. Who sent the email (name or address)."
+                },
+                "guidance": {
+                  "type": "string",
+                  "x-ms-summary": "What to say",
+                  "description": "Optional. The points the reply must make, e.g. 'Accept the meeting, ask for the agenda'. Empty = Copilot answers what was asked."
+                },
+                "tone": {
+                  "type": "string",
+                  "x-ms-summary": "Tone",
+                  "description": "Optional, e.g. friendly, formal, apologetic. Default: professional and friendly."
+                },
+                "yourName": {
+                  "type": "string",
+                  "x-ms-summary": "Sign as",
+                  "description": "Optional. Name to sign the reply with. Empty = no signature."
+                },
+                "format": {
+                  "type": "string",
+                  "x-ms-summary": "Format",
+                  "description": "text = plain text; html = simple HTML for the 'Send an email' body.",
+                  "enum": [
+                    "text",
+                    "html"
+                  ],
+                  "default": "text"
+                },
+                "language": {
+                  "type": "string",
+                  "x-ms-summary": "Language",
+                  "description": "Optional. Language of the result, e.g. English, French, German. Empty = the language of the email."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Reply",
+                  "description": "The drafted reply body."
+                },
+                "subject": {
+                  "type": "string",
+                  "x-ms-summary": "Reply subject",
+                  "description": "'RE: ' plus the subject you passed."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/translate": {
+      "post": {
+        "operationId": "TranslateText",
+        "summary": "Translate text",
+        "description": "Translates text into another language with Microsoft 365 Copilot and returns only the translation. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "text",
+                "targetLanguage"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "x-ms-summary": "Text",
+                  "description": "The text to translate."
+                },
+                "targetLanguage": {
+                  "type": "string",
+                  "x-ms-summary": "Target language",
+                  "description": "e.g. French, Spanish, Japanese."
+                },
+                "sourceLanguage": {
+                  "type": "string",
+                  "x-ms-summary": "Source language",
+                  "description": "Optional. Empty = detected automatically.",
+                  "x-ms-visibility": "advanced"
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Translation",
+                  "description": "The translated text."
+                },
+                "targetLanguage": {
+                  "type": "string",
+                  "x-ms-summary": "Target language"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/rewrite": {
+      "post": {
+        "operationId": "RewriteText",
+        "summary": "Rewrite text in another tone",
+        "description": "Rewrites text in the tone you choose (professional, friendly, shorter...) with Microsoft 365 Copilot, keeping the facts. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "x-ms-summary": "Text",
+                  "description": "The text to rewrite."
+                },
+                "tone": {
+                  "type": "string",
+                  "x-ms-summary": "Tone",
+                  "description": "Pick one or type your own, e.g. 'polite but firm'.",
+                  "default": "professional",
+                  "enum": [
+                    "professional",
+                    "friendly",
+                    "formal",
+                    "casual",
+                    "concise",
+                    "persuasive",
+                    "empathetic",
+                    "simple and easy to read"
+                  ]
+                },
+                "language": {
+                  "type": "string",
+                  "x-ms-summary": "Language",
+                  "description": "Optional. Language of the result, e.g. English, French, German. Empty = the language of the text."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Rewritten text",
+                  "description": "The rewritten text."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/classify": {
+      "post": {
+        "operationId": "ClassifyText",
+        "summary": "Classify text into categories",
+        "description": "Sorts a text (e.g. an incoming email) into ONE of your categories with Microsoft 365 Copilot. Use 'Category' in a Switch or Condition. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "x-ms-visibility": "important",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "text",
+                "categories"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "x-ms-summary": "Text",
+                  "description": "The text to classify, e.g. Subject and Body of an email."
+                },
+                "categories": {
+                  "type": "string",
+                  "x-ms-summary": "Categories",
+                  "description": "Your categories, separated by commas, e.g. Billing, Technical, Sales, Other."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Raw answer",
+                  "description": "Copilot's reply as text."
+                },
+                "category": {
+                  "type": "string",
+                  "x-ms-summary": "Category",
+                  "description": "The chosen category, spelled exactly as you gave it."
+                },
+                "confidence": {
+                  "type": "number",
+                  "x-ms-summary": "Confidence",
+                  "description": "0 to 1: how sure Copilot is.",
+                  "format": "double"
+                },
+                "reason": {
+                  "type": "string",
+                  "x-ms-summary": "Reason",
+                  "description": "One sentence explaining the choice."
+                },
+                "isKnownCategory": {
+                  "type": "boolean",
+                  "x-ms-summary": "Is one of your categories",
+                  "description": "No = Copilot answered with something outside your list."
+                },
+                "parsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Parsed",
+                  "description": "Yes = Copilot's reply was read as structured data."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/sentiment": {
+      "post": {
+        "operationId": "AnalyzeSentiment",
+        "summary": "Analyze sentiment",
+        "description": "Tells whether a text is positive, neutral, negative or mixed, and how urgent it is, with Microsoft 365 Copilot. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "text"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "x-ms-summary": "Text",
+                  "description": "The text to analyse, e.g. a customer email or survey comment."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Raw answer",
+                  "description": "Copilot's reply as text."
+                },
+                "sentiment": {
+                  "type": "string",
+                  "x-ms-summary": "Sentiment",
+                  "description": "positive, neutral, negative or mixed."
+                },
+                "score": {
+                  "type": "number",
+                  "x-ms-summary": "Score",
+                  "description": "-1 (very negative) to 1 (very positive).",
+                  "format": "double"
+                },
+                "urgency": {
+                  "type": "string",
+                  "x-ms-summary": "Urgency",
+                  "description": "low, medium or high."
+                },
+                "reason": {
+                  "type": "string",
+                  "x-ms-summary": "Reason",
+                  "description": "One sentence explaining the result."
+                },
+                "parsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Parsed",
+                  "description": "Yes = Copilot's reply was read as structured data."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/extract": {
+      "post": {
+        "operationId": "ExtractFields",
+        "summary": "Extract fields as JSON",
+        "description": "Pulls the values you name (invoice number, total, due date...) out of a text with Microsoft 365 Copilot and returns them as JSON. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "text",
+                "fields"
+              ],
+              "properties": {
+                "text": {
+                  "type": "string",
+                  "x-ms-summary": "Text",
+                  "description": "The text to read, e.g. an email body or a document's text."
+                },
+                "fields": {
+                  "type": "string",
+                  "x-ms-summary": "Fields",
+                  "description": "The values you want, separated by commas, e.g. invoiceNumber, customerName, total, dueDate."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Raw answer",
+                  "description": "Copilot's reply as text."
+                },
+                "json": {
+                  "type": "string",
+                  "x-ms-summary": "JSON",
+                  "description": "The extracted values as one JSON text, e.g. {\"total\":120.5}. Use it in 'Parse JSON'."
+                },
+                "data": {
+                  "type": "object",
+                  "x-ms-summary": "Data",
+                  "description": "The extracted values as an object: one property per field (null when not found).",
+                  "properties": {}
+                },
+                "values": {
+                  "type": "array",
+                  "x-ms-summary": "Values",
+                  "description": "The same values as a list of name and value, for 'Apply to each'.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "name": {
+                        "type": "string",
+                        "x-ms-summary": "Field name"
+                      },
+                      "value": {
+                        "type": "string",
+                        "x-ms-summary": "Field value"
+                      }
+                    }
+                  }
+                },
+                "missingFields": {
+                  "type": "array",
+                  "x-ms-summary": "Fields not found",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "parsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Parsed",
+                  "description": "Yes = Copilot's reply was read as JSON."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/skills/meeting-follow-up": {
+      "post": {
+        "operationId": "MeetingFollowUp",
+        "summary": "Generate meeting follow-up",
+        "description": "Turns a meeting transcript (or your notes) into a ready-to-send follow-up email, a summary, the decisions and the action items, with Microsoft 365 Copilot. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "transcript"
+              ],
+              "properties": {
+                "transcript": {
+                  "type": "string",
+                  "x-ms-summary": "Transcript",
+                  "description": "The meeting transcript or notes as text."
+                },
+                "meetingTitle": {
+                  "type": "string",
+                  "x-ms-summary": "Meeting title",
+                  "description": "Optional."
+                },
+                "yourName": {
+                  "type": "string",
+                  "x-ms-summary": "Sign as",
+                  "description": "Optional. Name to sign the email with."
+                },
+                "language": {
+                  "type": "string",
+                  "x-ms-summary": "Language",
+                  "description": "Optional. Language of the result, e.g. English, French, German. Empty = the language of the transcript."
+                },
+                "instructions": {
+                  "type": "string",
+                  "x-ms-summary": "Extra instructions",
+                  "description": "Optional. Anything else Copilot should respect, e.g. 'Use British spelling' or 'Never mention prices'.",
+                  "x-ms-visibility": "advanced"
+                },
+                "useWebSearch": {
+                  "type": "boolean",
+                  "x-ms-summary": "Use web search",
+                  "description": "Yes = Copilot may also search the web. Default: No.",
+                  "x-ms-visibility": "advanced"
+                },
+                "timeZone": {
+                  "type": "string",
+                  "x-ms-summary": "Time zone",
+                  "description": "IANA time zone, e.g. Europe/London. Default: UTC.",
+                  "default": "UTC",
+                  "x-ms-visibility": "advanced"
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID (optional)",
+                  "description": "Leave empty. Fill in only to run this inside an existing conversation.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Result",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "answer": {
+                  "type": "string",
+                  "x-ms-summary": "Follow-up email",
+                  "description": "The follow-up email text."
+                },
+                "summary": {
+                  "type": "string",
+                  "x-ms-summary": "Summary",
+                  "description": "A short summary of the meeting."
+                },
+                "actionItemsText": {
+                  "type": "string",
+                  "x-ms-summary": "Action items (text)",
+                  "description": "One action per line with its owner."
+                },
+                "actionItems": {
+                  "type": "array",
+                  "x-ms-summary": "Action items",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "task": {
+                        "type": "string",
+                        "x-ms-summary": "Task"
+                      },
+                      "owner": {
+                        "type": "string",
+                        "x-ms-summary": "Owner"
+                      },
+                      "due": {
+                        "type": "string",
+                        "x-ms-summary": "Due"
+                      }
+                    }
+                  }
+                },
+                "decisions": {
+                  "type": "array",
+                  "x-ms-summary": "Decisions",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "parsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Parsed",
+                  "description": "Yes = Copilot's reply was read as structured data."
+                },
+                "conversationId": {
+                  "type": "string",
+                  "x-ms-summary": "Conversation ID",
+                  "description": "Use it in 'Continue conversation' for a follow-up question."
+                },
+                "citations": {
+                  "type": "array",
+                  "x-ms-summary": "Citations",
+                  "description": "The sources Copilot used: title and URL.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Citation title"
+                      },
+                      "url": {
+                        "type": "string",
+                        "x-ms-summary": "Citation URL"
+                      },
+                      "type": {
+                        "type": "string",
+                        "x-ms-summary": "Citation type"
+                      }
+                    }
+                  }
+                },
+                "turnCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Turn count"
+                },
+                "webSearchUsed": {
+                  "type": "boolean",
+                  "x-ms-summary": "Web search used"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/retrieval": {
+      "post": {
+        "operationId": "RetrieveGroundingData",
+        "summary": "Retrieve work content",
+        "description": "Microsoft 365 Copilot Retrieval API: returns the most relevant text extracts from SharePoint, OneDrive or Copilot connectors for a question, trimmed to what the connection's user may see. Use them as grounding for your own prompts or reports. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "queryString",
+                "dataSource"
+              ],
+              "properties": {
+                "queryString": {
+                  "type": "string",
+                  "x-ms-summary": "Query",
+                  "description": "One natural-language sentence, e.g. 'How do I set up the corporate VPN?' (max 1,500 characters)."
+                },
+                "dataSource": {
+                  "type": "string",
+                  "x-ms-summary": "Data source",
+                  "description": "Where to look. One source per call.",
+                  "default": "sharePoint",
+                  "x-ms-enum-values": [
+                    {
+                      "value": "sharePoint",
+                      "displayName": "SharePoint"
+                    },
+                    {
+                      "value": "oneDriveBusiness",
+                      "displayName": "OneDrive"
+                    },
+                    {
+                      "value": "externalItem",
+                      "displayName": "Copilot connectors"
+                    }
+                  ],
+                  "enum": [
+                    "sharePoint",
+                    "oneDriveBusiness",
+                    "externalItem"
+                  ]
+                },
+                "filterExpression": {
+                  "type": "string",
+                  "x-ms-summary": "Filter (KQL)",
+                  "description": "Optional. Narrows the search, e.g. path:\"https://contoso.sharepoint.com/sites/HR\" or FileExtension:\"docx\"."
+                },
+                "maximumNumberOfResults": {
+                  "type": "integer",
+                  "x-ms-summary": "Maximum results",
+                  "description": "1 to 25. Default 25.",
+                  "format": "int32"
+                },
+                "resourceMetadata": {
+                  "type": "array",
+                  "x-ms-summary": "Metadata fields",
+                  "description": "Optional. Extra fields to return for each result, e.g. title, author.",
+                  "items": {
+                    "type": "string",
+                    "x-ms-summary": "Metadata field"
+                  },
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Extracts",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "retrievalHits": {
+                  "type": "array",
+                  "x-ms-summary": "Results",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "webUrl": {
+                        "type": "string",
+                        "x-ms-summary": "Result URL"
+                      },
+                      "resourceType": {
+                        "type": "string",
+                        "x-ms-summary": "Result type"
+                      },
+                      "extracts": {
+                        "type": "array",
+                        "x-ms-summary": "Extracts",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "text": {
+                              "type": "string",
+                              "x-ms-summary": "Extract text"
+                            },
+                            "relevanceScore": {
+                              "type": "number",
+                              "x-ms-summary": "Relevance score",
+                              "format": "double"
+                            }
+                          }
+                        }
+                      },
+                      "resourceMetadata": {
+                        "type": "object",
+                        "x-ms-summary": "Metadata",
+                        "properties": {}
+                      },
+                      "sensitivityLabel": {
+                        "type": "object",
+                        "properties": {
+                          "sensitivityLabelId": {
+                            "type": "string",
+                            "x-ms-summary": "Sensitivity label ID"
+                          },
+                          "displayName": {
+                            "type": "string",
+                            "x-ms-summary": "Sensitivity label"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/search": {
+      "post": {
+        "operationId": "SearchWorkFiles",
+        "summary": "Search OneDrive files",
+        "description": "Microsoft 365 Copilot Search API (preview): finds the files in OneDrive for work that best match a natural-language query, by meaning as well as keywords. Returns each file's URL and a preview. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "parameters": [
+          {
+            "name": "body",
+            "in": "body",
+            "required": true,
+            "schema": {
+              "type": "object",
+              "required": [
+                "query"
+              ],
+              "properties": {
+                "query": {
+                  "type": "string",
+                  "x-ms-summary": "Query",
+                  "description": "What you are looking for, in plain words, e.g. 'quarterly budget analysis' (max 1,500 characters)."
+                },
+                "pageSize": {
+                  "type": "integer",
+                  "x-ms-summary": "Number of results",
+                  "description": "1 to 100. Default 25.",
+                  "format": "int32"
+                },
+                "dataSources": {
+                  "type": "object",
+                  "properties": {
+                    "oneDrive": {
+                      "type": "object",
+                      "properties": {
+                        "filterExpression": {
+                          "type": "string",
+                          "x-ms-summary": "Folder filter",
+                          "description": "Optional. Only path filters, e.g. path:\"https://contoso-my.sharepoint.com/personal/anna_contoso_com/Documents/Finance/\".",
+                          "x-ms-visibility": "advanced"
+                        },
+                        "resourceMetadataNames": {
+                          "type": "array",
+                          "x-ms-summary": "Metadata fields",
+                          "description": "Optional. Extra fields to return: title, author, fileName, fileType, path, lastModifiedTime, modifiedBy, createdBy.",
+                          "items": {
+                            "type": "string",
+                            "x-ms-summary": "Metadata field"
+                          },
+                          "x-ms-visibility": "advanced"
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Files",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "totalCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Total count"
+                },
+                "searchHits": {
+                  "type": "array",
+                  "x-ms-summary": "Results",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "webUrl": {
+                        "type": "string",
+                        "x-ms-summary": "File URL"
+                      },
+                      "preview": {
+                        "type": "string",
+                        "x-ms-summary": "Preview"
+                      },
+                      "resourceType": {
+                        "type": "string",
+                        "x-ms-summary": "Result type"
+                      },
+                      "resourceMetadata": {
+                        "type": "object",
+                        "x-ms-summary": "Metadata",
+                        "properties": {}
+                      }
+                    }
+                  }
+                },
+                "@odata.nextLink": {
+                  "type": "string",
+                  "x-ms-summary": "Next page link",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/meetings/recap": {
+      "get": {
+        "operationId": "GetMeetingRecap",
+        "summary": "Get meeting recap",
+        "description": "Returns Copilot's AI-generated notes and action items for a Teams meeting, as ready-to-use text. Give the meeting's join link. The meeting must have been transcribed or recorded; insights can take up to 4 hours after it ends. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "x-ms-visibility": "important",
+        "parameters": [
+          {
+            "name": "joinWebUrl",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Meeting join link",
+            "description": "The 'Join the meeting now' link from the invitation (https://teams.microsoft.com/l/meetup-join/...). The connection's user must be the organizer or an invited attendee."
+          },
+          {
+            "name": "meetingId",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Online meeting ID",
+            "description": "Optional, instead of the join link: the Graph online meeting ID.",
+            "x-ms-visibility": "advanced"
+          },
+          {
+            "name": "userId",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "User ID",
+            "description": "Optional. Object ID of the user whose meeting it is. Empty = the connection's user.",
+            "x-ms-visibility": "advanced"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Meeting recap",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "notesText": {
+                  "type": "string",
+                  "x-ms-summary": "Notes (text)",
+                  "description": "All meeting notes as text, ready for an email or a Teams post."
+                },
+                "actionItemsText": {
+                  "type": "string",
+                  "x-ms-summary": "Action items (text)",
+                  "description": "One action per line with its owner."
+                },
+                "subject": {
+                  "type": "string",
+                  "x-ms-summary": "Meeting subject"
+                },
+                "meetingNotes": {
+                  "type": "array",
+                  "x-ms-summary": "Meeting notes",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Note title"
+                      },
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Note text"
+                      },
+                      "subpoints": {
+                        "type": "array",
+                        "x-ms-summary": "Note subpoints",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "title": {
+                              "type": "string",
+                              "x-ms-summary": "Subpoint title"
+                            },
+                            "text": {
+                              "type": "string",
+                              "x-ms-summary": "Subpoint text"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "actionItems": {
+                  "type": "array",
+                  "x-ms-summary": "Action items",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Action title"
+                      },
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Action text"
+                      },
+                      "ownerDisplayName": {
+                        "type": "string",
+                        "x-ms-summary": "Action owner"
+                      }
+                    }
+                  }
+                },
+                "mentions": {
+                  "type": "array",
+                  "x-ms-summary": "Mentions of you",
+                  "description": "Moments in the meeting where the user was mentioned.",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "speaker": {
+                        "type": "string",
+                        "x-ms-summary": "Mention speaker"
+                      },
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Mention text"
+                      },
+                      "dateTime": {
+                        "type": "string",
+                        "x-ms-summary": "Mention time"
+                      }
+                    }
+                  }
+                },
+                "meetingId": {
+                  "type": "string",
+                  "x-ms-summary": "Online meeting ID"
+                },
+                "userId": {
+                  "type": "string",
+                  "x-ms-summary": "User ID"
+                },
+                "insightId": {
+                  "type": "string",
+                  "x-ms-summary": "Insight ID"
+                },
+                "createdDateTime": {
+                  "type": "string",
+                  "x-ms-summary": "Transcript started"
+                },
+                "endDateTime": {
+                  "type": "string",
+                  "x-ms-summary": "Transcript ended"
+                },
+                "insightCount": {
+                  "type": "integer",
+                  "x-ms-summary": "Insight count",
+                  "description": "A recurring meeting has one set of insights per occurrence; the newest is returned."
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/users/{userId}/onlineMeetings/{onlineMeetingId}/aiInsights": {
+      "get": {
+        "operationId": "ListMeetingAiInsights",
+        "summary": "List meeting AI insights",
+        "description": "Lists the sets of Copilot AI insights of a Teams meeting (one per transcribed occurrence). Advanced: 'Get meeting recap' does this for you. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "x-ms-visibility": "advanced",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "User ID",
+            "description": "Object ID of the user (from 'Get my profile' or 'Get meeting recap').",
+            "x-ms-url-encoding": "single"
+          },
+          {
+            "name": "onlineMeetingId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Online meeting ID",
+            "description": "The Graph online meeting ID (from 'Get meeting recap').",
+            "x-ms-url-encoding": "single"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Insights",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "x-ms-summary": "Insights",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "x-ms-summary": "Insight ID"
+                      },
+                      "callId": {
+                        "type": "string",
+                        "x-ms-summary": "Call ID"
+                      },
+                      "contentCorrelationId": {
+                        "type": "string",
+                        "x-ms-summary": "Content correlation ID"
+                      },
+                      "createdDateTime": {
+                        "type": "string",
+                        "x-ms-summary": "Transcript started"
+                      },
+                      "endDateTime": {
+                        "type": "string",
+                        "x-ms-summary": "Transcript ended"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/copilot/users/{userId}/onlineMeetings/{onlineMeetingId}/aiInsights/{aiInsightId}": {
+      "get": {
+        "operationId": "GetMeetingAiInsight",
+        "summary": "Get meeting AI insight",
+        "description": "Returns one set of Copilot AI insights of a Teams meeting: notes, action items and the moments where the user was mentioned. Advanced: 'Get meeting recap' does this for you. Included with a Microsoft 365 Copilot licence: no Copilot Credits.",
+        "x-ms-visibility": "advanced",
+        "parameters": [
+          {
+            "name": "userId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "User ID",
+            "description": "Object ID of the user (from 'Get my profile' or 'Get meeting recap').",
+            "x-ms-url-encoding": "single"
+          },
+          {
+            "name": "onlineMeetingId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Online meeting ID",
+            "description": "The Graph online meeting ID (from 'Get meeting recap').",
+            "x-ms-url-encoding": "single"
+          },
+          {
+            "name": "aiInsightId",
+            "in": "path",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Insight ID",
+            "description": "From 'List meeting AI insights'.",
+            "x-ms-url-encoding": "single"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Insight",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "x-ms-summary": "Insight ID"
+                },
+                "callId": {
+                  "type": "string",
+                  "x-ms-summary": "Call ID"
+                },
+                "contentCorrelationId": {
+                  "type": "string",
+                  "x-ms-summary": "Content correlation ID"
+                },
+                "createdDateTime": {
+                  "type": "string",
+                  "x-ms-summary": "Transcript started"
+                },
+                "endDateTime": {
+                  "type": "string",
+                  "x-ms-summary": "Transcript ended"
+                },
+                "meetingNotes": {
+                  "type": "array",
+                  "x-ms-summary": "Meeting notes",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Note title"
+                      },
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Note text"
+                      },
+                      "subpoints": {
+                        "type": "array",
+                        "x-ms-summary": "Note subpoints",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "title": {
+                              "type": "string",
+                              "x-ms-summary": "Subpoint title"
+                            },
+                            "text": {
+                              "type": "string",
+                              "x-ms-summary": "Subpoint text"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "actionItems": {
+                  "type": "array",
+                  "x-ms-summary": "Action items",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "title": {
+                        "type": "string",
+                        "x-ms-summary": "Action title"
+                      },
+                      "text": {
+                        "type": "string",
+                        "x-ms-summary": "Action text"
+                      },
+                      "ownerDisplayName": {
+                        "type": "string",
+                        "x-ms-summary": "Action owner"
+                      }
+                    }
+                  }
+                },
+                "viewpoint": {
+                  "type": "object",
+                  "properties": {
+                    "mentionEvents": {
+                      "type": "array",
+                      "x-ms-summary": "Mentions",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "eventDateTime": {
+                            "type": "string",
+                            "x-ms-summary": "Mention time"
+                          },
+                          "transcriptUtterance": {
+                            "type": "string",
+                            "x-ms-summary": "Mention text"
+                          },
+                          "speaker": {
+                            "type": "object",
+                            "properties": {
+                              "user": {
+                                "type": "object",
+                                "properties": {
+                                  "displayName": {
+                                    "type": "string",
+                                    "x-ms-summary": "Mention speaker"
+                                  },
+                                  "id": {
+                                    "type": "string",
+                                    "x-ms-summary": "Mention speaker ID"
+                                  }
+                                }
+                              }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/me": {
+      "get": {
+        "operationId": "GetMyProfile",
+        "summary": "Get my profile",
+        "description": "Returns the name, email address and user ID of the user who is signed in to this connection (the user ID is needed by the advanced meeting actions).",
+        "x-ms-visibility": "advanced",
+        "parameters": [
+          {
+            "name": "$select",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "default": "id,displayName,mail,userPrincipalName,jobTitle",
+            "x-ms-visibility": "internal",
+            "x-ms-summary": "Select"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Profile",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "x-ms-summary": "User ID"
+                },
+                "displayName": {
+                  "type": "string",
+                  "x-ms-summary": "Display name"
+                },
+                "mail": {
+                  "type": "string",
+                  "x-ms-summary": "Email"
+                },
+                "userPrincipalName": {
+                  "type": "string",
+                  "x-ms-summary": "User principal name"
+                },
+                "jobTitle": {
+                  "type": "string",
+                  "x-ms-summary": "Job title"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/reports/usage-user-detail": {
+      "get": {
+        "operationId": "GetCopilotUsageUserDetail",
+        "summary": "Get Copilot usage per user",
+        "description": "Microsoft 365 Copilot usage report: for each licensed user, the last date they used Copilot in each app (Teams, Word, Excel, Outlook, Copilot Chat...). The connection's user needs an admin role such as Reports Reader, Global Reader, AI Administrator or Global Administrator. No Copilot Credits.",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Period",
+            "description": "How many days back to report.",
+            "default": "D7",
+            "enum": [
+              "D7",
+              "D28",
+              "D90",
+              "D180",
+              "ALL"
+            ],
+            "x-ms-enum-values": [
+              {
+                "value": "D7",
+                "displayName": "Last 7 days"
+              },
+              {
+                "value": "D28",
+                "displayName": "Last 28 days"
+              },
+              {
+                "value": "D90",
+                "displayName": "Last 90 days"
+              },
+              {
+                "value": "D180",
+                "displayName": "Last 180 days"
+              },
+              {
+                "value": "ALL",
+                "displayName": "All periods"
+              }
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "x-ms-summary": "Rows",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "reportRefreshDate": {
+                        "type": "string",
+                        "x-ms-summary": "Report refresh date"
+                      },
+                      "userPrincipalName": {
+                        "type": "string",
+                        "x-ms-summary": "User principal name"
+                      },
+                      "displayName": {
+                        "type": "string",
+                        "x-ms-summary": "Display name"
+                      },
+                      "lastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "Last activity date"
+                      },
+                      "copilotChatLastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "Copilot Chat last activity"
+                      },
+                      "microsoftTeamsCopilotLastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "Teams Copilot last activity"
+                      },
+                      "wordCopilotLastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "Word Copilot last activity"
+                      },
+                      "excelCopilotLastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "Excel Copilot last activity"
+                      },
+                      "powerPointCopilotLastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "PowerPoint Copilot last activity"
+                      },
+                      "outlookCopilotLastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "Outlook Copilot last activity"
+                      },
+                      "oneNoteCopilotLastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "OneNote Copilot last activity"
+                      },
+                      "loopCopilotLastActivityDate": {
+                        "type": "string",
+                        "x-ms-summary": "Loop Copilot last activity"
+                      }
+                    }
+                  }
+                },
+                "count": {
+                  "type": "integer",
+                  "x-ms-summary": "Row count"
+                },
+                "period": {
+                  "type": "string",
+                  "x-ms-summary": "Period"
+                },
+                "csv": {
+                  "type": "string",
+                  "x-ms-summary": "CSV",
+                  "description": "Filled only when Microsoft Graph answers with a CSV file instead of rows.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/reports/user-count-summary": {
+      "get": {
+        "operationId": "GetCopilotUserCountSummary",
+        "summary": "Get Copilot user count summary",
+        "description": "Microsoft 365 Copilot usage report: how many users are enabled for and active in Copilot, per app, over the period. The connection's user needs an admin role such as Reports Reader, Global Reader, AI Administrator or Global Administrator. No Copilot Credits.",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Period",
+            "description": "How many days back to report.",
+            "default": "D7",
+            "enum": [
+              "D7",
+              "D28",
+              "D90",
+              "D180",
+              "ALL"
+            ],
+            "x-ms-enum-values": [
+              {
+                "value": "D7",
+                "displayName": "Last 7 days"
+              },
+              {
+                "value": "D28",
+                "displayName": "Last 28 days"
+              },
+              {
+                "value": "D90",
+                "displayName": "Last 90 days"
+              },
+              {
+                "value": "D180",
+                "displayName": "Last 180 days"
+              },
+              {
+                "value": "ALL",
+                "displayName": "All periods"
+              }
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "x-ms-summary": "Rows",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "reportRefreshDate": {
+                        "type": "string",
+                        "x-ms-summary": "Report refresh date"
+                      },
+                      "adoptionByProduct": {
+                        "type": "array",
+                        "x-ms-summary": "Adoption by product",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "reportPeriod": {
+                              "type": "integer",
+                              "x-ms-summary": "Report period"
+                            },
+                            "anyAppEnabledUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Any app enabled users"
+                            },
+                            "anyAppActiveUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Any app active users"
+                            },
+                            "microsoftTeamsEnabledUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Teams enabled users"
+                            },
+                            "microsoftTeamsActiveUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Teams active users"
+                            },
+                            "copilotChatEnabledUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Copilot Chat enabled users"
+                            },
+                            "copilotChatActiveUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Copilot Chat active users"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "count": {
+                  "type": "integer",
+                  "x-ms-summary": "Row count"
+                },
+                "period": {
+                  "type": "string",
+                  "x-ms-summary": "Period"
+                },
+                "csv": {
+                  "type": "string",
+                  "x-ms-summary": "CSV",
+                  "description": "Filled only when Microsoft Graph answers with a CSV file instead of rows.",
+                  "x-ms-visibility": "advanced"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/reports/user-count-trend": {
+      "get": {
+        "operationId": "GetCopilotUserCountTrend",
+        "summary": "Get Copilot user count trend",
+        "description": "Microsoft 365 Copilot usage report: the number of enabled and active Copilot users per day over the period. The connection's user needs an admin role such as Reports Reader, Global Reader, AI Administrator or Global Administrator. No Copilot Credits.",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Period",
+            "description": "How many days back to report.",
+            "default": "D7",
+            "enum": [
+              "D7",
+              "D28",
+              "D90",
+              "D180",
+              "ALL"
+            ],
+            "x-ms-enum-values": [
+              {
+                "value": "D7",
+                "displayName": "Last 7 days"
+              },
+              {
+                "value": "D28",
+                "displayName": "Last 28 days"
+              },
+              {
+                "value": "D90",
+                "displayName": "Last 90 days"
+              },
+              {
+                "value": "D180",
+                "displayName": "Last 180 days"
+              },
+              {
+                "value": "ALL",
+                "displayName": "All periods"
+              }
+            ]
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Report",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "x-ms-summary": "Rows",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "reportRefreshDate": {
+                        "type": "string",
+                        "x-ms-summary": "Report refresh date"
+                      },
+                      "reportPeriod": {
+                        "type": "integer",
+                        "x-ms-summary": "Report period"
+                      },
+                      "adoptionByDate": {
+                        "type": "array",
+                        "x-ms-summary": "Adoption by date",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "reportDate": {
+                              "type": "string",
+                              "x-ms-summary": "Report date"
+                            },
+                            "anyAppEnabledUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Any app enabled users"
+                            },
+                            "anyAppActiveUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Any app active users"
+                            },
+                            "microsoftTeamsEnabledUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Teams enabled users"
+                            },
+                            "microsoftTeamsActiveUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Teams active users"
+                            },
+                            "copilotChatEnabledUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Copilot Chat enabled users"
+                            },
+                            "copilotChatActiveUsers": {
+                              "type": "integer",
+                              "x-ms-summary": "Copilot Chat active users"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "count": {
+                  "type": "integer",
+                  "x-ms-summary": "Row count"
+                },
+                "period": {
+                  "type": "string",
+                  "x-ms-summary": "Period"
+                },
+                "csv": {
+                  "type": "string",
+                  "x-ms-summary": "CSV",
+                  "description": "Filled only when Microsoft Graph answers with a CSV file instead of rows.",
+                  "x-ms-visibility": "advanced"
                 }
               }
             }

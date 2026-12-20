@@ -12,7 +12,10 @@ Power Apps for Admins, Power Platform for Admins, Power Automate Management (+ o
 >   unblock and reassign the owner of agents from Power Automate and Power Apps.
 > * **[Agent 365 Chat](connectors/Agent365Chat/README.md)** (credit-free; needs only **Microsoft 365 Copilot + Power Automate Premium**): **call an
 >   Agent Builder agent by name or ID** from a flow. It reads the agent's instructions and knowledge from a SharePoint
->   **Agent library list** (no Agent 365 licence, no admin role) and answers through the Copilot Chat API.
+>   **Agent library list** (no Agent 365 licence, no admin role) and answers through the Copilot Chat API. Also in it, all
+>   credit-free: **Ask Copilot**, ready-made skills (summarize text or a file, translate, classify, extract fields as JSON,
+>   draft an email reply, meeting follow-up), **Retrieve work content**, **Search OneDrive files**, **Get meeting recap** and
+>   Copilot usage reports. See its README for the full action table and three beginner flows.
 > * **[Agent 365 Ask](connectors/Agent365Ask/README.md)** (uses Copilot Credits): send a prompt to an Agent Builder agent, or to
 >   Microsoft 365 Copilot, and get the answer back in your flow. Needs a usage-based billing plan with the calling users assigned to it.
 >   The README has a step-by-step example flow. Use `-SkipAskConnector` to install only the credit-free connectors.

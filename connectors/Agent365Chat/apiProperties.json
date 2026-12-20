@@ -53,7 +53,25 @@
       "AskAgentById",
       "GetAgentDefinition",
       "ListLibraryAgents",
-      "StartConversation"
+      "SaveLibraryAgent",
+      "RemoveLibraryAgent",
+      "StartConversation",
+      "AskCopilot",
+      "ContinueConversation",
+      "SummarizeText",
+      "SummarizeFile",
+      "AskAboutFile",
+      "DraftEmailReply",
+      "TranslateText",
+      "RewriteText",
+      "ClassifyText",
+      "AnalyzeSentiment",
+      "ExtractFields",
+      "MeetingFollowUp",
+      "GetMeetingRecap",
+      "GetCopilotUsageUserDetail",
+      "GetCopilotUserCountSummary",
+      "GetCopilotUserCountTrend"
     ]
   }
 }
