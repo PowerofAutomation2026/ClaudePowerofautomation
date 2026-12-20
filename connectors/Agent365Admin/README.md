@@ -36,6 +36,9 @@ Who runs what:
 * **Creating a connection:** an **AI Administrator** or **Global Administrator**. The catalog is an admin API.
 * **Environment:** must have Dataverse, because the connector lives in a solution.
 * **Licence:** custom connectors need Power Apps or Power Automate **premium**. That is a licence cost, not Copilot Credits.
+* **Agent 365 licence:** the Copilot admin catalog these actions call is part of **Agent 365**. In a tenant without it every
+  action returns `403 Customer must be a licensed for Agent 365 in order to use Agent 365 Graph`. To *call* an agent
+  without Agent 365, use [Agent 365 Chat](../Agent365Chat/README.md) with an Agent library list.
 
 ## Sign-in fails with AADSTS50011 (redirect URI does not match)
 `AADSTS50011: The redirect URI 'https://global.consent.azure-apim.net/redirect/new-5fagent-20365-20…' specified in the request does

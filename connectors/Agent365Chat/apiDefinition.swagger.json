@@ -3,7 +3,7 @@
   "info": {
     "title": "Agent 365 Chat",
     "version": "1.0.0",
-    "description": "Credit-free: call an Agent Builder agent by NAME or ID from Power Automate. Reads the agent's own definition (instructions, knowledge, web search) and asks Microsoft 365 Copilot with it through the Graph Chat API, which is included with a Microsoft 365 Copilot licence (no Copilot Credits)."
+    "description": "Credit-free: call an Agent Builder agent by NAME or ID from Power Automate. Reads the agent's definition (instructions, knowledge, web search) from your SharePoint 'Agent library' list, or from the Copilot admin catalog (needs Agent 365), and asks Microsoft 365 Copilot with it through the Graph Chat API, which is included with a Microsoft 365 Copilot licence (no Copilot Credits)."
   },
   "host": "graph.microsoft.com",
   "basePath": "/beta",
@@ -326,7 +326,7 @@
       "get": {
         "operationId": "ListAgents",
         "summary": "List agents",
-        "description": "Lists the tenant's Microsoft 365 Copilot agents with their name and ID (admin catalog). Used for the agent drop-down. Needs an AI Administrator or Global Administrator connection.",
+        "description": "Lists the agents in the Copilot admin catalog. Needs an Agent 365 licence and an AI Administrator or Global Administrator connection. Without them, use 'List agents in the Agent library'.",
         "x-ms-pageable": {
           "nextLinkName": "@odata.nextLink"
         },
@@ -406,7 +406,7 @@
       "post": {
         "operationId": "AskAgentById",
         "summary": "Ask agent by name or ID without credits",
-        "description": "Calls an Agent Builder agent by its NAME or ID with no Copilot Credits: reads the agent's own definition (instructions, knowledge files, web search setting) from its package and asks Microsoft 365 Copilot with it through the Graph Chat API (included with a Microsoft 365 Copilot licence). Returns the answer text. The connection needs a Microsoft 365 Copilot licence and an AI Administrator or Global Administrator role (to read the agent package).",
+        "description": "Asks Microsoft 365 Copilot as one of your agents, using that agent's instructions, knowledge files and web-search setting. The agent is read from your SharePoint Agent library list (fill in Site URL), or from the Copilot admin catalog when Site URL is empty. Uses no Copilot Credits.",
         "x-ms-visibility": "important",
         "parameters": [
           {
@@ -420,15 +420,34 @@
                 "prompt"
               ],
               "properties": {
+                "siteUrl": {
+                  "type": "string",
+                  "x-ms-summary": "Agent library site URL",
+                  "description": "Address of the SharePoint site that holds your Agent library list, e.g. https://contoso.sharepoint.com/sites/AI. Needs only a Microsoft 365 Copilot licence. Leave empty to read the agent from the Copilot admin catalog (needs an Agent 365 licence and an admin connection)."
+                },
+                "listName": {
+                  "type": "string",
+                  "x-ms-summary": "Agent library list name",
+                  "description": "Name of the list on that site. Default: Agent Library.",
+                  "default": "Agent Library"
+                },
                 "agentId": {
                   "type": "string",
                   "x-ms-summary": "Agent (name or ID)",
-                  "description": "Pick the agent by NAME from the list, or type its name (e.g. HR Policy) or its ID (P_... from 'List agents' or from the Copilot Chat address bar).",
+                  "description": "Pick the agent from the list (after filling in the Site URL), or type its name (e.g. HR Policy) or its ID (P_... from the Copilot Chat address bar).",
                   "x-ms-dynamic-values": {
-                    "operationId": "ListAgents",
+                    "operationId": "ListLibraryAgents",
                     "value-collection": "value",
                     "value-path": "id",
-                    "value-title": "displayName"
+                    "value-title": "name",
+                    "parameters": {
+                      "siteUrl": {
+                        "parameter": "siteUrl"
+                      },
+                      "listName": {
+                        "parameter": "listName"
+                      }
+                    }
                   }
                 },
                 "prompt": {
@@ -530,6 +549,11 @@
                 "turnCount": {
                   "type": "integer",
                   "x-ms-summary": "Turn count"
+                },
+                "source": {
+                  "type": "string",
+                  "x-ms-summary": "Definition source",
+                  "description": "library = your SharePoint Agent library list; catalog = the Copilot admin catalog."
                 }
               }
             }
@@ -544,20 +568,45 @@
       "get": {
         "operationId": "GetAgentDefinition",
         "summary": "Get agent definition",
-        "description": "Reads an agent's own definition by NAME or ID: instructions, knowledge files, web search setting, capabilities, conversation starters. Needs an AI Administrator or Global Administrator connection.",
+        "description": "Reads an agent's definition by NAME or ID: instructions, knowledge files, web search setting. From your SharePoint Agent library list when Site URL is filled in (Copilot licence only); otherwise from the Copilot admin catalog (needs an Agent 365 licence and an AI Administrator or Global Administrator connection).",
         "parameters": [
+          {
+            "name": "siteUrl",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "x-ms-summary": "Agent library site URL",
+            "description": "Address of the SharePoint site that holds your Agent library list, e.g. https://contoso.sharepoint.com/sites/AI. Needs only a Microsoft 365 Copilot licence. Leave empty to read the agent from the Copilot admin catalog (needs an Agent 365 licence and an admin connection)."
+          },
+          {
+            "name": "listName",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "default": "Agent Library",
+            "x-ms-summary": "Agent library list name",
+            "description": "Name of the list on that site. Default: Agent Library."
+          },
           {
             "name": "agentId",
             "in": "query",
             "required": true,
             "type": "string",
             "x-ms-summary": "Agent (name or ID)",
-            "description": "Pick the agent by NAME from the list, or type its name (e.g. HR Policy) or its ID (P_... from 'List agents' or from the Copilot Chat address bar).",
+            "description": "Pick the agent from the list (after filling in the Site URL), or type its name (e.g. HR Policy) or its ID (P_... from the Copilot Chat address bar).",
             "x-ms-dynamic-values": {
-              "operationId": "ListAgents",
+              "operationId": "ListLibraryAgents",
               "value-collection": "value",
               "value-path": "id",
-              "value-title": "displayName"
+              "value-title": "name",
+              "parameters": {
+                "siteUrl": {
+                  "parameter": "siteUrl"
+                },
+                "listName": {
+                  "parameter": "listName"
+                }
+              }
             }
           }
         ],
@@ -614,6 +663,71 @@
                     "type": "string"
                   },
                   "x-ms-summary": "Conversation starters"
+                },
+                "source": {
+                  "type": "string",
+                  "x-ms-summary": "Definition source",
+                  "description": "library = your SharePoint Agent library list; catalog = the Copilot admin catalog."
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "Error"
+          }
+        }
+      }
+    },
+    "/agentmirror/library": {
+      "get": {
+        "operationId": "ListLibraryAgents",
+        "summary": "List agents in the Agent library",
+        "description": "Lists the agents in your SharePoint Agent library list (name, ID, description). Also fills the Agent drop-down of 'Ask agent by name or ID without credits'. Needs only read access to the list.",
+        "parameters": [
+          {
+            "name": "siteUrl",
+            "in": "query",
+            "required": true,
+            "type": "string",
+            "x-ms-summary": "Agent library site URL",
+            "description": "Address of the SharePoint site that holds your Agent library list, e.g. https://contoso.sharepoint.com/sites/AI."
+          },
+          {
+            "name": "listName",
+            "in": "query",
+            "required": false,
+            "type": "string",
+            "default": "Agent Library",
+            "x-ms-summary": "Agent library list name",
+            "description": "Name of the list on that site. Default: Agent Library."
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agents",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "value": {
+                  "type": "array",
+                  "x-ms-summary": "Agents",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string",
+                        "x-ms-summary": "Agent ID or name"
+                      },
+                      "name": {
+                        "type": "string",
+                        "x-ms-summary": "Agent name"
+                      },
+                      "description": {
+                        "type": "string",
+                        "x-ms-summary": "Description"
+                      }
+                    }
+                  }
                 }
               }
             }

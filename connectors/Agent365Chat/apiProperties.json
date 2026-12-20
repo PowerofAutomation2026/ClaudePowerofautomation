@@ -52,6 +52,7 @@
     "scriptOperations": [
       "AskAgentById",
       "GetAgentDefinition",
+      "ListLibraryAgents",
       "StartConversation"
     ]
   }

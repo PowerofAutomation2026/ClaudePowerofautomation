@@ -11,7 +11,9 @@
 
   Agent 365 Chat - NO CREDITS. Ask Microsoft 365 Copilot with an Agent Builder agent's instructions and knowledge
   files, through the Microsoft 365 Copilot Chat API in Microsoft Graph (included with a Microsoft 365 Copilot licence).
-  'Ask agent by name or ID' reads the agent's own package and reproduces it. Use -SkipChatConnector to leave it out.
+  'Ask agent by name or ID' reads the agent's definition and reproduces it: from your SharePoint "Agent Library" list
+  (needs only the Copilot licence; see -AgentLibrarySiteUrl) or from the Copilot admin catalog (needs Agent 365).
+  Use -SkipChatConnector to leave it out.
 
   Agent 365 Ask - send a prompt to an Agent Builder agent (or to Microsoft 365 Copilot) and get the answer back.
   Uses the Work IQ A2A API (workiq.svc.cloud.microsoft). Every Ask action IS billed in Copilot Credits: the tenant needs a
@@ -42,6 +44,10 @@
 .PARAMETER SkipChatConnector Leave out 'Agent 365 Chat' and its Graph permissions (Sites/Mail/People/transcripts/chats/channel messages/connector items).
 .PARAMETER RedirectUri       Extra redirect URI(s) to add to the Entra app (comma-separated). Use it when the script could not
                              read a connector's redirect URL: copy it from the connector's Edit > 2. Security > Redirect URL.
+.PARAMETER AgentLibrarySiteUrl  SharePoint site (e.g. https://contoso.sharepoint.com/sites/AI) in which to create the
+                             "Agent Library" list that 'Agent 365 Chat' reads agents from when the tenant has no Agent 365 licence.
+                             If the list cannot be created for you, the exact manual steps are printed; the deploy never fails on it.
+.PARAMETER AgentLibraryListName Name of that list (default: Agent Library).
 .PARAMETER RotateSecret      Create a new client secret even if the connectors already exist.
 .PARAMETER SkipAskConnector  Credit-free install: deploy only "Agent 365 Admin"; no Work IQ permission, no Ask connector.
 .PARAMETER SkipPrereqInstall Don't install Azure CLI / pac automatically.
@@ -60,6 +66,8 @@ param(
   [string]$ChatConnectorId,
   [switch]$SkipChatConnector,
   [string[]]$RedirectUri,
+  [string]$AgentLibrarySiteUrl,
+  [string]$AgentLibraryListName = 'Agent Library',
   [switch]$RotateSecret,
   [switch]$SkipAskConnector,
   [switch]$SkipPrereqInstall
@@ -143,6 +151,19 @@ function Rest-Get {
   $o = Try-Native az ($a + @('-o','json'))
   if ($LASTEXITCODE -ne 0 -or -not $o -or -not $o.Trim()) { return $null }
   try { return ($o | ConvertFrom-Json) } catch { return $null }
+}
+function Rest-Send {
+  # POST / PATCH a JSON body through `az rest` (the body goes through a temp file, so no quoting reaches az.cmd on Windows).
+  # Never throws. Returns @{ Ok = <bool>; Out = <stdout and stderr as text> }.
+  param([string]$Method, [string]$Url, [string]$Resource, [string]$BodyJson)
+  $f = Join-Path ([IO.Path]::GetTempPath()) ("a365b-" + [guid]::NewGuid().ToString('N') + '.json')
+  [System.IO.File]::WriteAllText($f, $BodyJson, $utf8NoBom)
+  $eap = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try {
+    $out = (& az @('rest','--method',$Method,'--url',$Url,'--resource',$Resource,'--headers','Content-Type=application/json','--body',"@$f",'-o','json') 2>&1 | ForEach-Object { "$_" } | Out-String)
+    return @{ Ok = ($LASTEXITCODE -eq 0); Out = "$out" }
+  } catch { return @{ Ok = $false; Out = "$($_.Exception.Message)" } }
+  finally { $ErrorActionPreference = $eap; Remove-Item $f -Force -ErrorAction SilentlyContinue }
 }
 function Write-Json($path, $obj) { [System.IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 50), $utf8NoBom) }
 
@@ -372,6 +393,38 @@ function Get-ConnectorRow {
   return @{ Read = $true; Row = (@($rows.value) | Where-Object { $_ } | Select-Object -First 1) }
 }
 
+function Sync-ScriptOperations {
+  # `pac connector update` sends the definition, the properties and the custom code, but NOT the list of operations the
+  # custom code runs for (scriptOperations): only `pac connector create` stores it. When the list in apiProperties.json
+  # differs from the connector's Dataverse row, the row's 'scriptoperations' column is set through the Dataverse Web API
+  # (together with the definition, so Power Platform re-provisions the connector with both).
+  # Never throws: when it cannot be done, the one manual step is printed.
+  param([string]$Id, [string]$Dir, [string]$Title)
+  $want = @()
+  try { $pj = [System.IO.File]::ReadAllText((Join-Path $Dir 'apiProperties.json')) | ConvertFrom-Json
+        if ($pj.properties.PSObject.Properties['scriptOperations']) { $want = @($pj.properties.scriptOperations | Where-Object { $_ }) } } catch { }
+  if ($want.Count -eq 0 -or -not (Test-Path (Join-Path $Dir 'script.csx'))) { return }
+  $manual = "'$Title': the custom code is not switched on for every operation yet. One manual step: $Title > Edit > 4. Code > Operations > tick " + ($want -join ', ') + " > Update connector."
+  function Read-Ops {
+    if (-not $orgUrl) { return $null }
+    $rows = Rest-Get "$orgUrl/api/data/v9.2/connectors" $orgUrl @('$select=scriptoperations', "`$filter=connectorid eq $Id")
+    if (-not $rows -or -not $rows.PSObject.Properties['value']) { return $null }
+    $row = @($rows.value) | Where-Object { $_ } | Select-Object -First 1
+    if (-not $row) { return $null }
+    $txt = $(if ($row.PSObject.Properties['scriptoperations']) { "$($row.scriptoperations)" } else { '' })
+    return ,@([regex]::Matches($txt, '[A-Za-z0-9_\-]+') | ForEach-Object { $_.Value })
+  }
+  function Same($a, $b) { return ((@($a | Sort-Object) -join '|') -eq (@($b | Sort-Object) -join '|')) }
+  $have = Read-Ops
+  if ($null -eq $have) { Warn $manual; Warn '  (Skip it if the connector already lists them there. The script could not read the connector from Dataverse to check.)'; return }
+  if (Same $have $want) { return }
+  $body = @{ scriptoperations = (ConvertTo-Json -InputObject @($want) -Compress); openapidefinition = [System.IO.File]::ReadAllText((Join-Path $Dir 'apiDefinition.swagger.json')) } | ConvertTo-Json -Compress
+  $r = Rest-Send 'patch' "$orgUrl/api/data/v9.2/connectors($Id)" $orgUrl $body
+  $now = $(if ($r.Ok) { Read-Ops } else { $null })
+  if ($r.Ok -and $null -ne $now -and (Same $now $want)) { Ok ("Custom code now runs for: " + ($want -join ', ')) }
+  else { Warn $manual }
+}
+
 function Deploy-Connector {
   # Updates the existing connector in place, or creates it in the solution.
   # Returns @{ Id; Status } with Status 'updated' | 'created' | 'skipped' (exists, ID unknown) | 'failed'.
@@ -403,7 +456,7 @@ function Deploy-Connector {
         Warn "The ID saved by an earlier run ($SavedId) is not a connector in this environment (any more). Ignoring it."
       } else {
         $null = Try-Native pac (@('connector','update','--connector-id',$SavedId) + $common)
-        if ($LASTEXITCODE -eq 0) { Add-ToSolution $SavedId; Ok "Updated connector $SavedId"; return @{ Id = $SavedId; Status = 'updated' } }
+        if ($LASTEXITCODE -eq 0) { Add-ToSolution $SavedId; Ok "Updated connector $SavedId"; Sync-ScriptOperations $SavedId $Dir $Title; return @{ Id = $SavedId; Status = 'updated' } }
         Warn "Could not update connector $SavedId (deleted?). Looking it up by name."
       }
     }
@@ -416,6 +469,7 @@ function Deploy-Connector {
       Run pac (@('connector','update','--connector-id',$id) + $common) | Out-Null
       Add-ToSolution $id
       Ok "Updated connector $id"
+      Sync-ScriptOperations $id $Dir $Title
       return @{ Id = $id; Status = 'updated' }
     }
     if ($List.IndexOf($Title, [StringComparison]::OrdinalIgnoreCase) -ge 0 -or ($DeployedBefore -and -not $listReadable)) {
@@ -561,6 +615,55 @@ if ($found.Count -gt 0) {
   }
 }
 
+# ---------- 7b. Agent Library list (optional; never fails the deploy) ----------
+# 'Agent 365 Chat' can read an agent's instructions and knowledge links from a SharePoint list instead of the Copilot admin
+# catalog (which needs an Agent 365 licence). Columns: Title, AgentId, Instructions, KnowledgeUrls, WebSearch, Description.
+$GraphUrl = 'https://graph.microsoft.com'
+$libraryManual = $null   # set when the list has to be made by hand; printed at the end
+$libraryDone = $false
+if ($AgentLibrarySiteUrl) {
+  Step "Agent Library list '$AgentLibraryListName'"
+  $su = $null
+  if (-not [Uri]::TryCreate($AgentLibrarySiteUrl.Trim(), [UriKind]::Absolute, [ref]$su) -or $su.Scheme -ne 'https') {
+    Warn "-AgentLibrarySiteUrl '$AgentLibrarySiteUrl' is not a site address like https://contoso.sharepoint.com/sites/AI. The list step was skipped; everything else was deployed."
+    $AgentLibrarySiteUrl = $null
+  }
+}
+if ($AgentLibrarySiteUrl) {
+  try {
+    $sitePath = [Uri]::UnescapeDataString($su.AbsolutePath).Trim('/')
+    $AgentLibrarySiteUrl = "https://$($su.Host)" + $(if ($sitePath) { "/$sitePath" } else { '' })
+    $siteRef = "$GraphUrl/v1.0/sites/$($su.Host)" + $(if ($sitePath) { ':/' + (($sitePath -split '/' | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/') } else { '' })
+    $site = Rest-Get $siteRef $GraphUrl @('$select=id')
+    if (-not $site -or -not $site.PSObject.Properties['id']) { throw 'the site could not be opened with the Azure CLI sign-in (it has no SharePoint permission, or the address is wrong)' }
+    $lists = Rest-Get "$GraphUrl/v1.0/sites/$($site.id)/lists" $GraphUrl @('$select=id,displayName', '$top=200')
+    $existing = $null
+    if ($lists -and $lists.PSObject.Properties['value']) { $existing = @($lists.value) | Where-Object { $_ -and "$($_.displayName)" -eq $AgentLibraryListName } | Select-Object -First 1 }
+    if ($existing) { Ok "The list already exists on $AgentLibrarySiteUrl - left as it is."; $libraryDone = $true }
+    else {
+      $listBody = [ordered]@{
+        displayName = $AgentLibraryListName
+        list    = @{ template = 'genericList' }
+        columns = @(
+          @{ name = 'AgentId';       text = @{ } },
+          @{ name = 'Instructions';  text = @{ allowMultipleLines = $true; textType = 'plain'; linesForEditing = 12 } },
+          @{ name = 'KnowledgeUrls'; text = @{ allowMultipleLines = $true; textType = 'plain'; linesForEditing = 6 } },
+          @{ name = 'WebSearch';     boolean = @{ } },
+          @{ name = 'Description';   text = @{ } }
+        )
+      } | ConvertTo-Json -Depth 6 -Compress
+      $r = Rest-Send 'post' "$GraphUrl/v1.0/sites/$($site.id)/lists" $GraphUrl $listBody
+      if (-not $r.Ok) { throw ('the list could not be created with the Azure CLI sign-in' + $(if ($r.Out -match '(?i)403|forbidden|access ?denied|insufficient|unauthorized') { ' (it has no permission to change SharePoint)' } else { '' })) }
+      Ok "Created the list on $AgentLibrarySiteUrl (columns: Title, AgentId, Instructions, KnowledgeUrls, WebSearch, Description)."
+      $libraryDone = $true
+    }
+  } catch {
+    Warn "Not created automatically: $($_.Exception.Message)"
+    Warn 'That is normal. Create it by hand - the steps are at the end of this output. Everything else was deployed.'
+    $libraryManual = $AgentLibrarySiteUrl
+  }
+}
+
 # ---------- 8. client secret (the one paste) ----------
 $secret = $null
 if ($live.Count -gt 0 -and ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet))) {
@@ -632,11 +735,32 @@ if ($redirectTodo.Count -gt 0) {
   Write-Host "          az ad app update --id $ClientId --web-redirect-uris $(@($appRedirectUris) -join ' ') <Redirect URL>"
   Write-Host "          Entra admin center > App registrations > $AppDisplayName > Authentication > Web > Add URI"
 }
+if ($libraryManual) {
+  Write-Host ''
+  Write-Host " AGENT LIBRARY LIST - create it by hand (about 3 minutes):" -ForegroundColor Yellow
+  Write-Host "   1. Open $libraryManual  >  + New  >  List  >  Blank list  >  Name: $AgentLibraryListName  >  Create."
+  Write-Host '   2. + Add column, five times, with EXACTLY these names:'
+  Write-Host '        AgentId        - Text'
+  Write-Host "        Instructions   - Multiple lines of text   (More options: 'Use enhanced rich text' = Off)"
+  Write-Host "        KnowledgeUrls  - Multiple lines of text   (More options: 'Use enhanced rich text' = Off)"
+  Write-Host '        WebSearch      - Yes/No'
+  Write-Host '        Description    - Text'
+  Write-Host "      (The 'Title' column is already there: it holds the agent's name.)"
+  Write-Host "   Or in one go: + New > List > From CSV > $(Join-Path $chatConnectorDir 'AgentLibrary-template.csv') > name it $AgentLibraryListName."
+}
+if ($libraryDone -or $libraryManual) {
+  Write-Host ''
+  Write-Host "  Agent library: add one row per agent (Title = the agent's name, Instructions = copied from Agent Builder > Configure)."
+  Write-Host "  In the flow action 'Ask agent by name or ID without credits' set  Agent library site URL = $AgentLibrarySiteUrl"
+  Write-Host "  and  Agent library list name = $AgentLibraryListName. See connectors\Agent365Chat\README.md."
+}
 Write-Host ''
 Write-Host "  '$connectorTitle' uses no Copilot Credits: every operation is a Microsoft Graph admin call."
 if ($deployed -contains $chatConnectorTitle) {
   Write-Host "  '$chatConnectorTitle' uses no Copilot Credits: the Microsoft 365 Copilot Chat API is included with a Microsoft 365 Copilot licence."
   Write-Host "  Use 'Ask agent by name or ID without credits': it reads the agent's own instructions and knowledge and answers with them."
+  Write-Host "  '$chatConnectorTitle' has custom code: wait about 5 minutes after this deploy before you save or test it in the maker portal." -ForegroundColor Yellow
+  if (-not $libraryDone -and -not $libraryManual) { Write-Host "  No Agent 365 licence? Agents are then read from a SharePoint 'Agent Library' list: re-run with -AgentLibrarySiteUrl <site URL>, or see the README." }
 }
 if ($deployed -contains $askConnectorTitle) {
   Write-Host ''

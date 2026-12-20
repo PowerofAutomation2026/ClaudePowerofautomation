@@ -1,0 +1,3 @@
+Title,AgentId,Instructions,KnowledgeUrls,WebSearch,Description
+HR Policy,,"You are the HR Policy assistant. Answer only from the HR policy documents. Be brief and friendly. If the answer is not in the documents, say so and suggest contacting HR.","https://contoso.sharepoint.com/sites/HR/Shared%20Documents/Leave-Policy.docx
+https://contoso.sharepoint.com/sites/HR/Shared%20Documents/Handbook.pdf",No,Answers questions about HR policies

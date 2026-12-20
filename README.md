@@ -8,13 +8,19 @@ transfer ownership of selected items, or everything, to a new owner.
 Power Apps for Admins, Power Platform for Admins, Power Automate Management (+ optional Power Automate for Admins), Office 365 Users.
 
 > **New: three custom connectors for Microsoft 365 Copilot / Agent Builder agents**, deployed together by `DeployAgent365Connector.cmd`.
-> * **[Agent 365 Admin](connectors/Agent365Admin/README.md)** (credit-free): list, inspect, block, unblock and reassign the owner of agents
->   from Power Automate and Power Apps.
-> * **[Agent 365 Chat](connectors/Agent365Chat/README.md)** (credit-free, needs a Microsoft 365 Copilot licence): **call an Agent Builder agent by name or
->   ID** from a flow. It reads the agent's own instructions and knowledge and answers through the Copilot Chat API.
+> * **[Agent 365 Admin](connectors/Agent365Admin/README.md)** (credit-free; needs an **Agent 365** licence in the tenant): list, inspect, block,
+>   unblock and reassign the owner of agents from Power Automate and Power Apps.
+> * **[Agent 365 Chat](connectors/Agent365Chat/README.md)** (credit-free; needs only **Microsoft 365 Copilot + Power Automate Premium**): **call an
+>   Agent Builder agent by name or ID** from a flow. It reads the agent's instructions and knowledge from a SharePoint
+>   **Agent library list** (no Agent 365 licence, no admin role) and answers through the Copilot Chat API.
 > * **[Agent 365 Ask](connectors/Agent365Ask/README.md)** (uses Copilot Credits): send a prompt to an Agent Builder agent, or to
 >   Microsoft 365 Copilot, and get the answer back in your flow. Needs a usage-based billing plan with the calling users assigned to it.
 >   The README has a step-by-step example flow. Use `-SkipAskConnector` to install only the credit-free connectors.
+>
+> **Which licence for what:** Microsoft 365 Copilot + Power Automate Premium are enough for **Agent 365 Chat** with an Agent
+> library list (`-AgentLibrarySiteUrl <SharePoint site>` creates the list or prints the steps). **Agent 365** is needed only
+> for the admin catalog: every *Agent 365 Admin* action, and *List agents* / reading an agent without a Site URL in
+> *Agent 365 Chat*. Without it Microsoft Graph answers `403 Customer must be a licensed for Agent 365`.
 
 ## Deploy (zero touch)
 
