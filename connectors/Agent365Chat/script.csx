@@ -345,8 +345,10 @@ public class Script : ScriptBase
         var input = await Body().ConfigureAwait(false);
         var text = Clean(Need(input, "text", "Text"));
         var focus = Str(input, "focus");
+        // Extra instructions (e.g. an agent's own instructions) decide length, layout and language when they say something about them.
+        var own = Str(input, "instructions").Length > 0 ? " Where the additional instructions for this request ask for another length, layout, structure or language, follow them instead." : "";
         var prompt = "Summarize the text below. Reply with the summary only: no introduction, no closing remark." + LengthRule(input) + FormatRule(input)
-            + LanguageRule(input, "Write in the language of the text.") + (focus.Length > 0 ? " Focus on: " + focus + "." : "") + ContentRule + Block("TEXT", text);
+            + LanguageRule(input, "Write in the language of the text.") + (focus.Length > 0 ? " Focus on: " + focus + "." : "") + own + ContentRule + Block("TEXT", text);
         var result = await RunSkill(input, prompt, null).ConfigureAwait(false);
         return Json(HttpStatusCode.OK, result);
     }

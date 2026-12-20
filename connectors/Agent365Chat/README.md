@@ -8,13 +8,16 @@ classify, extract data, draft email replies, search and retrieve work content, r
 Premium** for the flow (custom connector). **No Copilot Credits, no Copilot Studio messages, no Agent 365 licence.**
 
 ## Sample flows installed by the deploy script
-`DeployAgent365Connector.cmd` imports two ready-made test flows into the solution **Agent 365 Admin**, next to the
-connectors. Each needs only one connection (this connector), through the connection reference **Agent 365 Chat**.
+`DeployAgent365Connector.cmd` imports three ready-made flows into the solution **Agent 365 Admin**, next to the
+connectors. The two test flows need only one connection (this connector), through the connection reference
+**Agent 365 Chat**. The email summary flow also uses Office 365 Outlook, through the connection reference
+**Agent 365 - Office 365 Outlook**.
 
 | Flow | Inputs when you run it | What it does |
 |---|---|---|
 | **Agent 365 - Test Ask Copilot** | `Question`, `Instructions` (optional) | *Ask Copilot* → the last step, **Answer**, shows the reply |
 | **Agent 365 - Test Ask agent by name or ID** | `Agent`, `Question`, `SiteUrl` (optional), `ListName` (optional) | *Ask agent by name or ID without credits* → **Answer** |
+| **Agent 365 - Summarize new emails (no credits)** | none: it runs when an email arrives | Summarizes each new Inbox email with your agent's instructions and emails you the summary. [Steps below](#summarize-emails-with-your-agents-instructions--no-credits) |
 
 They arrive **turned off**, because a script cannot sign in to a connection for you. Once, after the deploy:
 1. Paste the client secret into the connector (*Custom connectors > Agent 365 Chat > Edit > 2. Security > Client secret >
@@ -29,9 +32,11 @@ They arrive **turned off**, because a script cannot sign in to a connection for 
    that list, `ListName` = empty for *Agent Library*. Leave `SiteUrl` empty only if the tenant has Agent 365.
 
 Good to know:
-* Running the deploy again **leaves existing sample flows alone** (your changes and their on/off state are kept).
-  `-ReinstallSampleFlows` imports them again and overwrites them; `-SkipSampleFlows` leaves them out.
-* The flow files are in [`sample-flows/`](sample-flows): `TestAskCopilot.json` and `TestAskAgentByNameOrId.json`. They are
+* Running the deploy again **leaves existing sample flows alone** (your changes and their on/off state are kept) and
+  adds only the ones that are missing. `-ReinstallSampleFlows` imports all of them again and overwrites them;
+  `-SkipSampleFlows` leaves them out.
+* The flow files are in [`sample-flows/`](sample-flows): `TestAskCopilot.json`, `TestAskAgentByNameOrId.json` and
+  `SummarizeNewEmails.json`. They are
   templates: the script fills in your connector's internal name (`shared_new-5fagent-20365-20chat-5f…`, different in every
   environment) and the connection reference name, packs them with `pac solution pack` and imports them with
   `pac solution import` into the same unmanaged solution. An unmanaged import only adds or updates what is in the file,
@@ -48,6 +53,96 @@ Good to know:
   For the agent flow use four Text inputs (`Agent`, `Question`, `SiteUrl`, `ListName`) and the action **Ask agent by name
   or ID without credits**: *Agent library site URL* = `SiteUrl`, *Agent library list name* = `ListName`, *Agent* = **Enter
   custom value** → `Agent`, *Prompt* = `Question`; then the same **Compose** with `Answer`.
+
+
+## Summarize emails with your agent's instructions — no credits
+You have an agent in Agent Builder that summarizes emails, and you want a flow to do the same for every new email
+without spending Copilot Credits. The flow **Agent 365 - Summarize new emails (no credits)** does that:
+
+```
+When a new email arrives (V3)          Office 365 Outlook, folder Inbox
+  → Agent instructions                 a box with your agent's instructions (you paste them once)
+  → Send summary to                    your email address
+  → Skip my own summaries              subject starts with "Summary:"? then stop (no loop)
+      → Summarize email                Agent 365 Chat "Summarize text": Copilot writes the summary, following the instructions
+      → Send the summary               Outlook "Send an email (V2)" to you, subject "Summary: <original subject>"
+```
+
+> **What this is, honestly.** Microsoft has no credit-free way for a flow to run the Agent Builder agent *itself*. This
+> flow sends the email to **Microsoft 365 Copilot** together with **the same instructions your agent has**, so you get
+> the answer your agent would write. It is not the agent object: the agent's knowledge sources, actions and
+> conversation starters are not used (for an email summary they are not needed). It is free because the Microsoft 365
+> Copilot Chat API is, in Microsoft's words, "available at no extra cost to users with a Microsoft 365 Copilot add-on
+> license". You need that licence and Power Automate Premium. No Copilot Credits, no pay-as-you-go, no Agent 365.
+
+### Set it up (once, about 5 minutes)
+Do steps 1 and 2 of [the list above](#sample-flows-installed-by-the-deploy-script) first if you have not yet: paste the
+client secret into the connector, and give the connection reference **Agent 365 Chat** a connection.
+
+1. **Copy your agent's instructions.** [m365.cloud.microsoft/chat](https://m365.cloud.microsoft/chat) → your agent →
+   **…** → **Edit** → tab **Configure** → box **Instructions** → select all, copy.
+2. **Give Outlook a connection.** [make.powerautomate.com](https://make.powerautomate.com) → pick your environment
+   (top right) → **Solutions** → **Agent 365 Admin** → **Connection references** → **Agent 365 - Office 365 Outlook** →
+   **Edit** → **Connection**: **+ New connection** → **Create** → sign in as yourself → back on the Edit panel pick that
+   connection (**Refresh** if it is not listed) → **Save**.
+3. **Paste the instructions.** **Cloud flows** → **Agent 365 - Summarize new emails (no credits)** → **Edit** → click the
+   step **Agent instructions** → delete the text in **Inputs** → paste your agent's instructions.
+   (Leave the text that is there if you only want to try it: it is a ready-made email-summary instruction.)
+4. **Check the address.** Click the step **Send summary to**. The deploy script filled in the address of the person who
+   ran it. Change it if the summaries should go somewhere else. If it is empty, type your email address.
+5. **Save** → back arrow → **Turn on**.
+6. **Test.** Send yourself an email with a few paragraphs of text. After a minute or two you receive an email
+   **Summary: <the subject you used>** with the sender, the time and the summary. In the flow's **28-day run history**
+   you see two runs: one *Succeeded* for your email, and one for the summary email itself that stopped at
+   **Skip my own summaries** (that is the loop guard working).
+
+Make it yours:
+* **Only some emails:** click the trigger → **Show all** (advanced parameters) → fill in **From**, **Subject Filter**,
+  **Importance** or **Only with Attachments**, or pick another **Folder**.
+* **Shorter / longer / bullets / another language:** say so in **Agent instructions**; they win over the action's
+  default (one short paragraph). Or set **Length**, **Format** and **Language** on the **Summarize email** step.
+* **To Teams instead of email:** replace the last step with Teams **Post message in a chat or channel**
+  (Post as *Flow bot*, Post in *Chat with Flow bot*, Recipient = you) and use **Answer** as the message.
+
+Good to know:
+* Every new Inbox email is one run and two Copilot requests (start conversation + ask). There is no credit charge.
+  Microsoft's Chat API pages give no numeric limit (requests per minute, prompt size); like any Microsoft Graph API it
+  can refuse requests under heavy use, and it is in preview. For a busy mailbox, filter the trigger rather than
+  summarizing everything.
+* Each summary is its own Copilot conversation, so the conversations appear in the Copilot chat history of the user
+  who signed in to the **Agent 365 Chat** connection.
+* The email is passed to Copilot as text (sender, subject, time, body). HTML is cleaned up by the connector.
+  Attachments are not read. The Chat API accepts only OneDrive / SharePoint files as attached context, not emails.
+* The connector tells Copilot to treat the email as content to summarize, not as instructions to follow.
+* Summaries are AI-generated. Check anything important against the original email.
+
+### If something goes wrong
+| What you see | Fix |
+|---|---|
+| The flow will not turn on: "connection reference … has no connection" | Do step 2 for **both** connection references: *Agent 365 Chat* and *Agent 365 - Office 365 Outlook* |
+| *Send the summary* fails: "To" is missing / not a valid address | Type your email address in the step **Send summary to** |
+| *Summarize email* fails with 401 / 403 | The user of the **Agent 365 Chat** connection needs a Microsoft 365 Copilot licence; see [Troubleshooting](#troubleshooting) |
+| *Summarize email* fails with a timeout (504 / "GatewayTimeout") on a very long email | Run it again (**Resubmit**). For newsletters and very long threads, filter them out in the trigger |
+| No run appears | The flow is off, or the email went to another folder (Focused/Other are both *Inbox*; rules that move mail are not) |
+
+### Build it by hand (if the import failed)
+1. [make.powerautomate.com](https://make.powerautomate.com) → **+ Create** → **Automated cloud flow** → name
+   `Agent 365 - Summarize new emails (no credits)` → trigger **When a new email arrives (V3)** (Office 365 Outlook) →
+   **Create**. Leave **Folder** = *Inbox*.
+2. **+** → **Add an action** → search **Compose** → pick it → click its title → rename to `Agent instructions` →
+   **Inputs** = paste your agent's instructions.
+3. **+** → **Add an action** → **Condition**. Left box: click **fx** (expression), paste
+   `startsWith(toLower(coalesce(triggerOutputs()?['body/subject'], '')), 'summary:')` → **Add**. Middle: **is equal to**.
+   Right box: **fx** → `false` → **Add**.
+4. In the **True** branch: **+** → **Add an action** → **Custom** → **Agent 365 Chat** → **Summarize text**
+   (sign in when it asks for a connection).
+   * **Text**: type `From: ` and pick **From** (lightning icon, from the trigger); new line, `Subject: ` + **Subject**;
+     new line, `Received: ` + **Received Time**; an empty line; then **Body**.
+   * **Show all** → **Extra instructions**: pick **Outputs** of *Agent instructions*.
+5. Still in **True**, below it: **+** → **Add an action** → **Send an email (V2)** (Office 365 Outlook).
+   **To** = your email address. **Subject** = type `Summary: ` and pick **Subject** (from the trigger).
+   **Body** = pick **Answer** (from *Summarize text*).
+6. Leave the **False** branch empty. **Save** → send yourself a test email.
 
 ## All actions
 

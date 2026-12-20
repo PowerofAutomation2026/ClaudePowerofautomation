@@ -19,8 +19,17 @@ Power Apps for Admins, Power Platform for Admins, Power Automate Management (+ o
 > 6. **Turn on and test a flow:** *Solutions > Agent 365 Admin > Cloud flows > Agent 365 - Test Ask Copilot > Turn on >
 >    Edit > Test > Manually > Test* > type a Question > *Run flow*. The answer is in the last step, **Answer**.
 >
-> What you get: the connectors **Agent 365 Admin** and **Agent 365 Chat** (neither uses Copilot Credits) and two sample
-> flows, *Agent 365 - Test Ask Copilot* and *Agent 365 - Test Ask agent by name or ID*, all in the solution **Agent 365 Admin**.
+> 7. **Summarize emails with your agent's instructions, no credits:** the flow *Agent 365 - Summarize new emails (no credits)*
+>    is installed too. Give the connection reference *Agent 365 - Office 365 Outlook* a connection (same way as step 5), open
+>    the flow > *Edit* > step **Agent instructions** > paste your agent's instructions (*Agent Builder > Configure >
+>    Instructions*) > *Save* > *Turn on*, then send yourself an email: you get **Summary: <subject>** back. It uses Microsoft 365
+>    Copilot with your agent's instructions (not the agent object itself) and is free with the Copilot licence. Full steps, and
+>    how to build it by hand:
+>    [connectors/Agent365Chat/README.md](connectors/Agent365Chat/README.md#summarize-emails-with-your-agents-instructions--no-credits).
+>
+> What you get: the connectors **Agent 365 Admin** and **Agent 365 Chat** (neither uses Copilot Credits) and three sample
+> flows, *Agent 365 - Test Ask Copilot*, *Agent 365 - Test Ask agent by name or ID* and *Agent 365 - Summarize new emails
+> (no credits)*, all in the solution **Agent 365 Admin**.
 > The credit-billed **Agent 365 Ask** connector is **not** installed unless you add `-IncludeAskConnector`.
 > Running it again is safe: it updates what exists and leaves your flows alone. More switches:
 > [connectors/Agent365Admin/README.md](connectors/Agent365Admin/README.md#deploy-zero-touch).

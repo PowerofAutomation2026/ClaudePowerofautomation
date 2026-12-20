@@ -38,7 +38,7 @@
        it to the Entra app's redirect URIs. Without it, creating a connection fails with AADSTS50011.
     7. Puts the client secret on the clipboard and opens the connector page. pac cannot store OAuth client secrets,
        so you paste it once per connector: Edit > Security > Client secret > Update connector (same secret for both).
-    8. Imports two sample cloud flows into the same solution, wired to the 'Agent 365 Chat' connector through the connection
+    8. Imports three sample cloud flows into the same solution, wired to the 'Agent 365 Chat' connector through the connection
        reference "Agent 365 Chat":  "Agent 365 - Test Ask Copilot"  and  "Agent 365 - Test Ask agent by name or ID".
        They arrive turned off. You pick a connection for the connection reference once, turn a flow on and press Test.
        Best effort: if the import fails, the connectors are still deployed and the manual build steps are in
@@ -59,7 +59,7 @@
 .PARAMETER RotateSecret      Create a new client secret even if the connectors already exist.
 .PARAMETER IncludeAskConnector  Also deploy "Agent 365 Ask" (Work IQ; every call is billed in Copilot Credits) and its Work IQ permission.
 .PARAMETER SkipAskConnector  No longer needed: leaving out "Agent 365 Ask" is the default. Still accepted so old commands keep working.
-.PARAMETER SkipSampleFlows   Do not import the two sample flows.
+.PARAMETER SkipSampleFlows   Do not import the sample flows.
 .PARAMETER ReinstallSampleFlows  Import the sample flows again even if they are already there (overwrites your changes to them;
                              you may have to turn them on again).
 .PARAMETER SkipPrereqInstall Don't install Azure CLI / pac automatically.
@@ -101,15 +101,19 @@ $utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
 # 'Agent 365 Ask' uses Copilot Credits, so it is opt-in. -SkipAskConnector is the old switch for what is now the default.
 if ($IncludeAskConnector -and $SkipAskConnector) { throw 'Use either -IncludeAskConnector or -SkipAskConnector, not both.' }
 $skipAsk = -not $IncludeAskConnector
-# Sample flows (imported into the solution after the connectors exist). Fixed IDs, so a re-run finds the same two flows.
+# Sample flows (imported into the solution after the connectors exist). Fixed IDs, so a re-run finds the same flows.
 $sampleFlowDir = Join-Path $chatConnectorDir 'sample-flows'
 $sampleFlows = @(
   @{ Id = '651493fa-3ab2-4b8c-b65c-2a593a02dfb5'; Name = 'Agent 365 - Test Ask Copilot';              File = 'TestAskCopilot.json'
      Description = 'Asks Microsoft 365 Copilot a question through the Agent 365 Chat connector (no Copilot Credits) and shows the answer.' },
   @{ Id = '2f83e680-2440-4c0c-a4eb-3f78a965b650'; Name = 'Agent 365 - Test Ask agent by name or ID'; File = 'TestAskAgentByNameOrId.json'
-     Description = 'Asks one of your agents, by name or ID, through the Agent 365 Chat connector (no Copilot Credits) and shows the answer.' }
+     Description = 'Asks one of your agents, by name or ID, through the Agent 365 Chat connector (no Copilot Credits) and shows the answer.' },
+  @{ Id = '8c1d5b0e-6f3a-4e27-9b54-d0a7c3e91f46'; Name = 'Agent 365 - Summarize new emails (no credits)'; File = 'SummarizeNewEmails.json'; Outlook = $true
+     Description = 'Summarizes every new email in your Inbox with Microsoft 365 Copilot, following the agent instructions you paste in, and emails you the summary. No Copilot Credits.' }
 )
 $sampleConnRefName = 'agent365chat'   # connection reference logical name: <publisher prefix>_agent365chat
+$sampleOutlookRefName = 'agent365outlook'   # second connection reference (Office 365 Outlook), used by the email summary flow
+$outlookRefTitle = 'Agent 365 - Office 365 Outlook'
 $EnvIdRx = '^(Default-)?[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
 
 # Microsoft Graph and the delegated permission ids the connector needs
@@ -732,14 +736,14 @@ if ($AgentLibrarySiteUrl) {
 }
 
 # ---------- 7c. sample flows (best effort; never fails the deploy) ----------
-# Two cloud flows + one connection reference for 'Agent 365 Chat', packed as an unmanaged solution with the SAME unique name
+# Three cloud flows + two connection references ('Agent 365 Chat', and Office 365 Outlook for the email summary flow), packed as an unmanaged solution with the SAME unique name
 # and imported. Importing an unmanaged solution only adds or updates the components in the file; it never removes components
 # the solution already has, so the connectors stay in it. The connector itself is not in the file: the connection reference
 # points at the connector that is already in the environment (by its internal name and its Dataverse ID).
 function Xml-Esc([string]$t) { return [System.Security.SecurityElement]::Escape($t) }
 function Install-SampleFlows {
-  # Returns @{ Status = 'installed' | 'present' | 'failed'; Why; ConnRef; Connector }
-  param([string]$ChatId, [string]$PreviousConnector)
+  # Returns @{ Status = 'installed' | 'present' | 'failed'; Why; ConnRef; Connector; Imported = names of the flows imported now }
+  param([string]$ChatId, [string]$PreviousConnector, [string]$SummaryTo)
   $internal = $null; $logical = $null
   for ($i = 1; $i -le $RedirectLookupTries -and -not $internal; $i++) {
     $row = Get-ConnectorRow $ChatId
@@ -771,10 +775,18 @@ function Install-SampleFlows {
   $ids = @($sampleFlows | ForEach-Object { $_.Id })
   $wf = Rest-Get "$orgUrl/api/data/v9.2/workflows" $orgUrl @('$select=workflowid,name,statecode', ('$filter=' + (($ids | ForEach-Object { "workflowid eq $_" }) -join ' or ')))
   $readable = [bool]($wf -and $wf.PSObject.Properties['value'])
-  $present = $(if ($readable) { @(@($wf.value) | Where-Object { $_ -and $_.workflowid }).Count -eq $ids.Count } else { [bool]$PreviousConnector })
-  if ($present -and -not $ReinstallSampleFlows -and (-not $PreviousConnector -or $PreviousConnector -eq $internal)) {
+  $have = @(); if ($readable) { $have = @(@($wf.value) | Where-Object { $_ -and $_.workflowid } | ForEach-Object { "$($_.workflowid)".ToLowerInvariant() }) }
+  $present = $(if ($readable) { $have.Count -eq $ids.Count } else { [bool]$PreviousConnector })
+  $sameConnector = (-not $PreviousConnector -or $PreviousConnector -eq $internal)
+  if ($present -and -not $ReinstallSampleFlows -and $sameConnector) {
     return @{ Status = 'present'; ConnRef = $connRef; Connector = $internal }
   }
+  # Flows that are already there are left alone (the user may have changed them or turned them on): only the missing ones are
+  # imported - unless everything is asked for again, or the connector they point at was replaced.
+  $batch = @($sampleFlows)
+  if ($readable -and -not $ReinstallSampleFlows -and $sameConnector -and $have.Count -gt 0) { $batch = @($sampleFlows | Where-Object { $have -notcontains $_.Id }) }
+  $outlookRef = "${pubPrefix}_$sampleOutlookRefName"
+  $needOutlook = [bool](@($batch | Where-Object { $_.Outlook }).Count)
 
   $work = Join-Path ([IO.Path]::GetTempPath()) ("a365s-" + [guid]::NewGuid().ToString('N'))
   try {
@@ -785,13 +797,13 @@ function Install-SampleFlows {
     $src = Join-Path $solDir 'src'
     $other = Join-Path $src 'Other'
 
-    # Solution.xml: same solution, same publisher, the two flows as root components (a connection reference is not one).
+    # Solution.xml: same solution, same publisher, the flows as root components (a connection reference is not one).
     $solXmlPath = Join-Path $other 'Solution.xml'
     $x = [System.IO.File]::ReadAllText($solXmlPath)
     $x = [regex]::Replace($x, '(<LocalizedName description=")[^"]*(" languagecode="1033")', ('${1}' + (Xml-Esc $friendly).Replace('$','$$') + '${2}'), 1)
     $x = [regex]::Replace($x, '<Version>[^<]*</Version>', "<Version>$version</Version>", 1)
     if ($pubOption) { $x = [regex]::Replace($x, '<CustomizationOptionValuePrefix>[^<]*</CustomizationOptionValuePrefix>', "<CustomizationOptionValuePrefix>$pubOption</CustomizationOptionValuePrefix>", 1) }
-    $roots = ($sampleFlows | ForEach-Object { "      <RootComponent type=`"29`" id=`"{$($_.Id)}`" behavior=`"0`" />" }) -join "`r`n"
+    $roots = ($batch | ForEach-Object { "      <RootComponent type=`"29`" id=`"{$($_.Id)}`" behavior=`"0`" />" }) -join "`r`n"
     if ($x -notmatch '<RootComponents\s*/>') { throw 'unexpected Solution.xml from pac solution init' }
     $x = [regex]::Replace($x, '<RootComponents\s*/>', "<RootComponents>`r`n$roots`r`n    </RootComponents>", 1)
     [System.IO.File]::WriteAllText($solXmlPath, $x, $utf8NoBom)
@@ -811,9 +823,22 @@ function Install-SampleFlows {
       '      <iscustomizable>1</iscustomizable>',
       '      <statecode>0</statecode>',
       '      <statuscode>1</statuscode>',
-      '    </connectionreference>',
-      '  </connectionreferences>'
-    ) -join "`r`n"
+      '    </connectionreference>'
+    )
+    # A Microsoft connector (Office 365 Outlook) needs no customconnectorid: its API name is the same in every environment.
+    if ($needOutlook) {
+      $cr += @(
+        "    <connectionreference connectionreferencelogicalname=`"$outlookRef`">",
+        "      <connectionreferencedisplayname>$(Xml-Esc $outlookRefTitle)</connectionreferencedisplayname>",
+        '      <connectorid>/providers/Microsoft.PowerApps/apis/shared_office365</connectorid>',
+        '      <description>Office 365 Outlook connection of the email summary sample flow: reads new emails and sends the summary</description>',
+        '      <iscustomizable>1</iscustomizable>',
+        '      <statecode>0</statecode>',
+        '      <statuscode>1</statuscode>',
+        '    </connectionreference>'
+      )
+    }
+    $cr = ($cr + '  </connectionreferences>') -join "`r`n"
     if ($c -notmatch '(?m)^\s*<Languages>') { throw 'unexpected Customizations.xml from pac solution init' }
     $c = ([regex]'(?m)^(\s*)<Languages>').Replace($c, ($cr.Replace('$','$$') + "`r`n" + '${1}<Languages>'), 1)
     [System.IO.File]::WriteAllText($custPath, $c, $utf8NoBom)
@@ -821,11 +846,11 @@ function Install-SampleFlows {
     # Workflows\<name>-<ID>.json (the flow) and .json.data.xml (its Dataverse row; imported turned off: StateCode 0).
     $wfDir = Join-Path $src 'Workflows'
     New-Item -ItemType Directory -Force -Path $wfDir | Out-Null
-    foreach ($f in $sampleFlows) {
+    foreach ($f in $batch) {
       $json = [System.IO.File]::ReadAllText((Join-Path $sampleFlowDir $f.File))
       if ($logical) { $json = $json.Replace('__CHAT_LOGICAL_NAME__', $logical) }
       else { $json = [regex]::Replace($json, ',\s*"logicalName":\s*"__CHAT_LOGICAL_NAME__"', '') }
-      $json = $json.Replace('__CHAT_API_NAME__', $internal).Replace('__CONNECTION_REFERENCE__', $connRef)
+      $json = $json.Replace('__CHAT_API_NAME__', $internal).Replace('__OUTLOOK_CONNECTION_REFERENCE__', $outlookRef).Replace('__CONNECTION_REFERENCE__', $connRef).Replace('__SUMMARY_TO__', $SummaryTo)
       $fileName = (($f.Name -replace '[^A-Za-z0-9]', '') + '-' + $f.Id.ToUpperInvariant() + '.json')
       [System.IO.File]::WriteAllText((Join-Path $wfDir $fileName), $json, $utf8NoBom)
       $dx = @(
@@ -847,7 +872,7 @@ function Install-SampleFlows {
     $zip = Join-Path $work "$solutionName-samples.zip"
     Run pac @('solution','pack','--folder',$src,'--zipfile',$zip,'--packagetype','Unmanaged') | Out-Null
     Run pac @('solution','import','--path',$zip,'--environment',$EnvironmentId) | Out-Null
-    return @{ Status = 'installed'; ConnRef = $connRef; Connector = $internal }
+    return @{ Status = 'installed'; ConnRef = $connRef; Connector = $internal; Imported = @($batch | ForEach-Object { $_.Name }) }
   } catch {
     return @{ Status = 'failed'; Why = (("$($_.Exception.Message)" -replace "^'pac solution (\w+) .*' failed", "'pac solution `$1' failed") + ' (what pac said is just above)'); ConnRef = $connRef; Connector = $internal }
   } finally { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
@@ -858,10 +883,12 @@ $prevSampleConnector = $(if ($state -and $state.PSObject.Properties['sampleFlows
 $chatLive = @($live | Where-Object { $_.Key -eq 'chat' -and $_.Id }) | Select-Object -First 1
 if (-not $SkipSampleFlows -and $chatLive) {
   Step 'Sample flows'
-  try { $samples = Install-SampleFlows -ChatId $chatLive.Id -PreviousConnector $prevSampleConnector }
+  # The summaries go to the person running this script (the flow shows the address in its step 'Send summary to').
+  $summaryTo = $(if ($acct -and $acct.user -and "$($acct.user.name)" -match '^[A-Za-z0-9._%+''-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$') { "$($acct.user.name)" } else { '' })
+  try { $samples = Install-SampleFlows -ChatId $chatLive.Id -PreviousConnector $prevSampleConnector -SummaryTo $summaryTo }
   catch { $samples = @{ Status = 'failed'; Why = "$($_.Exception.Message)" } }
   if ($samples.Status -eq 'installed') {
-    Ok ("Imported into solution '$solutionName' (turned off): " + (@($sampleFlows | ForEach-Object { "'$($_.Name)'" }) -join ' and '))
+    Ok ("Imported into solution '$solutionName' (turned off): " + (@($samples.Imported | ForEach-Object { "'$_'" }) -join ', '))
     $prevSampleConnector = $samples.Connector
   } elseif ($samples.Status -eq 'present') {
     Ok 'The sample flows are already in the solution - left as they are (-ReinstallSampleFlows imports them again).'
@@ -919,7 +946,7 @@ if (-not $IncludeAskConnector -and $savedAskId) {
 $solutionsUrl = "https://make.powerautomate.com/environments/$EnvironmentId/solutions"
 if ($samples -and $samples.Status -ne 'failed') {
   Write-Host ''
-  Write-Host $(if ($samples.Status -eq 'installed') { ' TEST IT - two sample flows are in the solution, turned off:' } else { ' TEST IT - the two sample flows are in the solution (skip the steps you already did):' }) -ForegroundColor Yellow
+  Write-Host $(if ($samples.Status -eq 'installed') { ' TEST IT - the sample flows are in the solution (new ones are turned off):' } else { ' TEST IT - the sample flows are in the solution (skip the steps you already did):' }) -ForegroundColor Yellow
   foreach ($f in $sampleFlows) { Write-Host "     - $($f.Name)" }
   Write-Host '   (the client secret has to be pasted into the connectors first)' 
   Write-Host "   a. Open $solutionsUrl  >  Agent 365 Admin"
@@ -928,6 +955,13 @@ if ($samples -and $samples.Status -ne 'failed') {
   Write-Host "   c. Left side: Cloud flows  >  '$($sampleFlows[0].Name)'  >  Turn on  (top bar)."
   Write-Host '   d. Edit  >  Test  >  Manually  >  Test  >  type a Question  >  Run flow  >  Done. The answer is in the output of the last step, "Answer".'
   Write-Host "   e. Same for '$($sampleFlows[1].Name)': Agent = the agent's name, Question, SiteUrl = your Agent library site."
+  Write-Host ''
+  Write-Host " SUMMARIZE EMAILS WITH YOUR AGENT'S INSTRUCTIONS (no credits) - flow '$($sampleFlows[2].Name)':" -ForegroundColor Yellow
+  Write-Host "   f. Connection references  >  '$outlookRefTitle'  >  Edit  >  + New connection  >  Create  >  sign in  >  pick it  >  Save."
+  Write-Host "   g. Cloud flows  >  '$($sampleFlows[2].Name)'  >  Edit  >  step 'Agent instructions': replace the text with your agent's"
+  Write-Host '      instructions (Copilot > your agent > Edit > Configure > Instructions > copy).'
+  Write-Host ("   h. Step 'Send summary to': " + $(if ($summaryTo) { "$summaryTo (change it if the summaries should go elsewhere)." } else { 'type your own email address.' }) + '  >  Save  >  Turn on.')
+  Write-Host "   i. Send yourself an email. Within a minute or two you get 'Summary: <its subject>'."
 } elseif ($samples) {
   Write-Host ''
   Write-Host ' TEST FLOW - build it by hand (the sample flows could not be imported):' -ForegroundColor Yellow
@@ -937,7 +971,8 @@ if ($samples -and $samples.Status -ne 'failed') {
   Write-Host '   2. Click the trigger  >  + Add an input  >  Text  >  name it Question.'
   Write-Host "   3. + New step  >  Custom  >  $chatConnectorTitle  >  Ask Copilot  >  Prompt = Question (from Dynamic content)."
   Write-Host '   4. + New step  >  Compose  >  Inputs = Answer (from Dynamic content).   5. Save  >  Test  >  Manually  >  Run flow.'
-  Write-Host '   Full steps for both flows: connectors\Agent365Chat\README.md, "Sample flows". Or run this script again later: it retries the import.'
+  Write-Host '   Full steps for every sample flow (also the email summary flow): connectors\Agent365Chat\README.md, "Sample flows".'
+  Write-Host '   Or run this script again later: it retries the import.'
 }
 if ($notProvisioned.Count -gt 0) {
   Write-Host ''

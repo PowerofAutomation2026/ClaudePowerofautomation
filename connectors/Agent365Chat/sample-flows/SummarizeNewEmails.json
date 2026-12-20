@@ -1,0 +1,142 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "shared_agent365chat": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "__CONNECTION_REFERENCE__"
+        },
+        "api": {
+          "name": "__CHAT_API_NAME__",
+          "logicalName": "__CHAT_LOGICAL_NAME__"
+        }
+      },
+      "shared_office365": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "__OUTLOOK_CONNECTION_REFERENCE__"
+        },
+        "api": {
+          "name": "shared_office365"
+        }
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        },
+        "$authentication": {
+          "defaultValue": {},
+          "type": "SecureObject"
+        }
+      },
+      "triggers": {
+        "When_a_new_email_arrives_(V3)": {
+          "type": "OpenApiConnectionNotification",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_office365",
+              "apiId": "/providers/Microsoft.PowerApps/apis/shared_office365",
+              "operationId": "OnNewEmailV3"
+            },
+            "parameters": {
+              "folderPath": "Inbox",
+              "importance": "Any",
+              "fetchOnlyWithAttachment": false,
+              "includeAttachments": false
+            },
+            "authentication": "@parameters('$authentication')"
+          },
+          "splitOn": "@triggerOutputs()?['body/value']"
+        }
+      },
+      "actions": {
+        "Agent_instructions": {
+          "runAfter": {},
+          "type": "Compose",
+          "description": "Paste your agent's instructions here (Agent Builder > Configure > Instructions). Copilot follows them when it writes the summary.",
+          "inputs": "You are an email summary assistant. Summarize the email you are given for a busy reader.\n1. Start with one sentence that says what the email is about.\n2. Then list the key points as short lines that each start with \"- \".\n3. Then a line \"Action needed:\" with what the reader has to do and by when, or \"Action needed: none\".\nUse only what is in the email. Do not invent names, dates or numbers. Plain text only: no Markdown, no headings. Keep it under 120 words. Write in the language of the email."
+        },
+        "Send_summary_to": {
+          "runAfter": {
+            "Agent_instructions": [
+              "Succeeded"
+            ]
+          },
+          "type": "Compose",
+          "description": "The email address that receives the summaries (yours).",
+          "inputs": "__SUMMARY_TO__"
+        },
+        "Skip_my_own_summaries": {
+          "runAfter": {
+            "Send_summary_to": [
+              "Succeeded"
+            ]
+          },
+          "type": "If",
+          "description": "Stops the flow from summarizing the summaries it sends: an email whose subject starts with 'Summary:' is skipped.",
+          "expression": {
+            "and": [
+              {
+                "not": {
+                  "startsWith": [
+                    "@toLower(coalesce(triggerOutputs()?['body/subject'], ''))",
+                    "summary:"
+                  ]
+                }
+              }
+            ]
+          },
+          "actions": {
+            "Summarize_email": {
+              "runAfter": {},
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_agent365chat",
+                  "operationId": "SummarizeText",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/__CHAT_API_NAME__"
+                },
+                "parameters": {
+                  "body/text": "From: @{triggerOutputs()?['body/from']}\nSubject: @{triggerOutputs()?['body/subject']}\nReceived: @{triggerOutputs()?['body/receivedDateTime']}\n\n@{triggerOutputs()?['body/body']}",
+                  "body/instructions": "@{outputs('Agent_instructions')}"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            },
+            "Send_the_summary": {
+              "runAfter": {
+                "Summarize_email": [
+                  "Succeeded"
+                ]
+              },
+              "type": "OpenApiConnection",
+              "inputs": {
+                "host": {
+                  "connectionName": "shared_office365",
+                  "apiId": "/providers/Microsoft.PowerApps/apis/shared_office365",
+                  "operationId": "SendEmailV2"
+                },
+                "parameters": {
+                  "emailMessage/To": "@{outputs('Send_summary_to')}",
+                  "emailMessage/Subject": "Summary: @{triggerOutputs()?['body/subject']}",
+                  "emailMessage/Body": "<p><b>Summary of:</b> @{triggerOutputs()?['body/subject']}<br><b>From:</b> @{triggerOutputs()?['body/from']}<br><b>Received:</b> @{triggerOutputs()?['body/receivedDateTime']}</p><p>@{replace(replace(replace(coalesce(body('Summarize_email')?['answer'], ''), '&', '&amp;'), '<', '&lt;'), decodeUriComponent('%0A'), '<br>')}</p><p style=\"color:#666666;font-size:12px\">Written by Microsoft 365 Copilot from the flow 'Agent 365 - Summarize new emails (no credits)'. No Copilot Credits used.</p>",
+                  "emailMessage/Importance": "Normal"
+                },
+                "authentication": "@parameters('$authentication')"
+              }
+            }
+          },
+          "else": {
+            "actions": {}
+          }
+        }
+      }
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}
