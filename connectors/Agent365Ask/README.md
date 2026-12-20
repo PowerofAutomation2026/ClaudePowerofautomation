@@ -7,7 +7,7 @@ It calls the **Work IQ A2A API** (`https://workiq.svc.cloud.microsoft/a2a`) as t
 agent answers with that person's permissions and work data.
 
 > **This connector uses Copilot Credits.** Every Ask action is billed through a usage-based (pay-as-you-go) billing plan.
-> The companion [Agent 365 Admin](../Agent365Admin/README.md) connector stays credit-free. To install only that one, deploy with `-SkipAskConnector`.
+> The companion [Agent 365 Admin](../Agent365Admin/README.md) connector stays credit-free. **This connector is opt-in:** the deploy script installs it only with `-IncludeAskConnector`.
 
 ## Before it works
 | Prerequisite | Who | Automated by the deploy script? |
@@ -22,11 +22,10 @@ agent answers with that person's permissions and work data.
 Without the billing plan and user assignment, Ask actions fail with `403` and a message like *not a member of a usage-based billing plan*.
 
 ## Deploy (zero touch)
-Same script as the Admin connector. It deploys both connectors into the solution **Agent365Admin** and they share one Entra app registration.
+Same script as the Admin connector, **with `-IncludeAskConnector`** (without it, only the credit-free connectors are installed). All connectors go into the solution **Agent365Admin** and share one Entra app registration.
 ```powershell
-.\DeployAgent365Connector.cmd                                            # both connectors, prompts for the environment
-.\scripts\Deploy-Agent365Connector.ps1 -EnvironmentId <guid>             # both connectors
-.\scripts\Deploy-Agent365Connector.ps1 -EnvironmentId <guid> -SkipAskConnector   # credit-free: Admin connector only
+.\DeployAgent365Connector.cmd -EnvironmentId <guid> -IncludeAskConnector  # Admin + Chat + Ask
+.\DeployAgent365Connector.cmd -EnvironmentId <guid>                       # credit-free: Admin + Chat only (Ask is left out / left as it is)
 ```
 **One manual step per connector:** `pac` cannot store OAuth client secrets. The script puts one secret on your clipboard.
 Paste the **same secret** into both connectors: open the connector, then **Edit > Security > Client secret**, paste, **Update connector**.

@@ -1,0 +1,88 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "shared_agent365chat": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "__CONNECTION_REFERENCE__"
+        },
+        "api": {
+          "name": "__CHAT_API_NAME__",
+          "logicalName": "__CHAT_LOGICAL_NAME__"
+        }
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        },
+        "$authentication": {
+          "defaultValue": {},
+          "type": "SecureObject"
+        }
+      },
+      "triggers": {
+        "manual": {
+          "type": "Request",
+          "kind": "Button",
+          "inputs": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "title": "Question",
+                  "type": "string",
+                  "x-ms-dynamically-added": true,
+                  "description": "What do you want to ask Microsoft 365 Copilot?",
+                  "x-ms-content-hint": "TEXT"
+                },
+                "text_1": {
+                  "title": "Instructions",
+                  "type": "string",
+                  "x-ms-dynamically-added": true,
+                  "description": "Optional. How Copilot should answer, e.g. Answer in three bullet points.",
+                  "x-ms-content-hint": "TEXT"
+                }
+              },
+              "required": [
+                "text"
+              ]
+            }
+          }
+        }
+      },
+      "actions": {
+        "Ask_Copilot": {
+          "runAfter": {},
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_agent365chat",
+              "operationId": "AskCopilot",
+              "apiId": "/providers/Microsoft.PowerApps/apis/__CHAT_API_NAME__"
+            },
+            "parameters": {
+              "body/prompt": "@triggerBody()['text']",
+              "body/instructions": "@{triggerBody()?['text_1']}"
+            },
+            "authentication": "@parameters('$authentication')"
+          }
+        },
+        "Answer": {
+          "runAfter": {
+            "Ask_Copilot": [
+              "Succeeded"
+            ]
+          },
+          "type": "Compose",
+          "inputs": "@body('Ask_Copilot')?['answer']"
+        }
+      }
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}

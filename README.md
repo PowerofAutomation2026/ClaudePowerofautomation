@@ -7,7 +7,25 @@ transfer ownership of selected items, or everything, to a new owner.
 **No Azure app registration.** It runs on the signed-in admin's own connector connections:
 Power Apps for Admins, Power Platform for Admins, Power Automate Management (+ optional Power Automate for Admins), Office 365 Users.
 
-> **New: three custom connectors for Microsoft 365 Copilot / Agent Builder agents**, deployed together by `DeployAgent365Connector.cmd`.
+> ## Agent 365 connectors: quick start (credit-free test package)
+> 1. **Extract** `Agent365-Connectors-FIXED.zip` to a folder (right-click > Extract All).
+> 2. **Double-click `DeployAgent365Connector.cmd`** (Windows; sign in as a Global Administrator when the browser opens).
+> 3. **Paste the environment ID** and press Enter. That is the only question. (Find it at make.powerautomate.com > gear icon >
+>    *Session details* > *Environment ID*, or just press Enter to choose from a list after sign-in.)
+> 4. **Paste the client secret** (the script put it on your clipboard and opened the *Custom connectors* page): for
+>    **Agent 365 Admin** and for **Agent 365 Chat**: *Edit > 2. Security > Client secret* > paste > *Update connector*.
+> 5. **Set the connection reference:** *Solutions > Agent 365 Admin > Connection references > Agent 365 Chat > Edit >
+>    + New connection > Create* (sign in with a user who has a Microsoft 365 Copilot licence) > pick it > *Save*.
+> 6. **Turn on and test a flow:** *Solutions > Agent 365 Admin > Cloud flows > Agent 365 - Test Ask Copilot > Turn on >
+>    Edit > Test > Manually > Test* > type a Question > *Run flow*. The answer is in the last step, **Answer**.
+>
+> What you get: the connectors **Agent 365 Admin** and **Agent 365 Chat** (neither uses Copilot Credits) and two sample
+> flows, *Agent 365 - Test Ask Copilot* and *Agent 365 - Test Ask agent by name or ID*, all in the solution **Agent 365 Admin**.
+> The credit-billed **Agent 365 Ask** connector is **not** installed unless you add `-IncludeAskConnector`.
+> Running it again is safe: it updates what exists and leaves your flows alone. More switches:
+> [connectors/Agent365Admin/README.md](connectors/Agent365Admin/README.md#deploy-zero-touch).
+>
+> **Three custom connectors for Microsoft 365 Copilot / Agent Builder agents**, deployed by `DeployAgent365Connector.cmd`.
 > * **[Agent 365 Admin](connectors/Agent365Admin/README.md)** (credit-free; needs an **Agent 365** licence in the tenant): list, inspect, block,
 >   unblock and reassign the owner of agents from Power Automate and Power Apps.
 > * **[Agent 365 Chat](connectors/Agent365Chat/README.md)** (credit-free; needs only **Microsoft 365 Copilot + Power Automate Premium**): **call an
@@ -18,7 +36,7 @@ Power Apps for Admins, Power Platform for Admins, Power Automate Management (+ o
 >   Copilot usage reports. See its README for the full action table and three beginner flows.
 > * **[Agent 365 Ask](connectors/Agent365Ask/README.md)** (uses Copilot Credits): send a prompt to an Agent Builder agent, or to
 >   Microsoft 365 Copilot, and get the answer back in your flow. Needs a usage-based billing plan with the calling users assigned to it.
->   The README has a step-by-step example flow. Use `-SkipAskConnector` to install only the credit-free connectors.
+>   The README has a step-by-step example flow. **Opt-in:** it is only installed with `-IncludeAskConnector`.
 >
 > **Which licence for what:** Microsoft 365 Copilot + Power Automate Premium are enough for **Agent 365 Chat** with an Agent
 > library list (`-AgentLibrarySiteUrl <SharePoint site>` creates the list or prints the steps). **Agent 365** is needed only
@@ -87,6 +105,9 @@ connection references re-pointed after transfer.
   `DeployAgent365Connector.cmd -EnvironmentId <guid>` again. One run re-creates the solution if needed, updates the connectors
   that exist, creates the missing ones and registers every redirect URL. A connector's ID is only reported once it is really in the
   environment; a failed one is listed in red with what `pac` answered, and no duplicate is ever created.
+* **Agent 365 connectors: "The sample flows could not be imported"** → the connectors are deployed all the same. Run the script
+  again (it retries only the import), or build the test flow by hand:
+  [connectors/Agent365Chat/README.md](connectors/Agent365Chat/README.md#sample-flows-installed-by-the-deploy-script).
 * **"Connector operation … not found"** → open 🩺 Diagnostics, click *Copy diagnostics*; each connector's real operations are listed.
   Re-run the deploy script to add the missing connector, then redeploy.
 * Re-running the script on an existing folder reuses `power.config.json` (same app, updated in place). Extract new versions *over* the old folder.

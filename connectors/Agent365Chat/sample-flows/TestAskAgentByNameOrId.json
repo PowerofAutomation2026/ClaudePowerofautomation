@@ -1,0 +1,105 @@
+{
+  "properties": {
+    "connectionReferences": {
+      "shared_agent365chat": {
+        "runtimeSource": "embedded",
+        "connection": {
+          "connectionReferenceLogicalName": "__CONNECTION_REFERENCE__"
+        },
+        "api": {
+          "name": "__CHAT_API_NAME__",
+          "logicalName": "__CHAT_LOGICAL_NAME__"
+        }
+      }
+    },
+    "definition": {
+      "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+      "contentVersion": "1.0.0.0",
+      "parameters": {
+        "$connections": {
+          "defaultValue": {},
+          "type": "Object"
+        },
+        "$authentication": {
+          "defaultValue": {},
+          "type": "SecureObject"
+        }
+      },
+      "triggers": {
+        "manual": {
+          "type": "Request",
+          "kind": "Button",
+          "inputs": {
+            "schema": {
+              "type": "object",
+              "properties": {
+                "text": {
+                  "title": "Agent",
+                  "type": "string",
+                  "x-ms-dynamically-added": true,
+                  "description": "The agent's name (e.g. HR Policy) or its ID.",
+                  "x-ms-content-hint": "TEXT"
+                },
+                "text_1": {
+                  "title": "Question",
+                  "type": "string",
+                  "x-ms-dynamically-added": true,
+                  "description": "Your question for the agent.",
+                  "x-ms-content-hint": "TEXT"
+                },
+                "text_2": {
+                  "title": "SiteUrl",
+                  "type": "string",
+                  "x-ms-dynamically-added": true,
+                  "description": "Optional. SharePoint site that holds your Agent library list, e.g. https://contoso.sharepoint.com/sites/AI. Leave empty to read the agent from the Copilot admin catalog (needs Agent 365).",
+                  "x-ms-content-hint": "TEXT"
+                },
+                "text_3": {
+                  "title": "ListName",
+                  "type": "string",
+                  "x-ms-dynamically-added": true,
+                  "description": "Optional. Name of the Agent library list. Leave empty for: Agent Library.",
+                  "x-ms-content-hint": "TEXT"
+                }
+              },
+              "required": [
+                "text",
+                "text_1"
+              ]
+            }
+          }
+        }
+      },
+      "actions": {
+        "Ask_agent_by_name_or_ID": {
+          "runAfter": {},
+          "type": "OpenApiConnection",
+          "inputs": {
+            "host": {
+              "connectionName": "shared_agent365chat",
+              "operationId": "AskAgentById",
+              "apiId": "/providers/Microsoft.PowerApps/apis/__CHAT_API_NAME__"
+            },
+            "parameters": {
+              "body/agentId": "@triggerBody()['text']",
+              "body/prompt": "@triggerBody()['text_1']",
+              "body/siteUrl": "@{triggerBody()?['text_2']}",
+              "body/listName": "@{coalesce(triggerBody()?['text_3'], 'Agent Library')}"
+            },
+            "authentication": "@parameters('$authentication')"
+          }
+        },
+        "Answer": {
+          "runAfter": {
+            "Ask_agent_by_name_or_ID": [
+              "Succeeded"
+            ]
+          },
+          "type": "Compose",
+          "inputs": "@body('Ask_agent_by_name_or_ID')?['answer']"
+        }
+      }
+    }
+  },
+  "schemaVersion": "1.0.0.0"
+}

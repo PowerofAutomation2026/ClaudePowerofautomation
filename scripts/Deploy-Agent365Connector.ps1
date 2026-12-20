@@ -1,7 +1,8 @@
 <#
 .SYNOPSIS
-  Zero-touch deploy of the "Agent 365 Admin" and "Agent 365 Chat" (both credit-free) and "Agent 365 Ask"
-  (uses Copilot Credits) custom connectors into one Power Platform solution.
+  Zero-touch deploy of the "Agent 365 Admin" and "Agent 365 Chat" custom connectors (both credit-free) plus two ready-made
+  test flows into one Power Platform solution. Run it with no arguments: the only question is the environment ID.
+  "Agent 365 Ask" (uses Copilot Credits) is left out unless you add -IncludeAskConnector.
 
 .DESCRIPTION
   Agent 365 Admin - manage Microsoft 365 Copilot agents (Agent Builder / shared / custom / Microsoft) from
@@ -19,14 +20,14 @@
 
   Agent 365 Ask - send a prompt to an Agent Builder agent (or to Microsoft 365 Copilot) and get the answer back.
   Uses the Work IQ A2A API (workiq.svc.cloud.microsoft). Every Ask action IS billed in Copilot Credits: the tenant needs a
-  usage-based billing plan and each calling user must be assigned to it. Use -SkipAskConnector for a credit-free install.
+  usage-based billing plan and each calling user must be assigned to it. NOT deployed by default: add -IncludeAskConnector.
 
   What the script does:
     1. Installs missing prerequisites (Azure CLI, Power Platform CLI) with winget / dotnet.
     2. Signs in to Azure CLI (Entra) and pac (Power Platform).
     3. Creates or reuses the Entra app registration "Agent 365 Admin Connector" with delegated Graph permissions
-       CopilotPackages.ReadWrite.All, CopilotPackages.Read.All, User.ReadBasic.All, offline_access, plus (unless
-       -SkipAskConnector) the Work IQ service principal and the delegated Work IQ permission WorkIQAgent.Ask,
+       CopilotPackages.ReadWrite.All, CopilotPackages.Read.All, User.ReadBasic.All, offline_access, plus (only with
+       -IncludeAskConnector) the Work IQ service principal and the delegated Work IQ permission WorkIQAgent.Ask,
        and grants admin consent.
     4. Creates or reuses the unmanaged solution "Agent365Admin" in the target environment.
     5. Creates the custom connectors in that solution, or updates them in place on re-runs (a connector that is still
@@ -37,8 +38,13 @@
        it to the Entra app's redirect URIs. Without it, creating a connection fails with AADSTS50011.
     7. Puts the client secret on the clipboard and opens the connector page. pac cannot store OAuth client secrets,
        so you paste it once per connector: Edit > Security > Client secret > Update connector (same secret for both).
+    8. Imports two sample cloud flows into the same solution, wired to the 'Agent 365 Chat' connector through the connection
+       reference "Agent 365 Chat":  "Agent 365 - Test Ask Copilot"  and  "Agent 365 - Test Ask agent by name or ID".
+       They arrive turned off. You pick a connection for the connection reference once, turn a flow on and press Test.
+       Best effort: if the import fails, the connectors are still deployed and the manual build steps are in
+       connectors\Agent365Chat\README.md. Re-runs leave existing sample flows alone (see -ReinstallSampleFlows).
 
-.PARAMETER EnvironmentId     Target environment GUID (needs Dataverse). Prompted if omitted.
+.PARAMETER EnvironmentId     Target environment ID: a GUID, or Default-<GUID> (needs Dataverse). Asked for if omitted - the only question.
 .PARAMETER AppDisplayName    Entra app registration name.
 .PARAMETER ConnectorId       Existing 'Agent 365 Admin' connector ID to update (overrides the saved one).
 .PARAMETER AskConnectorId    Existing 'Agent 365 Ask' connector ID to update (overrides the saved one).
@@ -51,7 +57,11 @@
                              If the list cannot be created for you, the exact manual steps are printed; the deploy never fails on it.
 .PARAMETER AgentLibraryListName Name of that list (default: Agent Library).
 .PARAMETER RotateSecret      Create a new client secret even if the connectors already exist.
-.PARAMETER SkipAskConnector  Credit-free install: deploy only "Agent 365 Admin"; no Work IQ permission, no Ask connector.
+.PARAMETER IncludeAskConnector  Also deploy "Agent 365 Ask" (Work IQ; every call is billed in Copilot Credits) and its Work IQ permission.
+.PARAMETER SkipAskConnector  No longer needed: leaving out "Agent 365 Ask" is the default. Still accepted so old commands keep working.
+.PARAMETER SkipSampleFlows   Do not import the two sample flows.
+.PARAMETER ReinstallSampleFlows  Import the sample flows again even if they are already there (overwrites your changes to them;
+                             you may have to turn them on again).
 .PARAMETER SkipPrereqInstall Don't install Azure CLI / pac automatically.
 
 .NOTES
@@ -71,7 +81,10 @@ param(
   [string]$AgentLibrarySiteUrl,
   [string]$AgentLibraryListName = 'Agent Library',
   [switch]$RotateSecret,
+  [switch]$IncludeAskConnector,
   [switch]$SkipAskConnector,
+  [switch]$SkipSampleFlows,
+  [switch]$ReinstallSampleFlows,
   [switch]$SkipPrereqInstall
 )
 
@@ -85,6 +98,19 @@ $askConnectorTitle = 'Agent 365 Ask'
 $chatConnectorDir   = Join-Path (Join-Path $root 'connectors') 'Agent365Chat'
 $chatConnectorTitle = 'Agent 365 Chat'
 $utf8NoBom    = New-Object System.Text.UTF8Encoding($false)
+# 'Agent 365 Ask' uses Copilot Credits, so it is opt-in. -SkipAskConnector is the old switch for what is now the default.
+if ($IncludeAskConnector -and $SkipAskConnector) { throw 'Use either -IncludeAskConnector or -SkipAskConnector, not both.' }
+$skipAsk = -not $IncludeAskConnector
+# Sample flows (imported into the solution after the connectors exist). Fixed IDs, so a re-run finds the same two flows.
+$sampleFlowDir = Join-Path $chatConnectorDir 'sample-flows'
+$sampleFlows = @(
+  @{ Id = '651493fa-3ab2-4b8c-b65c-2a593a02dfb5'; Name = 'Agent 365 - Test Ask Copilot';              File = 'TestAskCopilot.json'
+     Description = 'Asks Microsoft 365 Copilot a question through the Agent 365 Chat connector (no Copilot Credits) and shows the answer.' },
+  @{ Id = '2f83e680-2440-4c0c-a4eb-3f78a965b650'; Name = 'Agent 365 - Test Ask agent by name or ID'; File = 'TestAskAgentByNameOrId.json'
+     Description = 'Asks one of your agents, by name or ID, through the Agent 365 Chat connector (no Copilot Credits) and shows the answer.' }
+)
+$sampleConnRefName = 'agent365chat'   # connection reference logical name: <publisher prefix>_agent365chat
+$EnvIdRx = '^(Default-)?[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$'
 
 # Microsoft Graph and the delegated permission ids the connector needs
 $GraphAppId = '00000003-0000-0000-c000-000000000000'
@@ -177,8 +203,42 @@ function Rest-Send {
 function Write-Json($path, $obj) { [System.IO.File]::WriteAllText($path, ($obj | ConvertTo-Json -Depth 50), $utf8NoBom) }
 
 if (-not (Test-Path (Join-Path $connectorDir 'apiDefinition.swagger.json'))) { throw "Connector files not found in $connectorDir" }
-if (-not $SkipAskConnector -and -not (Test-Path (Join-Path $askConnectorDir 'apiDefinition.swagger.json'))) {
-  throw "Connector files not found in $askConnectorDir (use -SkipAskConnector to deploy only '$connectorTitle')"
+
+# ---------- 0. the one question: which environment ----------
+function Read-EnvironmentId {
+  # Asks until the answer is an environment ID. With -AllowEmpty, an empty answer is returned as '' (= show me the list).
+  param([string]$Prompt, [switch]$AllowEmpty)
+  for ($i = 1; $i -le 5; $i++) {
+    $v = Read-Host $Prompt
+    if ($null -eq $v) { $v = '' }
+    $v = "$v".Trim().Trim('"').Trim("'").Trim()
+    if ($v -match '/environments/((Default-)?[0-9a-fA-F-]{36})') { $v = $Matches[1] }   # a pasted maker-portal address works too
+    if ($v -match $EnvIdRx) { return $v }
+    if (-not $v -and $AllowEmpty) { return '' }
+    if ($v) { Write-Host "    '$v' is not an environment ID. It looks like 1a2b3c4d-1111-2222-3333-1234567890ab (or Default-1a2b3c4d-...)." -ForegroundColor Yellow }
+    else    { Write-Host '    Nothing entered.' -ForegroundColor Yellow }
+  }
+  throw 'No valid environment ID was entered. Run the script again when you have it.'
+}
+if ($EnvironmentId) {
+  $EnvironmentId = $EnvironmentId.Trim()
+  if ($EnvironmentId -notmatch $EnvIdRx) { throw "'$EnvironmentId' is not a valid environment ID (a GUID, or Default-<GUID>)." }
+} else {
+  Write-Host ''
+  Write-Host ' Agent 365 connectors - zero-touch deploy' -ForegroundColor Cyan
+  Write-Host ' The only thing to enter is the ID of the Power Platform environment to deploy to.'
+  Write-Host ' Where to find it: https://make.powerautomate.com > pick the environment (top right) > gear icon > Session details'
+  Write-Host ' > Environment ID. It is also in the address bar: make.powerautomate.com/environments/<ENVIRONMENT ID>/...'
+  Write-Host ' (Do not have it? Just press Enter: you sign in first and then choose from the list of your environments.)'
+  Write-Host ''
+  $EnvironmentId = Read-EnvironmentId -Prompt 'Environment ID' -AllowEmpty
+  if ($EnvironmentId) {
+    Write-Host ''
+    Write-Host ' Thank you. Nothing else to type: sign in when a browser window opens (use a Global Administrator).' -ForegroundColor Green
+  }
+}
+if (-not $skipAsk -and -not (Test-Path (Join-Path $askConnectorDir 'apiDefinition.swagger.json'))) {
+  throw "Connector files not found in $askConnectorDir (leave out -IncludeAskConnector to deploy without it)"
 }
 
 if (-not $SkipChatConnector -and -not (Test-Path (Join-Path $chatConnectorDir 'apiDefinition.swagger.json'))) {
@@ -229,10 +289,8 @@ else { Ok 'Existing pac profile found' }
 Step 'Choosing target environment'
 if (-not $EnvironmentId) {
   Write-Host (Try-Native pac @('env','list'))
-  $EnvironmentId = Read-Host 'Enter the Environment ID (GUID) to deploy to'
+  $EnvironmentId = Read-EnvironmentId -Prompt 'Environment ID (copy it from the list above)'
 }
-$EnvironmentId = $EnvironmentId.Trim()
-if ($EnvironmentId -notmatch '^(Default-)?[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$') { throw "'$EnvironmentId' is not a valid environment ID (a GUID, or Default-<GUID>)." }
 Run pac @('env','select','--environment',$EnvironmentId) | Out-Null
 Ok "Target: $EnvironmentId"
 $stateDir  = Join-Path (Join-Path $root '.deploy-state') $EnvironmentId
@@ -277,7 +335,7 @@ Run az (@('ad','app','permission','add','--id',$ClientId,'--api',$GraphAppId,'--
 Ok ("Delegated Graph permissions: " + ($GraphScopes.Keys -join ', '))
 
 $workIqReady = $false
-if (-not $SkipAskConnector) {
+if (-not $skipAsk) {
   # The tenant needs the Work IQ service principal before an app can ask for its permission.
   $null = Try-Native az @('ad','sp','show','--id',$WorkIqAppId,'-o','json')
   if ($LASTEXITCODE -eq 0) { $workIqReady = $true; Ok 'Work IQ service principal present' }
@@ -545,7 +603,7 @@ foreach ($pair in @(@('ConnectorId',$ConnectorId), @('AskConnectorId',$AskConnec
 # One entry per connector to deploy, in order: Admin, Chat, Ask.
 $connectors = @(@{ Key = 'admin'; Dir = $connectorDir; Title = $connectorTitle; Saved = $savedId; Explicit = $ConnectorId; Switch = 'ConnectorId' })
 if (-not $SkipChatConnector) { $connectors += @{ Key = 'chat'; Dir = $chatConnectorDir; Title = $chatConnectorTitle; Saved = $savedChatId; Explicit = $ChatConnectorId; Switch = 'ChatConnectorId' } }
-if (-not $SkipAskConnector)  { $connectors += @{ Key = 'ask';  Dir = $askConnectorDir;  Title = $askConnectorTitle;  Saved = $savedAskId;  Explicit = $AskConnectorId;  Switch = 'AskConnectorId' } }
+if (-not $skipAsk)  { $connectors += @{ Key = 'ask';  Dir = $askConnectorDir;  Title = $askConnectorTitle;  Saved = $savedAskId;  Explicit = $AskConnectorId;  Switch = 'AskConnectorId' } }
 foreach ($c in $connectors) {
   $fromState = -not $c.Explicit
   $tryId = $(if ($c.Explicit) { $c.Explicit.Trim() } else { $c.Saved })
@@ -673,6 +731,147 @@ if ($AgentLibrarySiteUrl) {
   }
 }
 
+# ---------- 7c. sample flows (best effort; never fails the deploy) ----------
+# Two cloud flows + one connection reference for 'Agent 365 Chat', packed as an unmanaged solution with the SAME unique name
+# and imported. Importing an unmanaged solution only adds or updates the components in the file; it never removes components
+# the solution already has, so the connectors stay in it. The connector itself is not in the file: the connection reference
+# points at the connector that is already in the environment (by its internal name and its Dataverse ID).
+function Xml-Esc([string]$t) { return [System.Security.SecurityElement]::Escape($t) }
+function Install-SampleFlows {
+  # Returns @{ Status = 'installed' | 'present' | 'failed'; Why; ConnRef; Connector }
+  param([string]$ChatId, [string]$PreviousConnector)
+  $internal = $null; $logical = $null
+  for ($i = 1; $i -le $RedirectLookupTries -and -not $internal; $i++) {
+    $row = Get-ConnectorRow $ChatId
+    if (-not $row.Read) { break }
+    if ($row.Row -and $row.Row.connectorinternalid) { $internal = [string]$row.Row.connectorinternalid; $logical = [string]$row.Row.name }
+    elseif ($i -lt $RedirectLookupTries) { Start-Sleep -Seconds $RedirectLookupWaitSeconds }
+  }
+  if (-not $internal) { return @{ Status = 'failed'; Why = "the internal name of '$chatConnectorTitle' could not be read from Dataverse" } }
+  foreach ($f in $sampleFlows) { if (-not (Test-Path (Join-Path $sampleFlowDir $f.File))) { return @{ Status = 'failed'; Why = "the flow template $($f.File) is missing from $sampleFlowDir" } } }
+
+  # The solution as it is in the environment: its publisher (the import must name the same one) and version.
+  $pubName = 'PowerOfAutomation'; $pubPrefix = 'poa'; $pubOption = $null; $version = '1.0'; $friendly = 'Agent 365 Admin'
+  $sol = Rest-Get "$orgUrl/api/data/v9.2/solutions" $orgUrl @('$select=friendlyname,version', "`$filter=uniquename eq '$solutionName'", '$expand=publisherid($select=uniquename,customizationprefix,customizationoptionvalueprefix)')
+  if ($sol -and $sol.PSObject.Properties['value']) {
+    $sr = @($sol.value) | Where-Object { $_ } | Select-Object -First 1
+    if ($sr) {
+      if ("$($sr.version)" -match '^\d+(\.\d+){1,3}$') { $version = "$($sr.version)" }
+      if ($sr.friendlyname) { $friendly = "$($sr.friendlyname)" }
+      $pb = $(if ($sr.PSObject.Properties['publisherid']) { $sr.publisherid } else { $null })
+      if ($pb -and "$($pb.uniquename)" -match '^[A-Za-z_][A-Za-z0-9_]*$' -and "$($pb.customizationprefix)" -match '^[A-Za-z][A-Za-z0-9]{1,7}$') {
+        $pubName = "$($pb.uniquename)"; $pubPrefix = "$($pb.customizationprefix)"
+        if ("$($pb.customizationoptionvalueprefix)" -match '^\d{5}$') { $pubOption = "$($pb.customizationoptionvalueprefix)" }
+      }
+    }
+  }
+  $connRef = "${pubPrefix}_$sampleConnRefName"
+
+  # Already there? Then leave them alone: the user may have turned them on or changed them.
+  $ids = @($sampleFlows | ForEach-Object { $_.Id })
+  $wf = Rest-Get "$orgUrl/api/data/v9.2/workflows" $orgUrl @('$select=workflowid,name,statecode', ('$filter=' + (($ids | ForEach-Object { "workflowid eq $_" }) -join ' or ')))
+  $readable = [bool]($wf -and $wf.PSObject.Properties['value'])
+  $present = $(if ($readable) { @(@($wf.value) | Where-Object { $_ -and $_.workflowid }).Count -eq $ids.Count } else { [bool]$PreviousConnector })
+  if ($present -and -not $ReinstallSampleFlows -and (-not $PreviousConnector -or $PreviousConnector -eq $internal)) {
+    return @{ Status = 'present'; ConnRef = $connRef; Connector = $internal }
+  }
+
+  $work = Join-Path ([IO.Path]::GetTempPath()) ("a365s-" + [guid]::NewGuid().ToString('N'))
+  try {
+    $solDir = Join-Path $work $solutionName
+    New-Item -ItemType Directory -Force -Path $solDir | Out-Null
+    Push-Location $solDir
+    try { Run pac @('solution','init','--publisher-name',$pubName,'--publisher-prefix',$pubPrefix) | Out-Null } finally { Pop-Location }
+    $src = Join-Path $solDir 'src'
+    $other = Join-Path $src 'Other'
+
+    # Solution.xml: same solution, same publisher, the two flows as root components (a connection reference is not one).
+    $solXmlPath = Join-Path $other 'Solution.xml'
+    $x = [System.IO.File]::ReadAllText($solXmlPath)
+    $x = [regex]::Replace($x, '(<LocalizedName description=")[^"]*(" languagecode="1033")', ('${1}' + (Xml-Esc $friendly).Replace('$','$$') + '${2}'), 1)
+    $x = [regex]::Replace($x, '<Version>[^<]*</Version>', "<Version>$version</Version>", 1)
+    if ($pubOption) { $x = [regex]::Replace($x, '<CustomizationOptionValuePrefix>[^<]*</CustomizationOptionValuePrefix>', "<CustomizationOptionValuePrefix>$pubOption</CustomizationOptionValuePrefix>", 1) }
+    $roots = ($sampleFlows | ForEach-Object { "      <RootComponent type=`"29`" id=`"{$($_.Id)}`" behavior=`"0`" />" }) -join "`r`n"
+    if ($x -notmatch '<RootComponents\s*/>') { throw 'unexpected Solution.xml from pac solution init' }
+    $x = [regex]::Replace($x, '<RootComponents\s*/>', "<RootComponents>`r`n$roots`r`n    </RootComponents>", 1)
+    [System.IO.File]::WriteAllText($solXmlPath, $x, $utf8NoBom)
+
+    # Customizations.xml: the connection reference for the custom connector (internal name + Dataverse ID of the connector).
+    $custPath = Join-Path $other 'Customizations.xml'
+    $c = [System.IO.File]::ReadAllText($custPath)
+    $cr = @(
+      '  <connectionreferences>',
+      "    <connectionreference connectionreferencelogicalname=`"$connRef`">",
+      "      <connectionreferencedisplayname>$(Xml-Esc $chatConnectorTitle)</connectionreferencedisplayname>",
+      "      <connectorid>/providers/Microsoft.PowerApps/apis/$(Xml-Esc $internal)</connectorid>",
+      '      <customconnectorid>',
+      "        <connectorid>$($ChatId.ToLowerInvariant())</connectorid>",
+      '      </customconnectorid>',
+      "      <description>Connection the sample flows use for the $(Xml-Esc $chatConnectorTitle) custom connector</description>",
+      '      <iscustomizable>1</iscustomizable>',
+      '      <statecode>0</statecode>',
+      '      <statuscode>1</statuscode>',
+      '    </connectionreference>',
+      '  </connectionreferences>'
+    ) -join "`r`n"
+    if ($c -notmatch '(?m)^\s*<Languages>') { throw 'unexpected Customizations.xml from pac solution init' }
+    $c = ([regex]'(?m)^(\s*)<Languages>').Replace($c, ($cr.Replace('$','$$') + "`r`n" + '${1}<Languages>'), 1)
+    [System.IO.File]::WriteAllText($custPath, $c, $utf8NoBom)
+
+    # Workflows\<name>-<ID>.json (the flow) and .json.data.xml (its Dataverse row; imported turned off: StateCode 0).
+    $wfDir = Join-Path $src 'Workflows'
+    New-Item -ItemType Directory -Force -Path $wfDir | Out-Null
+    foreach ($f in $sampleFlows) {
+      $json = [System.IO.File]::ReadAllText((Join-Path $sampleFlowDir $f.File))
+      if ($logical) { $json = $json.Replace('__CHAT_LOGICAL_NAME__', $logical) }
+      else { $json = [regex]::Replace($json, ',\s*"logicalName":\s*"__CHAT_LOGICAL_NAME__"', '') }
+      $json = $json.Replace('__CHAT_API_NAME__', $internal).Replace('__CONNECTION_REFERENCE__', $connRef)
+      $fileName = (($f.Name -replace '[^A-Za-z0-9]', '') + '-' + $f.Id.ToUpperInvariant() + '.json')
+      [System.IO.File]::WriteAllText((Join-Path $wfDir $fileName), $json, $utf8NoBom)
+      $dx = @(
+        '<?xml version="1.0" encoding="utf-8"?>',
+        "<Workflow WorkflowId=`"{$($f.Id)}`" Name=`"$(Xml-Esc $f.Name)`" Description=`"$(Xml-Esc $f.Description)`" xmlns:xsi=`"http://www.w3.org/2001/XMLSchema-instance`">",
+        "  <JsonFileName>/Workflows/$fileName</JsonFileName>",
+        '  <Type>1</Type>', '  <Subprocess>0</Subprocess>', '  <Category>5</Category>', '  <Mode>0</Mode>', '  <Scope>4</Scope>', '  <OnDemand>0</OnDemand>',
+        '  <TriggerOnCreate>0</TriggerOnCreate>', '  <TriggerOnDelete>0</TriggerOnDelete>', '  <AsyncAutodelete>0</AsyncAutodelete>',
+        '  <SyncWorkflowLogOnFailure>0</SyncWorkflowLogOnFailure>', '  <StateCode>0</StateCode>', '  <StatusCode>1</StatusCode>', '  <RunAs>1</RunAs>',
+        '  <IsTransacted>1</IsTransacted>', '  <IntroducedVersion>1.0</IntroducedVersion>', '  <IsCustomizable>1</IsCustomizable>',
+        '  <IsCustomProcessingStepAllowedForOtherPublishers>1</IsCustomProcessingStepAllowedForOtherPublishers>', '  <PrimaryEntity>none</PrimaryEntity>',
+        '  <LocalizedNames>', "    <LocalizedName languagecode=`"1033`" description=`"$(Xml-Esc $f.Name)`" />", '  </LocalizedNames>',
+        '  <Descriptions>', "    <Description languagecode=`"1033`" description=`"$(Xml-Esc $f.Description)`" />", '  </Descriptions>',
+        '</Workflow>'
+      ) -join "`r`n"
+      [System.IO.File]::WriteAllText((Join-Path $wfDir "$fileName.data.xml"), $dx, $utf8NoBom)
+    }
+
+    $zip = Join-Path $work "$solutionName-samples.zip"
+    Run pac @('solution','pack','--folder',$src,'--zipfile',$zip,'--packagetype','Unmanaged') | Out-Null
+    Run pac @('solution','import','--path',$zip,'--environment',$EnvironmentId) | Out-Null
+    return @{ Status = 'installed'; ConnRef = $connRef; Connector = $internal }
+  } catch {
+    return @{ Status = 'failed'; Why = (("$($_.Exception.Message)" -replace "^'pac solution (\w+) .*' failed", "'pac solution `$1' failed") + ' (what pac said is just above)'); ConnRef = $connRef; Connector = $internal }
+  } finally { Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
+$samples = $null
+$prevSampleConnector = $(if ($state -and $state.PSObject.Properties['sampleFlowsConnector']) { [string]$state.sampleFlowsConnector } else { $null })
+$chatLive = @($live | Where-Object { $_.Key -eq 'chat' -and $_.Id }) | Select-Object -First 1
+if (-not $SkipSampleFlows -and $chatLive) {
+  Step 'Sample flows'
+  try { $samples = Install-SampleFlows -ChatId $chatLive.Id -PreviousConnector $prevSampleConnector }
+  catch { $samples = @{ Status = 'failed'; Why = "$($_.Exception.Message)" } }
+  if ($samples.Status -eq 'installed') {
+    Ok ("Imported into solution '$solutionName' (turned off): " + (@($sampleFlows | ForEach-Object { "'$($_.Name)'" }) -join ' and '))
+    $prevSampleConnector = $samples.Connector
+  } elseif ($samples.Status -eq 'present') {
+    Ok 'The sample flows are already in the solution - left as they are (-ReinstallSampleFlows imports them again).'
+    $prevSampleConnector = $samples.Connector
+  } else {
+    Warn "The sample flows could not be imported: $($samples.Why)"
+    Warn 'The connectors are deployed all the same. Build the test flow by hand in 2 minutes: the steps are at the end of this output.'
+  }
+}
+
 # ---------- 8. client secret (the one paste) ----------
 $secret = $null
 if ($live.Count -gt 0 -and ($isNew -or $RotateSecret -or -not ($state -and $state.secretSet))) {
@@ -683,7 +882,7 @@ if ($live.Count -gt 0 -and ($isNew -or $RotateSecret -or -not ($state -and $stat
   Ok 'New client secret created (valid 2 years)'
 }
 
-Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; chatConnectorId = $chatConnectorId; redirectUris = @($appRedirectUris); clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; secretSet = [bool]($secret -or ($state -and $state.secretSet)); deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
+Write-Json $statePath ([ordered]@{ connectorId = $connectorId; askConnectorId = $askConnectorId; chatConnectorId = $chatConnectorId; redirectUris = @($appRedirectUris); clientId = $ClientId; tenantId = $TenantId; solution = $solutionName; sampleFlowsConnector = $prevSampleConnector; secretSet = [bool]($secret -or ($state -and $state.secretSet)); deployedUtc = (Get-Date).ToUniversalTime().ToString('o') })
 
 $portal = "https://make.powerautomate.com/environments/$EnvironmentId/connections/custom"
 $deployed = @($live | ForEach-Object { $_.Title })
@@ -714,6 +913,32 @@ if ($secret) {
   Write-Host '  Client secret unchanged (use -RotateSecret to issue a new one).'
   Write-Host '  If connections fail with invalid_client after this update, re-run with -RotateSecret and paste the new secret.' -ForegroundColor Yellow
 }
+if (-not $IncludeAskConnector -and $savedAskId) {
+  Write-Host "  '$askConnectorTitle' (from an earlier run) was left as it is. Add -IncludeAskConnector to update it."
+}
+$solutionsUrl = "https://make.powerautomate.com/environments/$EnvironmentId/solutions"
+if ($samples -and $samples.Status -ne 'failed') {
+  Write-Host ''
+  Write-Host $(if ($samples.Status -eq 'installed') { ' TEST IT - two sample flows are in the solution, turned off:' } else { ' TEST IT - the two sample flows are in the solution (skip the steps you already did):' }) -ForegroundColor Yellow
+  foreach ($f in $sampleFlows) { Write-Host "     - $($f.Name)" }
+  Write-Host '   (the client secret has to be pasted into the connectors first)' 
+  Write-Host "   a. Open $solutionsUrl  >  Agent 365 Admin"
+  Write-Host "   b. Left side: Connection references  >  '$chatConnectorTitle'  >  Edit  >  Connection: + New connection  >  Create  >"
+  Write-Host '      sign in (a user with a Microsoft 365 Copilot licence)  >  back on the Edit panel pick that connection (Refresh if needed)  >  Save.'
+  Write-Host "   c. Left side: Cloud flows  >  '$($sampleFlows[0].Name)'  >  Turn on  (top bar)."
+  Write-Host '   d. Edit  >  Test  >  Manually  >  Test  >  type a Question  >  Run flow  >  Done. The answer is in the output of the last step, "Answer".'
+  Write-Host "   e. Same for '$($sampleFlows[1].Name)': Agent = the agent's name, Question, SiteUrl = your Agent library site."
+} elseif ($samples) {
+  Write-Host ''
+  Write-Host ' TEST FLOW - build it by hand (the sample flows could not be imported):' -ForegroundColor Yellow
+  Write-Host "   Reason: $($samples.Why)"
+  Write-Host '   1. https://make.powerautomate.com  >  + Create  >  Instant cloud flow  >  name: Agent 365 - Test Ask Copilot  >'
+  Write-Host '      Manually trigger a flow  >  Create.'
+  Write-Host '   2. Click the trigger  >  + Add an input  >  Text  >  name it Question.'
+  Write-Host "   3. + New step  >  Custom  >  $chatConnectorTitle  >  Ask Copilot  >  Prompt = Question (from Dynamic content)."
+  Write-Host '   4. + New step  >  Compose  >  Inputs = Answer (from Dynamic content).   5. Save  >  Test  >  Manually  >  Run flow.'
+  Write-Host '   Full steps for both flows: connectors\Agent365Chat\README.md, "Sample flows". Or run this script again later: it retries the import.'
+}
 if ($notProvisioned.Count -gt 0) {
   Write-Host ''
   Write-Host (" CHECK: " + (@($notProvisioned | ForEach-Object { $_.Title }) -join ', ') + " - saved in Dataverse, but not (yet) visible to Power Platform") -ForegroundColor Yellow
@@ -730,7 +955,7 @@ if ($failed.Count -gt 0) {
 }
 if ($redirectTodo.Count -gt 0) {
   $switches = "-EnvironmentId $EnvironmentId"
-  if ($SkipAskConnector)  { $switches += ' -SkipAskConnector' }
+  if (-not $skipAsk)      { $switches += ' -IncludeAskConnector' }
   if ($SkipChatConnector) { $switches += ' -SkipChatConnector' }
   Write-Host ''
   Write-Host " REDIRECT URL STILL TO ADD for: $($redirectTodo -join ', ')" -ForegroundColor Yellow
@@ -784,7 +1009,7 @@ if ($deployed -contains $askConnectorTitle) {
   Write-Host '     - set up a usage-based (pay-as-you-go) billing plan for Copilot Credits with an Azure subscription, and' -ForegroundColor Yellow
   Write-Host '     - assign every user who signs in to the connector to that billing plan.' -ForegroundColor Yellow
   Write-Host "   Without it, Ask actions fail with 403 'not a member of a usage-based billing plan'." -ForegroundColor Yellow
-  Write-Host '   For a credit-free install, re-run with -SkipAskConnector and delete the Ask connector from the solution.' -ForegroundColor Yellow
+  Write-Host '   For a credit-free install, re-run without -IncludeAskConnector and delete the Ask connector from the solution.' -ForegroundColor Yellow
   if (-not $workIqReady) { Write-Host "   Also still to do: az ad sp create --id $WorkIqAppId, then re-run this script." -ForegroundColor Yellow }
 }
 if ($failed.Count -gt 0) { exit 1 }

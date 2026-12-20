@@ -7,29 +7,38 @@ There is no built-in connector for this.
 (`https://graph.microsoft.com/beta/copilot/admin/catalog/packages`). Nothing goes through Work IQ, Copilot Studio or pay-as-you-go billing.
 
 > **Sending a prompt to an agent** is a separate connector, [Agent 365 Ask](../Agent365Ask/README.md), because Microsoft's only API
-> for that is Work IQ (`workiq.svc.cloud.microsoft`), and it is billed in Copilot Credits. The deploy script installs both connectors.
-> For a credit-free install, run it with `-SkipAskConnector`: you get this connector only.
+> for that is Work IQ (`workiq.svc.cloud.microsoft`), and it is billed in Copilot Credits. The deploy script leaves it out
+> unless you add `-IncludeAskConnector`, so the default install is credit-free.
 
 ## Deploy (zero touch)
 ```powershell
-.\DeployAgent365Connector.cmd                                   # prompts for the environment
-.\scripts\Deploy-Agent365Connector.ps1 -EnvironmentId <guid>
-.\scripts\Deploy-Agent365Connector.ps1 -EnvironmentId <guid> -RotateSecret   # issue a new client secret
-.\scripts\Deploy-Agent365Connector.ps1 -EnvironmentId <guid> -SkipAskConnector   # credit-free: this connector only
+.\DeployAgent365Connector.cmd                                   # double-click it: the only question is the environment ID
+.\DeployAgent365Connector.cmd -EnvironmentId <guid>             # no question at all
+.\DeployAgent365Connector.cmd -EnvironmentId <guid> -RotateSecret            # issue a new client secret
+.\DeployAgent365Connector.cmd -EnvironmentId <guid> -IncludeAskConnector     # also 'Agent 365 Ask' (uses Copilot Credits)
+.\DeployAgent365Connector.cmd -EnvironmentId <guid> -AgentLibrarySiteUrl https://contoso.sharepoint.com/sites/AI   # + Agent library list
+.\DeployAgent365Connector.cmd -EnvironmentId <guid> -SkipSampleFlows         # connectors only
+.\DeployAgent365Connector.cmd -EnvironmentId <guid> -ReinstallSampleFlows    # import the sample flows again (overwrites them)
 ```
+With no arguments the default is the credit-free test install: **Agent 365 Admin** + **Agent 365 Chat** + two sample flows.
+The environment ID is a GUID or `Default-<GUID>`; a pasted maker-portal address that contains it works too, and a wrong
+entry is asked for again. `-SkipAskConnector` is still accepted (it is now the default, so it changes nothing).
+`.\scripts\Deploy-Agent365Connector.ps1` takes the same switches.
 The script:
 1. Installs Azure CLI and the Power Platform CLI if they are missing.
 2. Signs you in to both.
 3. Creates (or reuses) the Entra app registration **Agent 365 Admin Connector** with delegated Graph permissions
    `CopilotPackages.ReadWrite.All`, `CopilotPackages.Read.All`, `User.ReadBasic.All` and `offline_access`, and grants admin consent.
-   Unless you pass `-SkipAskConnector`, it also creates the Work IQ service principal and adds the delegated permission `WorkIQAgent.Ask`.
+   Only with `-IncludeAskConnector`, it also creates the Work IQ service principal and adds the delegated permission `WorkIQAgent.Ask`.
 4. Creates (or reuses) the unmanaged solution **Agent365Admin**.
-5. Creates **Agent 365 Admin**, **Agent 365 Chat** and **Agent 365 Ask** in that solution, or updates them in place when you run it again.
+5. Creates **Agent 365 Admin** and **Agent 365 Chat** (and, with `-IncludeAskConnector`, **Agent 365 Ask**) in that solution, or updates them in place when you run it again.
 6. Reads each connector's own redirect URL and adds it to the app registration (see [AADSTS50011](#sign-in-fails-with-aadsts50011-redirect-uri-does-not-match)).
+7. Imports two sample flows and the connection reference **Agent 365 Chat** into the same solution (best effort; see
+   [Sample flows](../Agent365Chat/README.md#sample-flows-installed-by-the-deploy-script)).
 
 **One manual step per connector:** `pac` cannot store OAuth client secrets. The script puts the secret on your clipboard and opens
 the custom connectors page. Open **Agent 365 Admin**, then **Edit > Security > Client secret**, paste, and select **Update connector**.
-Do the same, with the same secret, for **Agent 365 Ask**. Then go to **Test > New connection** on each.
+Do the same, with the same secret, for **Agent 365 Chat** (and **Agent 365 Ask** if you installed it). Then go to **Test > New connection** on each.
 
 Who runs what:
 * **Running the script:** a Global Administrator, or someone who can create app registrations and grant admin consent.
@@ -49,7 +58,7 @@ Every custom connector signs in through **its own** redirect URL,
 The deploy script reads it for each connector and adds it for you (step *Redirect URLs on the Entra app*), so the first fix is:
 
 ```powershell
-.\DeployAgent365Connector.cmd -EnvironmentId <guid>        # add the switches you used before, e.g. -SkipAskConnector
+.\DeployAgent365Connector.cmd -EnvironmentId <guid>        # add the switches you used before, e.g. -IncludeAskConnector
 ```
 Existing redirect URIs, connectors and the client secret are kept.
 

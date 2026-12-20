@@ -7,6 +7,48 @@ classify, extract data, draft email replies, search and retrieve work content, r
 **Licences:** a **Microsoft 365 Copilot** licence for the person who signs in to the connection, and **Power Automate
 Premium** for the flow (custom connector). **No Copilot Credits, no Copilot Studio messages, no Agent 365 licence.**
 
+## Sample flows installed by the deploy script
+`DeployAgent365Connector.cmd` imports two ready-made test flows into the solution **Agent 365 Admin**, next to the
+connectors. Each needs only one connection (this connector), through the connection reference **Agent 365 Chat**.
+
+| Flow | Inputs when you run it | What it does |
+|---|---|---|
+| **Agent 365 - Test Ask Copilot** | `Question`, `Instructions` (optional) | *Ask Copilot* → the last step, **Answer**, shows the reply |
+| **Agent 365 - Test Ask agent by name or ID** | `Agent`, `Question`, `SiteUrl` (optional), `ListName` (optional) | *Ask agent by name or ID without credits* → **Answer** |
+
+They arrive **turned off**, because a script cannot sign in to a connection for you. Once, after the deploy:
+1. Paste the client secret into the connector (*Custom connectors > Agent 365 Chat > Edit > 2. Security > Client secret >
+   Update connector*) and wait about 5 minutes.
+2. [make.powerautomate.com](https://make.powerautomate.com) → **Solutions** → **Agent 365 Admin** → **Connection references** →
+   **Agent 365 Chat** → **Edit** → **Connection**: **+ New connection** → **Create** → sign in with a user who has a
+   Microsoft 365 Copilot licence → back on the Edit panel pick that connection (**Refresh** if it is not listed) → **Save**.
+3. **Cloud flows** → **Agent 365 - Test Ask Copilot** → **Turn on**.
+4. **Edit** → **Test** → **Manually** → **Test** → type a `Question` → **Run flow** → **Done**. Open the step **Answer**.
+5. For **Agent 365 - Test Ask agent by name or ID**: `Agent` = the agent's name (the row's Title in your
+   [Agent library list](#no-agent-365-licence-use-an-agent-library-list)) or its ID, `SiteUrl` = the SharePoint site with
+   that list, `ListName` = empty for *Agent Library*. Leave `SiteUrl` empty only if the tenant has Agent 365.
+
+Good to know:
+* Running the deploy again **leaves existing sample flows alone** (your changes and their on/off state are kept).
+  `-ReinstallSampleFlows` imports them again and overwrites them; `-SkipSampleFlows` leaves them out.
+* The flow files are in [`sample-flows/`](sample-flows): `TestAskCopilot.json` and `TestAskAgentByNameOrId.json`. They are
+  templates: the script fills in your connector's internal name (`shared_new-5fagent-20365-20chat-5f…`, different in every
+  environment) and the connection reference name, packs them with `pac solution pack` and imports them with
+  `pac solution import` into the same unmanaged solution. An unmanaged import only adds or updates what is in the file,
+  so the connectors stay in the solution.
+* **If the script says the sample flows could not be imported**, the connectors are still deployed. Run it again later
+  (only the import is retried), or build the flow by hand in two minutes:
+  1. **+ Create** → **Instant cloud flow** → name `Agent 365 - Test Ask Copilot` → **Manually trigger a flow** → **Create**.
+  2. Click the trigger → **+ Add an input** → **Text** → name it `Question`.
+  3. **+ New step** → **Custom** → **Agent 365 Chat** → **Ask Copilot** → **Prompt** = `Question` (Dynamic content).
+     Sign in when it asks for a connection.
+  4. **+ New step** → **Compose** → **Inputs** = `Answer` (Dynamic content, under *Ask Copilot*).
+  5. **Save** → **Test** → **Manually** → **Run flow**.
+
+  For the agent flow use four Text inputs (`Agent`, `Question`, `SiteUrl`, `ListName`) and the action **Ask agent by name
+  or ID without credits**: *Agent library site URL* = `SiteUrl`, *Agent library list name* = `ListName`, *Agent* = **Enter
+  custom value** → `Agent`, *Prompt* = `Question`; then the same **Compose** with `Answer`.
+
 ## All actions
 
 **Credits = none for every action.** "Copilot" in the Licence column means: the connection's user has a Microsoft 365
@@ -121,7 +163,7 @@ Agent 365 licence, no Copilot Credits.
 ### 1. Create the list (once, about 3 minutes)
 Easiest: let the deploy script try it:
 ```powershell
-.\DeployAgent365Connector.cmd -EnvironmentId <environment id> -SkipAskConnector -AgentLibrarySiteUrl https://contoso.sharepoint.com/sites/AI
+.\DeployAgent365Connector.cmd -EnvironmentId <environment id> -AgentLibrarySiteUrl https://contoso.sharepoint.com/sites/AI
 ```
 If it cannot (the Azure CLI sign-in usually has no right to change SharePoint), it prints the steps below and carries on.
 
