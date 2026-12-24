@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "connectionParameters": {
+      "api_key": {
+        "type": "securestring",
+        "uiDefinition": {
+          "displayName": "Access key",
+          "description": "The access key printed by the deploy script",
+          "tooltip": "The access key printed by the deploy script",
+          "constraints": { "tabIndex": 2, "clearText": false, "required": "true" }
+        }
+      }
+    },
+    "iconBrandColor": "#6344F0",
+    "capabilities": [],
+    "publisher": "Blast Radius",
+    "stackOwner": "Blast Radius"
+  }
+}

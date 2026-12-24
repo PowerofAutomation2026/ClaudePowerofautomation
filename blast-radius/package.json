@@ -1,0 +1,11 @@
+{
+  "name": "blast-radius",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "lab": "node start-lab.mjs",
+    "test": "node --test"
+  }
+}

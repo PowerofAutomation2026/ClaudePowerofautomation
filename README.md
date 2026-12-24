@@ -1,5 +1,7 @@
 # Ownership Command Center
 
+> Also in this repository: [Blast Radius](blast-radius/README.md) shows which business processes stop when Cisco network equipment fails.
+
 A Power Apps **code app** (React + TypeScript) for Power Platform admins:
 enter a user's email → see every canvas/model app and cloud flow they own **across all environments** →
 transfer ownership of selected items, or everything, to a new owner.
