@@ -35,13 +35,13 @@ export const DisplayMenu: React.FC<IDisplayMenuProps> = ({ preferences, isDark, 
       ref={box}
       onKeyDown={e => { if (e.key === 'Escape' && open) { setOpen(false); button.current?.focus(); } }}
     >
-      <button type="button" className={styles.glass} onClick={() => onChange({ theme: isDark ? 'light' : 'dark' })}>
+      <button type="button" className={styles.pill} onClick={() => onChange({ theme: isDark ? 'light' : 'dark' })}>
         {isDark
           ? <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3.6" /><path d="M10 1.8v2M10 16.2v2M1.8 10h2M16.2 10h2M4.2 4.2l1.4 1.4M14.4 14.4l1.4 1.4M4.2 15.8l1.4-1.4M14.4 5.6l1.4-1.4" /></svg>
           : <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M16.8 12.2A7.2 7.2 0 0 1 7.8 3.2a7.2 7.2 0 1 0 9 9z" /></svg>}
         {isDark ? 'Light mode' : 'Dark mode'}
       </button>
-      <button type="button" className={styles.glass} ref={button} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
+      <button type="button" className={styles.pill} ref={button} aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)}>
         <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="3.4" r="1.4" /><path d="M3.5 7.2l4.7 1.2h3.6l4.7-1.2M8.2 8.4v4L6.6 18M11.8 8.4v4l1.6 5.6M8.2 12.4h3.6" /></svg>
         Accessibility
       </button>

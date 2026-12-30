@@ -8,22 +8,36 @@ It does not use Power Apps, Dataverse or premium connectors. People only need Sh
 
 ## Deploy
 
+Extract the whole ZIP file, then double-click `Deploy.cmd`, or run this in the extracted folder:
+
 ```powershell
-./Deploy-ProductExplorer.ps1 -Tenant contoso
+powershell -ExecutionPolicy Bypass -File .\Deploy-ProductExplorer.ps1 -Tenant contoso
 ```
 
-On Windows you can also double-click `Deploy.cmd`. Run it as a **SharePoint Administrator**. The script:
+`contoso` is the first part of your SharePoint address (`https://contoso.sharepoint.com`). The Entra tenant is found
+automatically; pass `-EntraTenant <tenant id>` only if that fails.
 
-1. installs PowerShell 7 (through winget) and PnP.PowerShell if they are missing
+**Who can run it:** a **SharePoint Administrator** who is also a site administrator of the app catalog (Apps) site.
+The very first run also creates an app registration and asks to approve it, which needs a **Global Administrator**
+or **(Cloud) Application Administrator**. If those are two people, let the second one run it once, or create the
+app registration yourself and pass `-ClientId`.
+
+The script:
+
+1. installs PowerShell 7 (through winget) and PnP.PowerShell 3.1 or later if they are missing. An installed
+   PnP.PowerShell 3.x is used as it is
 2. creates one Entra app registration on the first run, so PnP.PowerShell can sign in as you. It has delegated
-   `AllSites.FullControl` and no secret. An administrator has to accept it. Use `-ClientId` if you already have one
+   `AllSites.FullControl` and no secret. Expect the browser to open three times on the first run (sign in, approve, sign in)
+   and once on later runs
 3. creates the site `/sites/microsoft-product-explorer`, or uses the one in `-SiteUrl`
 4. creates four lists and fills them: 19 Microsoft products, 68 features, 18 third-party products and 6 sample requests.
    Site visitors get permission to add requests, but not to change or delete any
 5. publishes the app to the tenant app catalog
 6. creates the page `Product-Explorer`. It becomes the home page only if the script created the site
 
-You can run it again at any time. It adds what is missing, keeps your edits and never deletes anything.
+**You can run it again at any time**, also after an error: it continues where it stopped, adds what is missing,
+keeps your edits and never deletes anything. Every run writes a log file to the `logs` folder next to the script and
+prints its name at the end. The log has no passwords or tokens in it; attach it when you ask for help.
 
 | Option | What it does |
 |---|---|
@@ -31,15 +45,34 @@ You can run it again at any time. It adds what is missing, keeps your edits and 
 | `-ShareWithEveryone` | Give everyone in the organization read access. Without it, only people with access to the site can open the app |
 | `-NoSampleRequests` | Create the request list empty |
 | `-UpdateContent` | Reset the shipped rows to the text in `provisioning/content.json`. Rows you added stay |
-| `-ClientId`, `-EntraTenant` | Use an existing Entra app, or a tenant whose domain is not `<tenant>.onmicrosoft.com` |
+| `-ClientId` | Use an existing Entra app instead of creating one. It is remembered in `.deploy-state` |
+| `-EntraTenant` | Entra tenant id or domain, if it is not found automatically |
 | `-Build` | Rebuild the package from source first (needs Node.js 22) |
 
 A new app can take several minutes to become available. The script waits up to 10 minutes; if it stops there, run it again.
+
+### Troubleshooting
+
+On an error the script names the step, shows the full message and says what to do. The most common ones:
+
+| Message contains | Cause | What to do |
+|---|---|---|
+| `AADSTS65001`, "Need admin approval" | The app registration is not approved | A Global or (Cloud) Application Administrator opens Entra admin center > App registrations > *Product Explorer Deployment (PnP PowerShell)* > API permissions > **Grant admin consent**. Run again |
+| `application with name ... already exists` | An earlier run created the app registration but stopped before saving its id | Copy its *Application (client) ID* from Entra admin center > App registrations and run again with `-ClientId <id>` |
+| `AADSTS700016` | The app registration is brand new, or the remembered id is wrong | Wait a few minutes and run again. If it stays, delete the `.clientid` file in `.deploy-state` or pass `-ClientId` |
+| `AADSTS90002`, tenant not found | Wrong tenant name or id, or signed in with an account of another tenant | Check `-Tenant`; pass `-EntraTenant <tenant id>` (Entra admin center > Overview) |
+| `no app catalog` | The tenant never used the Apps site | Open SharePoint admin center > More features > Apps > Open once, wait a few minutes, run again |
+| "app catalog did not accept the package" | You are not a site administrator of the Apps site, or you answered No to the question about scripts | SharePoint admin center > Active sites > Apps site > Membership: add yourself as site admin. Answer **Y** if asked to temporarily allow scripts |
+| `Access denied`, `401`, `403`, `unauthorized` | Not a SharePoint Administrator, or no owner of the site in `-SiteUrl` | Sign in with the right account |
+| `Could not load file or assembly`, "already loaded" | Another PnP.PowerShell version is loaded in the same window | Close all PowerShell windows and start `Deploy.cmd` |
+| "SharePoint is still activating the app" | The app needs longer than 10 minutes to appear | Run again; the script finishes the page it started |
 
 ## What people get
 
 - **Search** with live suggestions across products, features and tasks. It understands phrases such as "how to share a
   file", forgives a typing mistake and puts the best match first. `Ctrl+K` jumps to it.
+- **A map of your tools**: every category is a colored line and every product a stop on it. The map lights up the
+  matches while you search or filter, and inside a product you can hop to the other stops on its line.
 - **I want to…**: start from a task instead of a product name.
 - **Request a feature**: pick a Microsoft product, a product from another company or type one that is not listed, then
   describe the wish in a short form. Similar requests are shown first, and the *Requests* tab shows status and answers.

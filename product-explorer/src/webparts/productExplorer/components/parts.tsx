@@ -5,6 +5,9 @@ import type { IFeature, IProduct, IThirdPartyProduct } from '../model';
 /** Exposes a product's color to the stylesheet as --c. */
 export const colorOf = (product: { color: string }): React.CSSProperties => ({ ['--c' as string]: product.color });
 
+/** Exposes the color of a category's line to the stylesheet as --l. The palette itself lives in the stylesheet. */
+export const lineOf = (index: number): React.CSSProperties => ({ ['--l' as string]: `var(--l${Math.max(index, 0) % 8})` });
+
 export const Icon: React.FC<{ product: Pick<IThirdPartyProduct, 'iconText' | 'color'> & { iconUrl?: string } }> = ({ product }) => (
   <span className={`${styles.icon} ${product.iconUrl ? styles.image : ''}`} style={colorOf(product)} aria-hidden="true">
     {product.iconUrl ? <img src={product.iconUrl} alt="" /> : product.iconText}
@@ -24,7 +27,7 @@ export const Highlight: React.FC<{ text: string; words: string[] }> = ({ text, w
   return <>{text.split(new RegExp(`(${pattern})`, 'ig')).map((part, i) => i % 2 ? <mark key={i}>{part}</mark> : part)}</>;
 };
 
-export const Dialog: React.FC<React.PropsWithChildren<{ label: string; wide?: boolean; product?: IProduct; onClose: () => void }>> = ({ label, wide, product, onClose, children }) => {
+export const Dialog: React.FC<React.PropsWithChildren<{ label: string; wide?: boolean; style?: React.CSSProperties; onClose: () => void }>> = ({ label, wide, style, onClose, children }) => {
   const ref = React.useRef<HTMLDialogElement>(null);
   React.useEffect(() => {
     const dialog: HTMLDialogElement | null = ref.current;
@@ -39,7 +42,7 @@ export const Dialog: React.FC<React.PropsWithChildren<{ label: string; wide?: bo
     <dialog
       ref={ref}
       className={`${styles.dialog} ${wide ? styles.wide : ''}`}
-      style={product && colorOf(product)}
+      style={style}
       aria-label={label}
       onCancel={e => { e.preventDefault(); onClose(); }}
       onClick={e => { if (e.target === e.currentTarget) onClose(); }}
@@ -54,9 +57,9 @@ export const Dialog: React.FC<React.PropsWithChildren<{ label: string; wide?: bo
   );
 };
 
-export const FeatureItem: React.FC<{ feature: IFeature; level: 'h3' | 'h4'; words?: string[]; product?: IProduct; onOpen?: () => void }> =
-  ({ feature, level: Heading, words = [], product, onOpen }) => (
-    <li className={styles.feature} style={product && colorOf(product)}>
+export const FeatureItem: React.FC<{ feature: IFeature; level: 'h3' | 'h4'; words?: string[]; product?: IProduct; line?: number; onOpen?: () => void }> =
+  ({ feature, level: Heading, words = [], product, line, onOpen }) => (
+    <li className={styles.feature} style={line === undefined ? undefined : lineOf(line)}>
       {product && (
         <button type="button" className={styles.featureProduct} onClick={onOpen}>
           <Icon product={product} />{product.title}

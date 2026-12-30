@@ -25,7 +25,7 @@ export const RequestDialog: React.FC<IRequestDialogProps> = ({ catalog, draft, o
   const [filter, setFilter] = React.useState<string>('');
   const [problem, setProblem] = React.useState<{ field: 'product' | 'title' | 'description' | 'send'; text: string }>();
   const [sending, setSending] = React.useState<boolean>(false);
-  const [sentId, setSentId] = React.useState<number>();
+  const [sent, setSent] = React.useState<{ id: number; product: string }>();
   const heading = React.useRef<HTMLHeadingElement>(null);
   const id: string = React.useId();
   const firstStep = React.useRef<number>(step);
@@ -70,8 +70,9 @@ export const RequestDialog: React.FC<IRequestDialogProps> = ({ catalog, draft, o
     }
     setProblem(undefined);
     setSending(true);
+    const product: string = draft.productName.trim();
     try {
-      setSentId(await onSubmit());
+      setSent({ id: await onSubmit(), product });
       setStep(3);
     } catch (e) {
       setProblem({ field: 'send', text: e instanceof Error ? e.message : 'The request could not be sent. Please try again.' });
@@ -87,7 +88,7 @@ export const RequestDialog: React.FC<IRequestDialogProps> = ({ catalog, draft, o
   return (
     <Dialog label="Request a feature" onClose={onClose}>
       {step < 3 && (
-        <div className={styles.progress} aria-hidden="true"><i className={styles.reached} /><i className={step === 2 ? styles.reached : ''} /></div>
+        <div className={styles.progress} aria-hidden="true"><i className={styles.reached} /><i className={step === 2 ? styles.reached : ''} /><i /></div>
       )}
 
       {step === 1 && (
@@ -174,9 +175,9 @@ export const RequestDialog: React.FC<IRequestDialogProps> = ({ catalog, draft, o
 
       {step === 3 && (
         <div className={styles.thanks}>
-          <svg viewBox="0 0 52 52" aria-hidden="true"><circle cx="26" cy="26" r="23" /><path d="M15 27l8 8 15-17" /></svg>
+          <div className={styles.ticket} aria-hidden="true"><span>Request</span><b>No. {sent?.id}</b><span>{sent?.product}</span></div>
           <h2 ref={heading} tabIndex={-1}>Thank you, your request was sent</h2>
-          <p>It has number {sentId}. You can follow its status under Requests.</p>
+          <p>It has number {sent?.id}. You can follow its status under Requests.</p>
           <div className={styles.center}>
             <button type="button" className={styles.primary} onClick={onFollow}>See my requests</button>
             <button type="button" className={styles.quiet} onClick={onClose}>Done</button>
