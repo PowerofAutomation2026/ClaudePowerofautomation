@@ -1,0 +1,31 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx/client-side-web-part-manifest.schema.json",
+  "id": "70aded77-8136-4569-9d61-a60ad8f77ad5",
+  "alias": "ProductExplorerWebPart",
+  "componentType": "WebPart",
+
+  // The "*" signifies that the version should be taken from the package.json
+  "version": "*",
+  "manifestVersion": 2,
+
+  // If true, the component can only be installed on sites where Custom Script is allowed.
+  // Components that allow authors to embed arbitrary script code should set this to true.
+  // https://support.office.com/en-us/article/Turn-scripting-capabilities-on-or-off-1f2c515f-5d7e-448a-9fd7-835da935584f
+  "requiresCustomScript": false,
+  "supportedHosts": ["SharePointWebPart", "TeamsPersonalApp", "TeamsTab", "SharePointFullPage"],
+  "supportsThemeVariants": true,
+  "supportsFullBleed": true,
+
+  "preconfiguredEntries": [{
+    "groupId": "5c03119e-3074-46fd-976b-c60198311f70", // Advanced
+    "group": { "default": "Advanced" },
+    "title": { "default": "Microsoft Product Explorer" },
+    "description": { "default": "A friendly guide to Microsoft products and features, driven by SharePoint lists." },
+    "iconImageUrl": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA5NiA5NiI+PHJlY3Qgd2lkdGg9Ijk2IiBoZWlnaHQ9Ijk2IiBmaWxsPSIjMTcyMDNhIi8+PGcgZmlsbD0ibm9uZSIgc3Ryb2tlLXdpZHRoPSI5IiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiPjxwYXRoIHN0cm9rZT0iI2UwM2EyZiIgZD0iTTIwIDI3aDU2Ii8+PHBhdGggc3Ryb2tlPSIjZjBhMjAyIiBkPSJNMjAgNDloMTNsMzAgMjRoMTMiLz48cGF0aCBzdHJva2U9IiMxMmE1YjgiIGQ9Ik0yMCA3M2gxM2wzMC0yNGgxMyIvPjwvZz48ZyBmaWxsPSIjZmZmZGY3IiBzdHJva2U9IiMxNzIwM2EiIHN0cm9rZS13aWR0aD0iMy41Ij48Y2lyY2xlIGN4PSIzNiIgY3k9IjI3IiByPSI2LjUiLz48Y2lyY2xlIGN4PSI2MCIgY3k9IjI3IiByPSI2LjUiLz48Y2lyY2xlIGN4PSI0OCIgY3k9IjYxIiByPSI5Ii8+PC9nPjwvc3ZnPg==",
+    "properties": {
+      "heading": "What can Microsoft 365 do for you?",
+      "siteUrl": "",
+      "refreshMinutes": 5
+    }
+  }]
+}

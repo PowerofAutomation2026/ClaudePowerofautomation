@@ -1,3 +1,5 @@
+> 🚇 **Also in this repository: [Microsoft Product Explorer](product-explorer/README.md)**, Microsoft 365 as a metro map inside SharePoint, with no premium license.
+
 # Ownership Command Center
 
 A Power Apps **code app** (React + TypeScript) for Power Platform admins:

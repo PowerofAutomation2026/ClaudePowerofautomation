@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Microsoft Product Explorer</title>
+<meta name="claude:search" content="Showcase page for a SharePoint app that explains Microsoft 365 products as a metro map. Shows real pieces of the app: search, product lines, personal requests, the request form, dark and high contrast looks, and how to deploy it with one PowerShell command. Product tour, landing page.">
+<style>
+{{css}}
+</style>
+<style>
+/* The showcase itself. It borrows the metro style of the app: paper, ink and six line colors. */
+:root { color-scheme: light; --ink: #17203a; --paper: #f4f1e8; --card: #fffdf7; --mute: #4b5368; --pop: #ffcf40; }
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.6 "Segoe UI", system-ui, -apple-system, sans-serif; overflow-x: clip; }
+.w { width: min(1180px, 100% - 40px); margin-inline: auto; }
+.top { background: var(--ink); color: var(--paper); padding: 56px 0 210px; }
+.top h1 { margin: 0; max-width: 17ch; font-size: clamp(36px, 6vw, 64px); line-height: 1.04; letter-spacing: -.03em; }
+.top p { max-width: 56ch; margin: 20px 0 28px; font-size: 19px; }
+.go { display: inline-block; margin: 0 12px 12px 0; padding: 12px 22px; border: 2px solid var(--paper); border-radius: 12px; color: var(--paper); font-weight: 600; text-decoration: none; }
+.go.main { background: var(--pop); border-color: var(--pop); color: var(--ink); }
+a:focus-visible, button:focus-visible, summary:focus-visible { outline: 3px solid #1447c8; outline-offset: 3px; }
+.top a:focus-visible { outline-color: #fff; }
+.shot { border-radius: 24px; overflow: hidden; }
+.shot > * { max-width: none !important; }
+.first { margin-top: -170px; border: 2px solid var(--ink); }
+.facts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 20px; margin: 44px auto 0; padding: 0; list-style: none; }
+.facts b { display: block; font-size: 46px; line-height: 1.1; letter-spacing: -.03em; }
+/* Every section is a stop; the line runs down the left side and changes color. */
+.stop { position: relative; padding: 64px 0 24px 64px; }
+.stop::before { content: ''; position: absolute; left: 14px; top: 0; bottom: 0; width: 10px; background: var(--c); }
+.stop::after { content: ''; position: absolute; left: 4px; top: 70px; width: 30px; height: 30px; border: 6px solid var(--ink); border-radius: 50%; background: #fff; }
+.stop:last-of-type::before { bottom: auto; height: 90px; }
+.stop > h2 { margin: 0 0 8px; font-size: clamp(28px, 4vw, 42px); line-height: 1.1; letter-spacing: -.02em; }
+.stop > p { max-width: 66ch; margin: 0 0 24px; color: var(--mute); }
+.two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; align-items: start; }
+.card { border: 2px solid var(--ink); }
+.shot [class*="dialog_"] { position: static; width: auto; max-height: none; margin: 0; box-shadow: none; overflow: hidden; }
+.shot.pick [class*="dialog_"], .shot.tall [class*="dialog_"] { border: 0; }
+.shot.find ul { position: static; max-height: none; margin-top: 14px; }
+.wide2 { display: grid; grid-template-columns: minmax(0, 670px) minmax(0, 1fr); gap: 36px; align-items: center; }
+.try { margin: 0; }
+.try dt { font-size: 21px; font-weight: 700; }
+.try dd { margin: 0 0 20px; color: var(--mute); }
+/* Long pieces are cut off; the live demo shows the rest. */
+.cut { max-height: var(--h); }
+figure { margin: 0; }
+figcaption { padding-top: 10px; color: var(--mute); font-size: 15px; }
+.flow { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 60px; margin: 0; padding: 0; list-style: none; }
+.flow li { padding: 22px; border: 2px solid var(--ink); border-radius: 16px; background: var(--card); }
+.flow b { display: block; font-size: 20px; }
+.flow li { position: relative; }
+.flow li + li::before { content: ""; position: absolute; right: calc(100% + 2px); top: 50%; width: 60px; height: 10px; margin-top: -5px; background: var(--c); }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: 20px 22px; border-radius: 14px; background: var(--ink); color: var(--paper); font: 15px/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+.cmd { margin: 0 0 22px; }
+.cmd h3 { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin: 0 0 8px; font-size: 19px; }
+.cmd button { min-height: 44px; padding: 0 18px; border: 2px solid var(--ink); border-radius: 10px; background: var(--card); color: var(--ink); font: inherit; font-size: 15px; font-weight: 600; cursor: pointer; }
+.list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 40px; margin: 0; padding: 0 0 0 20px; }
+footer { margin-top: 48px; padding: 32px 0; background: var(--ink); color: var(--paper); font-size: 15px; }
+footer p { margin: 0; max-width: 80ch; }
+@media (max-width: 760px) {
+  .w { width: calc(100% - 32px); }
+  .cut { max-height: min(var(--h), 760px); }
+  .facts, .two, .wide2, .list { grid-template-columns: minmax(0, 1fr); }
+  .facts { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .stop { padding: 48px 0 16px 30px; }
+  .stop::before { left: 3px; width: 7px; }
+  .stop::after { left: -3px; top: 54px; width: 19px; height: 19px; border-width: 4px; }
+  .flow { grid-template-columns: minmax(0, 1fr); }
+  .flow { gap: 28px; }
+  .flow li + li::before { right: auto; left: 30px; top: -30px; width: 10px; height: 28px; margin: 0; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } .shot *, .shot *::before, .shot *::after { animation: none !important; } }
+</style>
+</head>
+<body>
+<header class="top"><div class="w">
+  <h1>Microsoft Product Explorer</h1>
+  <p>A SharePoint app that turns Microsoft 365 into a metro map. People find the right tool, learn what it can do and ask for what is missing. No premium license.</p>
+  <a class="go main" href="demo.html">Open the live demo</a><a class="go" href="#deploy">Deploy it</a>
+</div></header>
+
+<main class="w">
+  <div class="shot first" role="img" aria-label="The start of the app: a search field, popular searches, a request button and a metro map with six colored lines"><div inert>{{hero}}</div></div>
+  <ul class="facts">
+    <li><b>{{products}}</b>Microsoft products</li>
+    <li><b>{{features}}</b>features explained</li>
+    <li><b>{{thirdParty}}</b>products of other companies</li>
+    <li><b>4</b>SharePoint lists behind it</li>
+  </ul>
+
+  <section class="stop" style="--c:#1668d6">
+    <h2>One search for everything</h2>
+    <p>Products, features, tasks and feature requests, suggested while you type. It understands “how to share a file”, forgives a typing mistake and lights up the matching stops on the map.</p>
+    <div class="wide2"><div class="shot find" role="img" aria-label="Search for teams in dark mode, with suggestions for products, features and requests"><div inert>{{search}}</div></div>
+    <dl class="try">
+      <dt>share a file</dt><dd>Finds OneDrive first, by task and not only by name.</dd>
+      <dt>surveey</dt><dd>Still finds Forms, despite the typing mistake.</dd>
+      <dt>jira</dt><dd>Not a Microsoft product, but someone asked for it. The app takes you to that request.</dd>
+      <dt>Ctrl + K</dt><dd>Jumps to the search field from anywhere in the app.</dd>
+    </dl></div>
+  </section>
+
+  <section class="stop" style="--c:#e03a2f">
+    <h2>It knows whose page it is</h2>
+    <p>The app uses the SharePoint sign-in. People who sent requests see their own first, with the status and your answer. What changed since their last visit is marked “updated”.</p>
+    <div class="shot card" role="img" aria-label="Personal panel greeting Sam with open requests, one of them marked as updated"><div inert>{{mine}}</div></div>
+  </section>
+
+  <section class="stop" style="--c:#0c9460">
+    <h2>Every category is a line, every product a stop</h2>
+    <p>Browse by product, by task (“I want to…”) or by feature. Each product has its own drawn icon, and new products get a fitting one automatically.</p>
+    <div class="shot card cut" style="--h:1010px" role="img" aria-label="Product lines with their products as stops"><div inert>{{lines}}</div></div>
+  </section>
+
+  <section class="stop" style="--c:#b83aa6">
+    <h2>Look closer, or ask for more</h2>
+    <p>A product opens as its own line, with features as stops. If something is missing, people request it in two short steps, for Microsoft products, other companies’ products or anything not listed.</p>
+    <div class="two">
+      <figure><div class="shot card tall cut" style="--h:740px" role="img" aria-label="Details of Microsoft Teams with its features as stops"><div inert>{{detail}}</div></div><figcaption>Product details</figcaption></figure>
+      <figure><div class="shot card pick cut" style="--h:740px" role="img" aria-label="Choosing a product of another company for a request"><div inert>{{picker}}</div></div><figcaption>Request a feature: choose the product</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stop" style="--c:#f0a202">
+    <h2>Requests travel along a track</h2>
+    <p>New, under review, planned, done. You set the status and write the answer in a SharePoint list, and people see both in the app.</p>
+    <div class="shot cut" style="--h:1500px" role="img" aria-label="Feature requests in dark mode with their status and answers"><div inert>{{requests}}</div></div>
+  </section>
+
+  <section class="stop" style="--c:#12a5b8">
+    <h2>Readable for everyone</h2>
+    <p>Light, dark and high contrast looks, larger text, reduced motion, full keyboard use and screen reader announcements. Each choice is remembered in the browser.</p>
+    <div class="two">
+      <figure><div class="shot card cut" style="--h:212px" role="img" aria-label="Product line in the light look"><div inert>{{light}}</div></div><figcaption>Light</figcaption></figure>
+      <figure><div class="shot card cut" style="--h:212px" role="img" aria-label="Product line in the dark look"><div inert>{{dark}}</div></div><figcaption>Dark</figcaption></figure>
+      <figure><div class="shot card cut" style="--h:212px" role="img" aria-label="Product line in high contrast light"><div inert>{{contrast}}</div></div><figcaption>High contrast, light</figcaption></figure>
+      <figure><div class="shot card cut" style="--h:212px" role="img" aria-label="Product line in high contrast dark"><div inert>{{contrastDark}}</div></div><figcaption>High contrast, dark</figcaption></figure>
+    </div>
+  </section>
+
+  <section class="stop" style="--c:#1668d6">
+    <h2>Your lists are the database</h2>
+    <p>The app reads SharePoint as the signed-in person when it opens, every five minutes and on Refresh. It uses no Power Apps, Dataverse or premium connectors.</p>
+    <ul class="flow">
+      <li><b>You edit a list</b>Products, features, other companies’ products and requests</li>
+      <li><b>The app syncs</b>A SharePoint Framework web part, running in the browser</li>
+      <li><b>People explore</b>They search, compare, learn and send requests</li>
+    </ul>
+  </section>
+
+  <section class="stop" id="deploy" style="--c:#e03a2f">
+    <h2>One command to deploy</h2>
+    <p>Run it as a SharePoint Administrator. It creates the lists, sample content, app and page. Running it again continues where it stopped, keeps your edits and deletes nothing.</p>
+    <div class="cmd"><h3>On a new, separate site <button type="button">Copy</button></h3><pre>powershell -ExecutionPolicy Bypass -File .\Deploy-ProductExplorer.ps1 -Tenant contoso</pre></div>
+    <div class="cmd"><h3>On a site you already have <button type="button">Copy</button></h3><pre>powershell -ExecutionPolicy Bypass -File .\Deploy-ProductExplorer.ps1 -SiteUrl https://contoso.sharepoint.com/sites/intranet</pre></div>
+    <ul class="list">
+      <li>On an existing site, the home page and the menu stay as they are.</li>
+      <li>The first run creates one Entra app registration, which an administrator approves.</li>
+      <li>Your tenant needs a SharePoint app catalog. The script checks this first.</li>
+      <li>Everyone who can open the site can read all requests.</li>
+    </ul>
+  </section>
+</main>
+
+<footer><div class="w"><p>Version {{version}}. The pictures on this page are pieces of the app saved as HTML, with sample content; there are no image files. License labels are a general guide, so check them against your own plan. This project is not affiliated with Microsoft. Product names belong to their owners.</p></div></footer>
+<script>
+document.querySelectorAll('.cmd button').forEach(button => button.addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText(button.closest('.cmd').querySelector('pre').textContent); button.textContent = 'Copied'; }
+  catch { button.textContent = 'Select and copy'; }
+  setTimeout(() => { button.textContent = 'Copy'; }, 2000);
+}));
+</script>
+</body>
+</html>

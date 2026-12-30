@@ -1,0 +1,21 @@
+{
+  "@microsoft/generator-sharepoint": {
+    "whichFolder": "subdir",
+    "solutionName": "microsoft-product-explorer",
+    "environment": "spo",
+    "packageManager": "npm",
+    "useGulp": false,
+    "componentType": "webpart",
+    "template": "react",
+    "componentName": "ProductExplorer",
+    "plusBeta": false,
+    "isCreatingSolution": true,
+    "nodeVersion": "22.24.0",
+    "sdksVersions": {},
+    "version": "1.24.2",
+    "libraryName": "microsoft-product-explorer",
+    "libraryId": "76c63713-0013-497e-adf4-1f7eba52bffa",
+    "solutionShortDescription": "microsoft-product-explorer description",
+    "skipFeatureDeployment": true
+  }
+}
