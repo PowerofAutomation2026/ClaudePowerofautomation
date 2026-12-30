@@ -517,51 +517,130 @@ Write-Ok "Published (version $($app.AppCatalogVersion))"
 
 # --- Page --------------------------------------------------------------------------------------------------------
 Write-Step "Page: $PageName"
+$manual = "To add the app by hand: open $SiteUrl/SitePages/$PageName.aspx (or make a new page), choose Edit, select the + in the page, pick '$SiteTitle' from the list of web parts and choose Publish (or Republish)."
+
 function Get-AppPage {
   try { $found = Get-PnPPage -Identity "$PageName.aspx" -Connection $conn }
   catch { if ("$($_.Exception.Message)" -match 'does not exist|not found') { return } else { throw } }
   # The lookup matches on the start of the name, so make sure it is this page.
   $found | Where-Object { $_.Name -eq "$PageName.aspx" } | Select-Object -First 1
 }
-$page = Get-AppPage
-$controls = if ($page) { @($page.Controls) } else { @() }
-if ($controls | Where-Object { "$($_.WebPartId)".Trim('{}') -eq $WebPartId }) { Write-Ok 'Already has the app' }
-elseif ($controls.Count) { Write-Note "A page called $PageName exists with other content. It was left alone; add the '$SiteTitle' web part to it yourself." }
-else {
-  # The page is made first and stays an empty draft until the web part is available. If the wait below runs
-  # out, the next run finds the empty page and finishes it.
-  if (-not $page) {
-    Add-PnPPage -Name $PageName -Title $SiteTitle -LayoutType Article -HeaderLayoutType NoImage -Connection $conn | Out-Null
-    $page = Invoke-WithRetry { $p = Get-AppPage; if (-not $p) { throw 'The new page is not found yet' }; $p } 'Waiting for the page' 6 5 'not found yet'
+# 0 means the page was never published.
+function Get-PageMajorVersion {
+  $file = Get-PnPFile -Url "SitePages/$PageName.aspx" -AsFileObject -Connection $conn
+  [int](Get-PnPProperty -ClientObject $file -Property MajorVersion -Connection $conn)
+}
+function Test-AppControl($Control) { "$($Control.WebPartId)".Trim('{}') -eq $WebPartId }
+# A text box nobody typed in. Anything else that is not the app counts as somebody's content.
+function Test-EmptyText($Control) {
+  $text = $Control.PSObject.Properties['Text']
+  $text -and -not $Control.PSObject.Properties['WebPartId'] -and ("$($text.Value)" -replace '<[^>]+>|&nbsp;|\s', '') -eq ''
+}
+
+# Puts the app on the page in one save. $Clear first empties a page that holds nothing of value.
+function Add-AppToPage([string]$Template, [bool]$Clear) {
+  if ($Clear) {
+    $current = Get-AppPage
+    if (@($current.Sections).Count) { $current.ClearPage(); $current.Save() }
   }
-  $component = Invoke-WithRetry {
-    $found = Get-PnPPageComponent -Page "$PageName.aspx" -ListAvailable -Connection $conn |
-      Where-Object { "$($_.Id)".Trim('{}') -eq $WebPartId } | Select-Object -First 1
-    if (-not $found) { throw 'SharePoint is still activating the app' }
-    $found
-  } 'Waiting' 40 15 "still activating|$Transient"
-  if (-not @($page.Sections).Count) {
-    # Full width only exists on communication sites.
-    $section = if ($isCommunicationSite) { 'OneColumnFullWidth' } else { 'OneColumn' }
-    Add-PnPPageSection -Page "$PageName.aspx" -SectionTemplate $section -Order 1 -Connection $conn | Out-Null
-  }
+  Add-PnPPageSection -Page "$PageName.aspx" -SectionTemplate $Template -Order 1 -Connection $conn | Out-Null
   Add-PnPPageWebPart -Page "$PageName.aspx" -Component $component -Section 1 -Column 1 -Connection $conn | Out-Null
-  Set-PnPPage -Identity "$PageName.aspx" -CommentsEnabled:$false -Publish -Connection $conn | Out-Null
-  Write-Ok 'Created and published'
-  if ($isOurSite) {
-    Set-PnPHomePage -RootFolderRelativeUrl "SitePages/$PageName.aspx" -Connection $conn
-    Write-Ok 'Set as the home page of the new site'
+}
+
+# Publishes the file as it is. Set-PnPPage is not used for this: it saves the whole page again, and
+# PnP.PowerShell then refuses the app in a full-width section ("You cannot host text controls ...").
+function Publish-AppPage {
+  $current = Get-AppPage
+  try { $current.DisableComments() } catch { Write-Note "Comments on the page stay on: $($_.Exception.Message)" }
+  try { $current.Publish() }
+  catch {
+    Write-Note "Publishing another way: $($_.Exception.Message)"
+    $file = Get-PnPFile -Url "SitePages/$PageName.aspx" -AsFileObject -Connection $conn
+    $file.Publish('Published by Deploy-ProductExplorer')
+    $file.Context.ExecuteQuery()
   }
+  if ((Get-PageMajorVersion) -lt 1) { throw "The page has the app but could not be published. Open $SiteUrl/SitePages/$PageName.aspx and choose Publish." }
+}
+
+$page = Get-AppPage
+if (-not $page) {
+  Set-Mark 'page'
+  Add-PnPPage -Name $PageName -Title $SiteTitle -LayoutType Article -HeaderLayoutType NoImage -Connection $conn | Out-Null
+  $page = Invoke-WithRetry { $p = Get-AppPage; if (-not $p) { throw 'The new page is not found yet' }; $p } 'Waiting for the page' 6 5 'not found yet'
+}
+$controls = @($page.Controls)
+$hasApp = [bool]($controls | Where-Object { Test-AppControl $_ })
+$others = @($controls | Where-Object { -not (Test-AppControl $_) -and -not (Test-EmptyText $_) })
+# Our own unfinished page: this script made it, and it was never published.
+$isDraft = (Test-Mark 'page') -or (Get-PageMajorVersion) -eq 0
+# The home page changes once, together with finishing the page, and only on a site this script made.
+if ($isOurSite -and $isDraft -and -not $others.Count) { Set-Mark 'home' }
+
+if ($others.Count -and $hasApp) { Write-Ok 'Already has the app' }
+elseif ($others.Count) { Write-Note "A page called $PageName exists with other content. It was left alone."; Write-Note $manual }
+elseif ($hasApp -and -not $isDraft) { Write-Ok 'Already has the app' }
+else {
+  # From here on the page is empty, or it is our own draft from a run that stopped halfway.
+  if (-not ($hasApp -and $controls.Count -eq 1)) {
+    $component = Invoke-WithRetry {
+      $found = Get-PnPPageComponent -Page "$PageName.aspx" -ListAvailable -Connection $conn |
+        Where-Object { "$($_.Id)".Trim('{}') -eq $WebPartId } | Select-Object -First 1
+      if (-not $found) { throw 'SharePoint is still activating the app' }
+      $found
+    } 'Waiting' 40 15 "still activating|$Transient"
+    # Full width only exists on communication sites. If SharePoint or PnP refuses it, a normal section is used.
+    $template = if ($isCommunicationSite) { 'OneColumnFullWidth' } else { 'OneColumn' }
+    try { Add-AppToPage $template $true }
+    catch {
+      if ($template -eq 'OneColumn') { throw "The app could not be put on the page: $($_.Exception.Message) $manual" }
+      Write-Note "Full width did not work ($($_.Exception.Message)). Using a normal section."
+      try { Add-AppToPage 'OneColumn' $true }
+      catch { throw "The app could not be put on the page: $($_.Exception.Message) $manual" }
+    }
+  }
+  Publish-AppPage
+  Clear-Mark 'page'
+  Write-Ok 'Has the app and is published'
+}
+
+if (Test-Mark 'home') {
+  $Step = 'Home page of the new site'
+  $target = "SitePages/$PageName.aspx"
+  $current = "$(Get-PnPHomePage -Connection $conn)".TrimStart('/')
+  $settled = $true
+  if ($current -eq $target) { Write-Ok 'Is the home page' }
+  elseif ($current -ne 'SitePages/Home.aspx') { Write-Note "The home page was changed to $current by someone; it was left alone." }
+  else {
+    try {
+      Set-PnPHomePage -RootFolderRelativeUrl $target -Connection $conn
+      Write-Ok 'Set as the home page of the new site'
+    } catch {
+      Write-Note "The page could not be made the home page: $($_.Exception.Message)"
+      Write-Note "Do it by hand: open $SiteUrl/SitePages, select $PageName.aspx, then choose ... > Make homepage. Or run this script again."
+      $settled = $false   # the marker stays, so the next run tries again
+    }
+  }
+  if ($settled) { Clear-Mark 'home' }
 }
 Clear-Mark 'newsite'
 
 # --- Access ------------------------------------------------------------------------------------------------------
+$shared = $false
 if ($ShareWithEveryone) {
   Write-Step 'Giving everyone in the organization read access'
-  $tenantId = Get-PnPTenantId -Connection $admin
-  $visitors = Get-PnPGroup -AssociatedVisitorGroup -Connection $conn
-  Add-PnPGroupMember -Group $visitors -LoginName "c:0-.f|rolemanager|spo-grid-all-users/$tenantId" -Connection $conn
-  Write-Ok 'Done (guests are not included)'
+  try {
+    $tenantId = "$(Get-PnPTenantId -Connection $admin)".Trim('{}')
+    if ($tenantId -notmatch '^[0-9a-fA-F-]{36}$') { $tenantId = $EntraTenant }
+    if ($tenantId -notmatch '^[0-9a-fA-F-]{36}$') { throw 'The tenant id could not be found. Run again with -EntraTenant <tenant id>.' }
+    $visitors = Get-PnPGroup -AssociatedVisitorGroup -Connection $conn
+    if (-not $visitors -or -not $visitors.Id) { throw 'This site has no visitors group.' }
+    Add-PnPGroupMember -Group $visitors -LoginName "c:0-.f|rolemanager|spo-grid-all-users/$tenantId" -Connection $conn
+    $shared = $true
+    Write-Ok 'Done (guests are not included)'
+  } catch {
+    Write-Note "Not done: $($_.Exception.Message)"
+    Write-Note "Do it by hand: open $SiteUrl, choose Settings > Site permissions > Add members > Share site only, type 'Everyone except external users' and give Read."
+  }
 }
 
 Write-Host "`nReady: $SiteUrl/SitePages/$PageName.aspx" -ForegroundColor Green
@@ -569,7 +648,7 @@ Write-Host "Edit products: $SiteUrl/Lists/MicrosoftProducts"
 Write-Host "Edit features: $SiteUrl/Lists/MicrosoftProductFeatures"
 Write-Host "Edit third-party products: $SiteUrl/Lists/ThirdPartyProducts"
 Write-Host "Answer requests: $SiteUrl/Lists/FeatureRequests"
-if (-not $ShareWithEveryone) { Write-Host 'Only people with access to this site can open it. Run again with -ShareWithEveryone to let the whole organization read it.' }
+if (-not $shared) { Write-Host 'Only people with access to this site can open it. Run again with -ShareWithEveryone to let the whole organization read it.' }
 if ($LogFile) { Write-Host "Log file: $LogFile" }
 Stop-Log
 exit 0

@@ -33,7 +33,9 @@ The script:
 4. creates four lists and fills them: 19 Microsoft products, 68 features, 18 third-party products and 6 sample requests.
    Site visitors get permission to add requests, but not to change or delete any
 5. publishes the app to the tenant app catalog
-6. creates the page `Product-Explorer`. It becomes the home page only if the script created the site
+6. creates and publishes the page `Product-Explorer` with the app on it (full width on a communication site).
+   It becomes the home page only if the script created the site. A page of that name with your own content is
+   never changed
 
 **You can run it again at any time**, also after an error: it continues where it stopped, adds what is missing,
 keeps your edits and never deletes anything. Every run writes a log file to the `logs` folder next to the script and
@@ -65,6 +67,8 @@ On an error the script names the step, shows the full message and says what to d
 | "app catalog did not accept the package" | You are not a site administrator of the Apps site, or you answered No to the question about scripts | SharePoint admin center > Active sites > Apps site > Membership: add yourself as site admin. Answer **Y** if asked to temporarily allow scripts |
 | `Access denied`, `401`, `403`, `unauthorized` | Not a SharePoint Administrator, or no owner of the site in `-SiteUrl` | Sign in with the right account |
 | `Could not load file or assembly`, "already loaded" | Another PnP.PowerShell version is loaded in the same window | Close all PowerShell windows and start `Deploy.cmd` |
+| `You cannot host text controls inside a one column full width section` | An older copy of the script published the page in a way PnP.PowerShell refuses | Run the current script again: it publishes the page it left behind and makes it the home page |
+| "The app could not be put on the page" | SharePoint refused both page layouts | The app itself is installed. Open the page, choose Edit, select **+**, pick *Microsoft Product Explorer*, then Publish |
 | "SharePoint is still activating the app" | The app needs longer than 10 minutes to appear | Run again; the script finishes the page it started |
 
 ## What people get
