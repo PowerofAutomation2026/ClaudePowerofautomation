@@ -72,10 +72,10 @@ gitGraph LR:
 
 <table>
 <tr><td colspan="3" width="800"><h3>What can Microsoft 365 do for you?</h3>🔎 &nbsp;<kbd>&nbsp;teams&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</kbd> &nbsp;<kbd>Ctrl</kbd> + <kbd>K</kbd></td></tr>
-<tr><td>💬</td><td><b>Teams</b></td><td align="right"><sub>Product</sub></td></tr>
-<tr><td>🤖</td><td>Publish to <b>Teams</b></td><td align="right"><sub>Feature in Copilot Studio</sub></td></tr>
-<tr><td>🎫</td><td>Show Jira issues inside <b>Teams</b></td><td align="right"><sub>Request for Jira, under review</sub></td></tr>
-<tr><td>💬</td><td>Hold an online meeting</td><td align="right"><sub>Goal in Teams</sub></td></tr>
+<tr><td>💬</td><td><b>Teams</b></td><td align="right">Product</td></tr>
+<tr><td>🤖</td><td>Publish to <b>Teams</b></td><td align="right">Feature in Copilot Studio</td></tr>
+<tr><td>🎫</td><td>Show Jira issues inside <b>Teams</b></td><td align="right">Request for Jira, under review</td></tr>
+<tr><td>💬</td><td>Hold an online meeting</td><td align="right">Goal in Teams</td></tr>
 </table>
 
 Products, features, tasks and requests are suggested while you type. Search understands “how to share a file”, forgives a
@@ -86,8 +86,8 @@ typing mistake and lights up the matching stops on the map. Choosing a request t
 <table>
 <tr>
 <td width="240" valign="top"><b>Hi Sam, you have 2 open requests and 1 update</b><br><br><ins>See all 2 of mine</ins></td>
-<td width="280" valign="top"><b>Approval template for purchase requests</b><br><kbd>📅 Planned, updated</kbd> &nbsp;●━●━●━○<br><sub>Answer: Good idea. We start in spring.</sub></td>
-<td width="280" valign="top"><b>Sign contracts online</b><br><kbd>◎ New</kbd> &nbsp;●━○━○━○<br><sub>Waiting for an answer</sub></td>
+<td width="280" valign="top"><b>Approval template for purchase requests</b><br><kbd>📅 Planned, updated</kbd> &nbsp;●━●━●━○<br>Answer: Good idea. We start in spring.</td>
+<td width="280" valign="top"><b>Sign contracts online</b><br><kbd>◎ New</kbd> &nbsp;●━○━○━○<br>Waiting for an answer</td>
 </tr>
 </table>
 
@@ -98,55 +98,55 @@ People who sent requests see their own first, as soon as the page opens. What ch
 <h4>🟥 Communicate line</h4>
 <table>
 <tr>
-<td valign="top" width="200"><b>◉ Teams</b><br>Chat, meet and work together<br><br><sub>✅ Included · 4 features</sub></td>
-<td valign="top" width="200"><b>◉ Outlook</b><br>Email and calendar<br><br><sub>✅ Included · 4 features</sub></td>
-<td valign="top" width="200"><b>◉ Viva Engage</b><br>Communities across the company<br><br><sub>✅ Included · 3 features</sub></td>
+<td valign="top" width="200"><b>◉ Teams</b><br>Chat, meet and work together<br><br>✅ Included · 4 features</td>
+<td valign="top" width="200"><b>◉ Outlook</b><br>Email and calendar<br><br>✅ Included · 4 features</td>
+<td valign="top" width="200"><b>◉ Viva Engage</b><br>Communities across the company<br><br>✅ Included · 3 features</td>
 </tr>
 </table>
 
 <h4>🟦 Store and share line</h4>
 <table>
 <tr>
-<td valign="top" width="200"><b>◉ SharePoint</b><br>Team sites, pages and documents<br><br><sub>✅ Included · 4 features</sub></td>
-<td valign="top" width="200"><b>◉ OneDrive</b><br>Your own work files, anywhere<br><br><sub>✅ Included · 4 features</sub></td>
-<td valign="top" width="200"><b>◉ Lists</b><br>Track information as a team<br><br><sub>✅ Included · 4 features</sub></td>
+<td valign="top" width="200"><b>◉ SharePoint</b><br>Team sites, pages and documents<br><br>✅ Included · 4 features</td>
+<td valign="top" width="200"><b>◉ OneDrive</b><br>Your own work files, anywhere<br><br>✅ Included · 4 features</td>
+<td valign="top" width="200"><b>◉ Lists</b><br>Track information as a team<br><br>✅ Included · 4 features</td>
 </tr>
 </table>
 
 <h4>🟩 Create line</h4>
 <table>
 <tr>
-<td valign="top" width="200"><b>◉ Word</b><br>Write professional documents<br><br><sub>✅ Included · 4 features</sub></td>
-<td valign="top" width="200"><b>◉ Excel</b><br>Work with numbers and tables<br><br><sub>✅ Included · 4 features</sub></td>
-<td valign="top" width="200"><b>◉ PowerPoint</b><br>Tell your story in slides<br><br><sub>✅ Included · 3 features</sub></td>
-<td valign="top" width="200"><b>◉ OneNote</b><br>Your digital notebook<br><br><sub>✅ Included · 3 features</sub></td>
-<td valign="top" width="200"><b>◉ Loop</b><br>Content that stays in sync<br><br><sub>✅ Included · 3 features</sub></td>
+<td valign="top" width="200"><b>◉ Word</b><br>Write professional documents<br><br>✅ Included · 4 features</td>
+<td valign="top" width="200"><b>◉ Excel</b><br>Work with numbers and tables<br><br>✅ Included · 4 features</td>
+<td valign="top" width="200"><b>◉ PowerPoint</b><br>Tell your story in slides<br><br>✅ Included · 3 features</td>
+<td valign="top" width="200"><b>◉ OneNote</b><br>Your digital notebook<br><br>✅ Included · 3 features</td>
+<td valign="top" width="200"><b>◉ Loop</b><br>Content that stays in sync<br><br>✅ Included · 3 features</td>
 </tr>
 </table>
 
 <h4>🟨 Plan and organize line</h4>
 <table>
 <tr>
-<td valign="top" width="200"><b>◉ Planner</b><br>Plan work and track tasks<br><br><sub>🟠 Partly premium · 4 features</sub></td>
-<td valign="top" width="200"><b>◉ Forms</b><br>Surveys and quizzes in minutes<br><br><sub>✅ Included · 3 features</sub></td>
-<td valign="top" width="200"><b>◉ Bookings</b><br>Let people book time with you<br><br><sub>✅ Included · 3 features</sub></td>
+<td valign="top" width="200"><b>◉ Planner</b><br>Plan work and track tasks<br><br>🟠 Partly premium · 4 features</td>
+<td valign="top" width="200"><b>◉ Forms</b><br>Surveys and quizzes in minutes<br><br>✅ Included · 3 features</td>
+<td valign="top" width="200"><b>◉ Bookings</b><br>Let people book time with you<br><br>✅ Included · 3 features</td>
 </tr>
 </table>
 
 <h4>🟪 Automate and build line</h4>
 <table>
 <tr>
-<td valign="top" width="200"><b>◉ Power Automate</b><br>Let repetitive work do itself<br><br><sub>🟠 Partly premium · 5 features</sub></td>
-<td valign="top" width="200"><b>◉ Power Apps</b><br>Build apps without heavy coding<br><br><sub>🟠 Partly premium · 4 features</sub></td>
-<td valign="top" width="200"><b>◉ Power BI</b><br>Turn data into interactive reports<br><br><sub>🔶 Separate license · 3 features</sub></td>
+<td valign="top" width="200"><b>◉ Power Automate</b><br>Let repetitive work do itself<br><br>🟠 Partly premium · 5 features</td>
+<td valign="top" width="200"><b>◉ Power Apps</b><br>Build apps without heavy coding<br><br>🟠 Partly premium · 4 features</td>
+<td valign="top" width="200"><b>◉ Power BI</b><br>Turn data into interactive reports<br><br>🔶 Separate license · 3 features</td>
 </tr>
 </table>
 
 <h4>🔷 AI line</h4>
 <table>
 <tr>
-<td valign="top" width="200"><b>◉ Microsoft 365 Copilot</b><br>Your AI assistant at work<br><br><sub>🔶 Separate license · 3 features</sub></td>
-<td valign="top" width="200"><b>◉ Copilot Studio</b><br>Build your own AI agents<br><br><sub>🔶 Separate license · 3 features</sub></td>
+<td valign="top" width="200"><b>◉ Microsoft 365 Copilot</b><br>Your AI assistant at work<br><br>🔶 Separate license · 3 features</td>
+<td valign="top" width="200"><b>◉ Copilot Studio</b><br>Build your own AI agents<br><br>🔶 Separate license · 3 features</td>
 </tr>
 </table>
 
@@ -168,7 +168,7 @@ You set the status and write the answer in a SharePoint list. People see both in
 ### ♿ Readable for everyone
 
 <table>
-<tr><td align="center" width="200">☀️<br><b>Light</b></td><td align="center" width="200">🌙<br><b>Dark</b></td><td align="center" width="200">◐<br><b>High contrast</b><br><sub>light and dark</sub></td><td align="center" width="200">🔠<br><b>Larger text</b><br><sub>two sizes</sub></td></tr>
+<tr><td align="center" width="200">☀️<br><b>Light</b></td><td align="center" width="200">🌙<br><b>Dark</b></td><td align="center" width="200">◐<br><b>High contrast</b><br>light and dark</td><td align="center" width="200">🔠<br><b>Larger text</b><br>two sizes</td></tr>
 </table>
 
 The app works fully with a keyboard, announces results to screen readers and can reduce motion. It respects the motion and
