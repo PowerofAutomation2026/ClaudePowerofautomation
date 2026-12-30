@@ -5,6 +5,8 @@
 <p><b>Microsoft 365 as a metro map, inside SharePoint.</b><br>
 People find the right tool, learn what it can do and ask for what is missing.</p>
 
+<p>Created by <b>Kirolos</b> · <b>Power of Automation</b> ⚡</p>
+
 <p><kbd>&nbsp;No premium license&nbsp;</kbd> <kbd>&nbsp;One command to deploy&nbsp;</kbd> <kbd>&nbsp;Light and dark&nbsp;</kbd> <kbd>&nbsp;Accessible&nbsp;</kbd></p>
 
 <table>
@@ -329,6 +331,7 @@ npm run docs      # refreshes docs/index.html and docs/demo.html (needs Playwrig
 Raise the version in `package.json` and `config/package-solution.json` before you publish a change.
 
 <div align="center">
-<br>
+<h3>🎆 Happy New Year! 🎆</h3>
+<p>Created by <b>Kirolos</b> · <b>Power of Automation</b> ⚡</p>
 <sub>This project is not affiliated with Microsoft. Product names belong to their owners.</sub>
 </div>
