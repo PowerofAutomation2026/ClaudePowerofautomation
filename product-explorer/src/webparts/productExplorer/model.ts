@@ -67,8 +67,11 @@ export interface ICatalog {
   features: IFeature[];
   canEdit: boolean;
   thirdParty: IThirdPartyProduct[];
-  /** Newest first. Undefined when the site has no request list, which hides the whole feature. */
+  /** Newest first: the latest of everyone plus all of the signed-in person. Undefined when the site has no request list, which hides the whole feature. */
   requests?: IFeatureRequest[];
+  /** The signed-in person as SharePoint reports them for this site. Undefined when that could not be read. */
+  user?: { id: number; name: string };
+  siteUrl: string;
   canRequest: boolean;
   requestsListUrl: string;
   productsListUrl: string;
@@ -134,4 +137,25 @@ export function isNews(feature: IFeature, now: number = Date.now()): boolean {
   if (feature.status === 'Retired' || !feature.releaseDate) return false;
   const age: number = now - feature.releaseDate.getTime();
   return age >= 0 && age <= 90 * 24 * 60 * 60 * 1000;
+}
+
+/** A request is open until it is done or declined. */
+export const isOpen = (request: IFeatureRequest): boolean => request.status !== 'Done' && request.status !== 'Declined';
+
+/**
+ * The first name in a display name such as "Sam Rivera" or "Rivera, Sam". Returns '' when the name does not look like
+ * a person's name (an account, an e-mail address), so the greeting can do without it.
+ */
+export function firstName(displayName: string): string {
+  const parts: string[] = displayName.split(',');
+  const first: string = (parts.length === 2 ? parts[1] : parts[0]).trim().split(/\s+/)[0];
+  return first.length > 1 && first.length < 25 && !/[\d@\\/#|:_.()]/.test(first) && (first !== first.toUpperCase() || first === first.toLowerCase()) ? first : '';
+}
+
+/** A short fingerprint of what a requester would notice changing: the status and the answer. It holds no readable text. */
+export function fingerprint(request: IFeatureRequest): string {
+  const text: string = `${request.status}\n${request.response}`;
+  let hash: number = 5381;
+  for (let i: number = 0; i < text.length; i++) hash = ((hash * 33) ^ text.charCodeAt(i)) >>> 0;
+  return hash.toString(36);
 }

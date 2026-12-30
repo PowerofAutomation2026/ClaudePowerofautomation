@@ -1,8 +1,11 @@
 import * as React from 'react';
 import styles from './ProductExplorer.module.scss';
 import type { CatalogService } from '../CatalogService';
-import { CatalogError, INCLUDED_PRODUCT, SEPARATE_LICENSE, isNews, newDraft, score, toWords, type ICatalog, type IFeature, type IFeatureRequest, type IProduct, type IRequestDraft } from '../model';
-import { Badge, colorOf, Dialog, FeatureItem, Highlight, Icon, lineOf } from './parts';
+import { CatalogError, INCLUDED_PRODUCT, SEPARATE_LICENSE, firstName, isNews, newDraft, score, toWords, type ICatalog, type IFeature, type IFeatureRequest, type IProduct, type IRequestDraft } from '../model';
+import { Badge, colorOf, Dialog, FeatureItem, Glyph, Highlight, Icon, lineOf } from './parts';
+import { glyphFor } from './glyphs';
+import { MyRequests } from './MyRequests';
+import { useUpdates } from './updates';
 import { DisplayMenu } from './DisplayMenu';
 import { RequestDialog } from './RequestDialog';
 import { RequestList } from './RequestList';
@@ -51,7 +54,9 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
   const [preferences, setPreferences] = usePreferences();
   const [draft, setDraft] = React.useState<IRequestDraft>(newDraft);
   const [requesting, setRequesting] = React.useState<boolean>(false);
-  const [mineOnly, setMineOnly] = React.useState<boolean>(false);
+  // Which requests to list: undefined follows the person (their own if they have any), a choice wins for the rest of the visit.
+  const [mineChoice, setMineChoice] = React.useState<boolean>();
+  const [focusRequest, setFocusRequest] = React.useState<number>();
   const resultsId: string = React.useId();
   const request = React.useRef<number>(0);
   const lastTry = React.useRef<number>(0);
@@ -95,6 +100,9 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
     styles.explorer, dark && styles.dark, preferences.contrast && styles.contrast, preferences.calm && styles.calm,
     preferences.size !== 'normal' && styles[preferences.size]
   ].filter(c => !!c).join(' ');
+
+  const own: IFeatureRequest[] = React.useMemo(() => (catalog?.requests || []).filter(r => r.mine), [catalog]);
+  const { updated, markSeen } = useUpdates(catalog?.user && `productExplorer.seen:${catalog.siteUrl}:${catalog.user.id}`, own);
 
   if (!catalog) {
     return (
@@ -153,13 +161,18 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
   const shownProducts: IProduct[] = productHits.items;
   const shownGoals: { goal: string; product: IProduct }[] = goalHits.items;
   const shownFeatures: IFeature[] = featureHits.items;
-  const requestHits = pick(requests.filter(r => !mineOnly || r.mine), r => [r.title, r.productName, r.description, r.status, r.requestType]);
+  const requestTexts = (r: IFeatureRequest): string[] => [r.title, r.productName, r.description, r.status, r.requestType];
+  const mineOnly: boolean = mineChoice ?? own.length > 0;
+  const everyHits = pick(requests, requestTexts);
+  const mineHits = pick(own, requestTexts);
+  const requestHits = mineOnly ? mineHits : everyHits;
   const shownRequests: IFeatureRequest[] = requestHits.items;
   const news: IFeature[] = features.filter(f => isNews(f)).slice(0, 6);
   const counts: Record<Tab, number> = { products: shownProducts.length, goals: shownGoals.length, features: shownFeatures.length, requests: shownRequests.length };
   const fuzzy: boolean = { products: productHits, goals: goalHits, features: featureHits, requests: requestHits }[tab].fuzzy && counts[tab] > 0;
   const nouns: Record<Tab, string> = { products: 'products', goals: 'tasks', features: 'features', requests: 'requests' };
-  const filtered: boolean = !!words.length || (tab === 'requests' ? mineOnly : !!activeCategory || includedOnly);
+  const tabCounts: Record<Tab, number> = { ...counts, requests: everyHits.items.length };
+  const filtered: boolean = !!words.length || (tab !== 'requests' && (!!activeCategory || includedOnly));
 
   // Without a search, products hang on the line of their category. A search puts the best match first instead.
   const lines: { name: string; stops: IProduct[] }[] = words.length ? [{ name: '', stops: shownProducts }]
@@ -170,7 +183,20 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
   const compared: IProduct[] = compareIds.map(id => productById.get(id)).filter((p): p is IProduct => !!p);
   const toggleCompare = (id: number): void =>
     setCompareIds(ids => ids.indexOf(id) !== -1 ? ids.filter(i => i !== id) : ids.length < MAX_COMPARE ? [...ids, id] : ids);
-  const clearFilters = (): void => { setQuery(''); setCategory(''); setIncludedOnly(false); setMineOnly(false); };
+  const clearFilters = (): void => { setQuery(''); setCategory(''); setIncludedOnly(false); setMineChoice(false); };
+  /** Goes to one request and makes sure no search or filter hides it. */
+  const openRequest = (id: number, mine: boolean): void => {
+    if (!(mine ? mineHits : everyHits).items.some(r => r.id === id)) setQuery('');
+    setMineChoice(mine);
+    setTab('requests');
+    setFocusRequest(id);
+  };
+  const seeRequests = (mine: boolean): void => { setMineChoice(mine); setTab('requests'); };
+  const alsoRequested: React.ReactNode = words.length > 0 && tab !== 'requests' && everyHits.items.length > 0 && (
+    <button type="button" className={styles.also} onClick={() => seeRequests(false)}>
+      <Glyph name="ticket" />See {everyHits.items.length} matching {everyHits.items.length === 1 ? 'request' : 'requests'}
+    </button>
+  );
   const startRequest = (start: Partial<IRequestDraft> = {}): void => {
     setOpenId(undefined);
     setDraft(current => ({ ...current, ...start }));
@@ -191,7 +217,7 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
         <div className={styles.heroText}>
           <h2>{heading}</h2>
           <p>Find your way around {products.length} products and {features.length} features, in plain language.</p>
-          <SearchBox catalog={catalog} value={query} onChange={setQuery} onOpen={setOpenId} />
+          <SearchBox catalog={catalog} value={query} onChange={setQuery} onOpen={setOpenId} onOpenRequest={id => openRequest(id, false)} />
           {catalog.canRequest && (
             <div className={styles.callout}>
               <i aria-hidden="true" />
@@ -204,11 +230,15 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
         <div className={styles.rails} aria-hidden="true">{categories.slice(0, 8).map((c, i) => <i key={c} style={lineOf(i)} />)}</div>
       </header>
 
+      {own.length > 0 && tab !== 'requests' && !words.length && (
+        <MyRequests name={firstName(catalog.user?.name || '')} requests={own} updated={updated} onSeen={markSeen} onOpen={id => openRequest(id, true)} onAll={() => seeRequests(true)} />
+      )}
+
       <div className={styles.bar}>
         <div className={styles.tabs} role="group" aria-label="View">
           {TABS.filter(t => t.key !== 'requests' || catalog.requests).map(t => (
             <button type="button" key={t.key} aria-pressed={tab === t.key} onClick={() => setTab(t.key)}>
-              {t.label} <span>{counts[t.key]}</span>
+              <Glyph name={t.key} />{t.label} <span>{tabCounts[t.key]}</span>
             </button>
           ))}
         </div>
@@ -225,14 +255,14 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
 
       {tab === 'requests' ? (
         <div className={styles.chips} role="group" aria-label="Filters">
-          <button type="button" aria-pressed={!mineOnly} onClick={() => setMineOnly(false)}>Everyone’s requests</button>
-          <button type="button" aria-pressed={mineOnly} onClick={() => setMineOnly(true)}>My requests</button>
+          <button type="button" aria-pressed={!mineOnly} onClick={() => setMineChoice(false)}>Everyone’s requests <span>{everyHits.items.length}</span></button>
+          <button type="button" aria-pressed={mineOnly} onClick={() => setMineChoice(true)}>My requests <span>{mineHits.items.length}</span></button>
         </div>
       ) : <div className={styles.chips} role="group" aria-label="Filters">
         <button type="button" aria-pressed={!activeCategory} onClick={() => setCategory('')}>Everything</button>
         {categories.map((c, i) => (
           <button type="button" key={c} style={lineOf(i)} aria-pressed={activeCategory === c} onClick={() => setCategory(activeCategory === c ? '' : c)}>
-            <i aria-hidden="true" />{c}
+            {glyphFor(c) ? <Glyph name={glyphFor(c)} /> : <i aria-hidden="true" />}{c}
           </button>
         ))}
         <label><input type="checkbox" checked={includedOnly} onChange={e => setIncludedOnly(e.target.checked)} /> No extra license</label>
@@ -241,6 +271,7 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
       <p id={resultsId} tabIndex={-1} role="status" className={filtered ? styles.summary : styles.hiddenText}>
         {counts[tab]} {counts[tab] === 1 ? nouns[tab].slice(0, -1) : nouns[tab]} found{fuzzy ? '. No exact match, so these are close ones.' : ''}
       </p>
+      {counts[tab] > 0 && alsoRequested}
 
       {tab === 'products' && !filtered && news.length > 0 && (
         <div className={styles.news}>
@@ -255,8 +286,9 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
         <div className={styles.empty}>
           <EndOfLine />
           <h3>Nothing matches</h3>
-          <p>The map ends here. Try a simpler word, or clear the filters.</p>
+          <p>The map ends here. Try a simpler word, or clear the filters.{alsoRequested ? ' Someone has asked for something like it, though.' : ''}</p>
           <div className={styles.center}>
+            {alsoRequested}
             <button type="button" className={styles.primary} onClick={clearFilters}>Clear filters</button>
             {catalog.canRequest && <button type="button" className={styles.quiet} onClick={() => startRequest(query.trim() ? { title: query.trim() } : {})}>Request it instead</button>}
           </div>
@@ -267,7 +299,7 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
         <div key={line.name} className={styles.line} style={line.name ? { ...lineOf(categories.indexOf(line.name)), ['--n' as string]: line.stops.length } : { ['--l' as string]: 'var(--text)', ['--n' as string]: 99 }}>
           {line.name && (
             <p className={styles.lineName} id={`${resultsId}-${index}`}>
-              <i aria-hidden="true" />{line.name} line <span>{line.stops.length} {line.stops.length === 1 ? 'product' : 'products'}</span>
+              <i aria-hidden="true" /><Glyph name={glyphFor(line.name)} />{line.name} line <span>{line.stops.length} {line.stops.length === 1 ? 'product' : 'products'}</span>
             </p>
           )}
           <ul className={styles.grid} aria-labelledby={line.name ? `${resultsId}-${index}` : undefined} aria-label={line.name ? undefined : 'Products'}>
@@ -325,7 +357,7 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
         </ul>
       )}
 
-      {tab === 'requests' && <RequestList requests={shownRequests} words={words} />}
+      {tab === 'requests' && <RequestList requests={shownRequests} words={words} focusId={focusRequest} onFocusDone={() => setFocusRequest(undefined)} updated={updated} onSeen={markSeen} />}
 
       <p className={styles.note}>What you can use depends on your organization’s Microsoft 365 plan. Ask IT if you are unsure.</p>
 
@@ -394,7 +426,7 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
             return id;
           }}
           onClose={() => setRequesting(false)}
-          onFollow={() => { setRequesting(false); clearFilters(); setMineOnly(true); setTab('requests'); }}
+          onFollow={() => { setRequesting(false); clearFilters(); seeRequests(true); }}
         />
       )}
     </section>

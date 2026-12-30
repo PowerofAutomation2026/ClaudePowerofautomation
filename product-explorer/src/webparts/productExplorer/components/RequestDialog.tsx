@@ -1,7 +1,7 @@
 import * as React from 'react';
 import styles from './ProductExplorer.module.scss';
 import { IMPACTS, REQUEST_TYPES, score, toWords, type ICatalog, type IFeatureRequest, type IRequestDraft, type ProductType } from '../model';
-import { Badge, colorOf, Dialog, Icon } from './parts';
+import { Badge, colorOf, Dialog, Glyph, Icon, type IIconSource } from './parts';
 import { statusTone } from './RequestList';
 
 export interface IRequestDialogProps {
@@ -36,10 +36,10 @@ export const RequestDialog: React.FC<IRequestDialogProps> = ({ catalog, draft, o
   }, [step]);
 
   const words: string[] = toWords(filter);
-  const choices: { key: string; title: string; note: string; iconText: string; iconUrl?: string; color: string }[] =
+  const choices: (IIconSource & { key: string; title: string; note: string })[] =
     (draft.productType === 'Microsoft'
-      ? catalog.products.map(p => ({ key: `m${p.id}`, title: p.title, note: p.category, iconText: p.iconText, iconUrl: p.iconUrl, color: p.color }))
-      : catalog.thirdParty.map(p => ({ key: `t${p.id}`, title: p.title, note: p.vendor, iconText: p.iconText, color: p.color })))
+      ? catalog.products.map(p => ({ ...p, key: `m${p.id}`, note: p.category }))
+      : catalog.thirdParty.map(p => ({ ...p, key: `t${p.id}`, note: p.vendor })))
       .filter(c => !words.length || score(words, [c.title, c.note], true) > 0);
 
   const wanted: string[] = toWords(draft.title);
@@ -139,7 +139,7 @@ export const RequestDialog: React.FC<IRequestDialogProps> = ({ catalog, draft, o
           <fieldset className={styles.options}>
             <legend>Kind of request</legend>
             {REQUEST_TYPES.map(t => (
-              <label key={t}><input type="radio" name={`${id}-type`} checked={draft.requestType === t} onChange={() => onChange({ requestType: t })} /> {t}</label>
+              <label key={t}><input type="radio" name={`${id}-type`} checked={draft.requestType === t} onChange={() => onChange({ requestType: t })} /><Glyph name={t} />{t}</label>
             ))}
           </fieldset>
           <div>
@@ -161,7 +161,7 @@ export const RequestDialog: React.FC<IRequestDialogProps> = ({ catalog, draft, o
           {similar.length > 0 && (
             <div className={styles.similar}>
               <h3>Already requested for {draft.productName.trim()}</h3>
-              <ul>{similar.map(r => <li key={r.id}><span>{r.title}</span><Badge text={r.status} tone={statusTone(r.status)} /></li>)}</ul>
+              <ul>{similar.map(r => <li key={r.id}><span>{r.title}</span><Badge text={r.status} tone={statusTone(r.status)} glyph={r.status} /></li>)}</ul>
             </div>
           )}
           <p className={styles.meta}>Your colleagues can see requests in this app, so leave out private details.</p>

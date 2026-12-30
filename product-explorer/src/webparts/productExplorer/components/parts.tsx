@@ -1,6 +1,7 @@
 import * as React from 'react';
 import styles from './ProductExplorer.module.scss';
-import type { IFeature, IProduct, IThirdPartyProduct } from '../model';
+import type { IFeature, IProduct } from '../model';
+import { GLYPHS, glyphFor, NAMED } from './glyphs';
 
 /** Exposes a product's color to the stylesheet as --c. */
 export const colorOf = (product: { color: string }): React.CSSProperties => ({ ['--c' as string]: product.color });
@@ -8,14 +9,35 @@ export const colorOf = (product: { color: string }): React.CSSProperties => ({ [
 /** Exposes the color of a category's line to the stylesheet as --l. The palette itself lives in the stylesheet. */
 export const lineOf = (index: number): React.CSSProperties => ({ ['--l' as string]: `var(--l${Math.max(index, 0) % 8})` });
 
-export const Icon: React.FC<{ product: Pick<IThirdPartyProduct, 'iconText' | 'color'> & { iconUrl?: string } }> = ({ product }) => (
-  <span className={`${styles.icon} ${product.iconUrl ? styles.image : ''}`} style={colorOf(product)} aria-hidden="true">
-    {product.iconUrl ? <img src={product.iconUrl} alt="" /> : product.iconText}
-  </span>
-);
+/** One glyph of the icon family, by name. Renders nothing for an unknown name. Always decoration next to a text. */
+export const Glyph: React.FC<{ name?: string }> = ({ name }) => {
+  const glyph: [string, string?] | undefined = name ? GLYPHS[NAMED[name] || name] : undefined;
+  return glyph ? (
+    <svg className={styles.glyph} viewBox="0 0 24 24" aria-hidden="true">
+      <path d={glyph[0]} pathLength={1} />
+      {glyph[1] && <path d={`M${glyph[1].split(',').join('h.01M')}h.01`} />}
+    </svg>
+  ) : null;
+};
 
-export const Badge: React.FC<{ text: string; tone?: 'good' | 'info' | 'warn' }> = ({ text, tone }) => (
-  <span className={`${styles.badge} ${tone ? styles[tone] : ''}`}>{text}</span>
+export interface IIconSource { iconText: string; color: string; iconUrl?: string; title?: string; category?: string; tagline?: string; goals?: string[] }
+
+/**
+ * The sign of a product: its own image when the list has one, otherwise a glyph that shows what the product is for,
+ * otherwise its letters. `glyph` names one directly.
+ */
+export const Icon: React.FC<{ product: IIconSource; glyph?: string }> = ({ product, glyph }) => {
+  const name: string | undefined = glyph || glyphFor(product.title || '', product.category || '', product.tagline || '', (product.goals || []).join(' '));
+  const kind: string = product.iconUrl ? 'image' : name || 'letters';
+  return (
+    <span className={`${styles.icon} ${product.iconUrl ? styles.image : ''}`} style={colorOf(product)} data-glyph={kind} aria-hidden="true">
+      {product.iconUrl ? <img src={product.iconUrl} alt="" /> : name ? <Glyph name={name} /> : product.iconText}
+    </span>
+  );
+};
+
+export const Badge: React.FC<{ text: string; tone?: 'good' | 'info' | 'warn'; glyph?: string }> = ({ text, tone, glyph }) => (
+  <span className={`${styles.badge} ${tone ? styles[tone] : ''}`}><Glyph name={glyph} />{text}</span>
 );
 
 /** Marks the searched words inside a text. */

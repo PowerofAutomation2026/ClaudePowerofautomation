@@ -73,13 +73,19 @@ On an error the script names the step, shows the full message and says what to d
 
 ## What people get
 
-- **Search** with live suggestions across products, features and tasks. It understands phrases such as "how to share a
-  file", forgives a typing mistake and puts the best match first. `Ctrl+K` jumps to it.
+- **Search** with live suggestions across products, features, tasks and feature requests. It understands phrases such
+  as "how to share a file", forgives a typing mistake and puts the best match first. `Ctrl+K` jumps to it. Choosing a
+  request takes you straight to it, and every tab offers the requests that match what you typed.
 - **A map of your tools**: every category is a colored line and every product a stop on it. The map lights up the
   matches while you search or filter, and inside a product you can hop to the other stops on its line.
 - **I want to…**: start from a task instead of a product name.
 - **Request a feature**: pick a Microsoft product, a product from another company or type one that is not listed, then
   describe the wish in a short form. Similar requests are shown first, and the *Requests* tab shows status and answers.
+- **Your own requests, up front**: people who have sent requests are greeted with their open ones, the status and the
+  answer, as soon as the page opens. A request whose status or answer changed since their last visit is marked
+  *updated*. The *Requests* tab opens on their own requests; one click shows everyone's.
+- **Icons that say what a tool does**: a chat bubble, a spreadsheet grid, a ticket. The app picks one from the product
+  name, or else from its category, tagline and goals, so new and renamed products get a fitting icon too.
 - **Compare** up to three products side by side.
 - **Light and dark mode**. It matches the page until someone chooses, and remembers the choice in that browser.
 - **Accessibility menu**: high contrast, larger text and reduced motion. The app works fully with a keyboard, announces
@@ -94,14 +100,18 @@ opens, every 5 minutes and when someone selects **Refresh**.
 - **Status** (features): *Preview* and *Coming soon* appear under *What's new*.
 - **Release date** (features): appears under *What's new* for 90 days.
 - **Show in app**: turn it off to hide a row without deleting it.
-- **Icon image** (products): link to an official product icon. Otherwise a colored letter is shown.
+- **Icon image** (products): link to an official product icon. Otherwise the app draws an icon in the product's color
+  that fits its name or description; if nothing fits, it shows the letters from **Icon text**.
 
 To hide a shipped row, use *Show in app*. If you delete it, the next run of the script adds it again.
 
 ### Handle requests
 
 Select **Manage requests** in the app, or open the *Feature Requests* list. Set **Status** and write an **Answer**; people see
-both in the app. Everyone who can open the site can read all requests. To be notified about new ones, open the list and choose
+both in the app. Everyone who can open the site can read all requests: the personal summary only decides what is shown
+first, it does not hide anything. The app shows no names with requests. It always loads a person's own requests, however
+old, plus the newest 200 of everyone. To mark what changed, the browser remembers the request numbers a person has seen
+with a short checksum, per site and person; no request text is stored. To be notified about new ones, open the list and choose
 *Automate > Rules*. The sample requests are marked in their answer; delete them when you go live.
 
 License labels are a general guide. Check them against your own plan and correct them in the lists.

@@ -1,15 +1,19 @@
 import * as React from 'react';
 import styles from './ProductExplorer.module.scss';
-import { score, toWords, type ICatalog, type IProduct } from '../model';
-import { Highlight, Icon } from './parts';
+import { score, toWords, type ICatalog, type IFeatureRequest, type IProduct } from '../model';
+import { Glyph, Highlight, Icon } from './parts';
 
-interface ISuggestion { key: string; kind: 'Goal' | 'Product' | 'Feature'; text: string; product: IProduct; rank: number }
+interface ISuggestion { key: string; kind: 'Goal' | 'Product' | 'Feature' | 'Request'; text: string; product?: IProduct; request?: IFeatureRequest; rank: number }
+
+const SHOWN: number = 7;
+const REQUESTS_KEPT: number = 2;
 
 export interface ISearchBoxProps {
   catalog: ICatalog;
   value: string;
   onChange: (value: string) => void;
   onOpen: (productId: number) => void;
+  onOpenRequest: (requestId: number) => void;
 }
 
 const POPULAR: string[] = ['share a file', 'survey', 'approval', 'take notes'];
@@ -24,14 +28,20 @@ function suggest(catalog: ICatalog, words: string[]): ISuggestion[] {
       catalog.features.filter(f => f.productId === product.id).forEach(f =>
         all.push({ key: `f${f.id}`, kind: 'Feature', text: f.title, product, rank: score(words, [f.title, f.description], fuzzy) }));
     });
-    return all.filter(s => s.rank > 0).sort((a, b) => b.rank - a.rank).slice(0, 7);
+    (catalog.requests || []).forEach(request =>
+      all.push({ key: `r${request.id}`, kind: 'Request', text: request.title, request, rank: 0.45 * score(words, [request.title, request.productName, request.description, request.status], fuzzy) })); // four texts score twice as high as two
+    // Best first. Requests never take more than their share while products and features match, and are never crowded out entirely.
+    const hits: ISuggestion[] = all.filter(s => s.rank > 0).sort((a, b) => b.rank - a.rank);
+    const requests: ISuggestion[] = hits.filter(s => s.kind === 'Request');
+    const others: ISuggestion[] = hits.filter(s => s.kind !== 'Request').slice(0, SHOWN - Math.min(requests.length, REQUESTS_KEPT));
+    return others.concat(requests.slice(0, SHOWN - others.length)).sort((a, b) => b.rank - a.rank);
   };
   const exact: ISuggestion[] = find(false);
   return exact.length ? exact : find(true);
 }
 
 /** Search field with live suggestions, following the ARIA combobox pattern. */
-export const SearchBox: React.FC<ISearchBoxProps> = ({ catalog, value, onChange, onOpen }) => {
+export const SearchBox: React.FC<ISearchBoxProps> = ({ catalog, value, onChange, onOpen, onOpenRequest }) => {
   const [open, setOpen] = React.useState<boolean>(false);
   const [active, setActive] = React.useState<number>(-1);
   const input = React.useRef<HTMLInputElement>(null);
@@ -55,7 +65,11 @@ export const SearchBox: React.FC<ISearchBoxProps> = ({ catalog, value, onChange,
   }, []);
 
   const change = (next: string): void => { onChange(next); setActive(-1); setOpen(true); };
-  const choose = (s: ISuggestion): void => { setOpen(false); setActive(-1); onOpen(s.product.id); };
+  const choose = (s: ISuggestion): void => {
+    setOpen(false);
+    setActive(-1);
+    if (s.request) onOpenRequest(s.request.id); else if (s.product) onOpen(s.product.id);
+  };
 
   const onKeyDown = (e: React.KeyboardEvent): void => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
@@ -81,7 +95,7 @@ export const SearchBox: React.FC<ISearchBoxProps> = ({ catalog, value, onChange,
           ref={input}
           type="text"
           role="combobox"
-          aria-label="Search products, features and tasks"
+          aria-label={catalog.requests ? 'Search products, features, tasks and requests' : 'Search products, features and tasks'}
           aria-expanded={expanded}
           aria-controls={`${id}-list`}
           aria-autocomplete="list"
@@ -112,9 +126,11 @@ export const SearchBox: React.FC<ISearchBoxProps> = ({ catalog, value, onChange,
             onMouseEnter={() => setActive(i)}
             onClick={() => choose(s)}
           >
-            <Icon product={s.product} />
+            {s.product ? <Icon product={s.product} /> : <span className={styles.ticketIcon} aria-hidden="true"><Glyph name="ticket" /></span>}
             <span className={styles.suggestionText}><Highlight text={s.text} words={words} /></span>
-            <span className={styles.suggestionKind}>{s.kind === 'Product' ? 'Product' : `${s.kind} in ${s.product.title}`}</span>
+            <span className={styles.suggestionKind}>
+              {s.request ? `Request for ${s.request.productName}, ${s.request.status.toLowerCase()}` : s.kind === 'Product' ? 'Product' : `${s.kind} in ${s.product?.title}`}
+            </span>
           </li>
         ))}
       </ul>

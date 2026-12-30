@@ -53,7 +53,7 @@ export class CatalogService {
   }
 
   public async load(): Promise<ICatalog> {
-    const [productRows, featureRows, canEdit, thirdParty, requests, canRequest] = await Promise.all([
+    const [productRows, featureRows, canEdit, thirdParty, mine, canRequest] = await Promise.all([
       this._items<IProductRow>('MicrosoftProducts', PRODUCT_FIELDS),
       this._items<IFeatureRow>('MicrosoftProductFeatures', FEATURE_FIELDS),
       this._canAdd('MicrosoftProductFeatures'),
@@ -96,7 +96,10 @@ export class CatalogService {
       })).sort(byOrder);
 
     return {
-      products, features, canEdit, thirdParty, requests, canRequest,
+      products, features, canEdit, thirdParty, canRequest,
+      requests: mine?.requests,
+      user: mine?.user,
+      siteUrl: this._siteUrl,
       requestsListUrl: `${this._siteUrl}/Lists/FeatureRequests`,
       productsListUrl: `${this._siteUrl}/Lists/MicrosoftProducts`,
       featuresListUrl: `${this._siteUrl}/Lists/MicrosoftProductFeatures`
@@ -135,13 +138,24 @@ export class CatalogService {
     })).sort(byOrder);
   }
 
-  private async _requests(): Promise<IFeatureRequest[] | undefined> {
+  /**
+   * The newest requests of everyone, plus every request of the signed-in person, however old.
+   * Who that is always comes from SharePoint, for this site, because user ids differ per site.
+   */
+  private async _requests(): Promise<{ requests: IFeatureRequest[]; user?: { id: number; name: string } } | undefined> {
     return this._optional(async () => {
+      const items: string = `${this._listApi('FeatureRequests')}/items?$select=${REQUEST_FIELDS}&$orderby=Id desc`;
       const [page, me] = await Promise.all([
-        this._get<IPage<IRequestRow>>(`${this._listApi('FeatureRequests')}/items?$select=${REQUEST_FIELDS}&$orderby=Id desc&$top=200`),
-        this._get<{ Id: number }>(`${this._siteUrl}/_api/web/currentuser?$select=Id`)
+        this._get<IPage<IRequestRow>>(`${items}&$top=200`),
+        this._get<{ Id: number; Title?: string | null }>(`${this._siteUrl}/_api/web/currentuser?$select=Id,Title`).catch(() => undefined)
       ]);
-      return page.value.map(r => ({
+      const rows: Map<number, IRequestRow> = new Map(page.value.map(r => [r.Id, r]));
+      if (me) {
+        // Extra, so a failure (for example a very large list without an index) only costs the older own requests.
+        const own: IRequestRow[] = await this._pages<IRequestRow>(`${items}&$filter=AuthorId eq ${Number(me.Id)}&$top=200`).catch(() => []);
+        own.forEach(r => rows.set(r.Id, r));
+      }
+      const requests: IFeatureRequest[] = Array.from(rows.values()).sort((a, b) => b.Id - a.Id).map(r => ({
         id: r.Id,
         title: r.Title || '',
         productName: r.ProductName || '',
@@ -152,8 +166,9 @@ export class CatalogService {
         status: r.Status || 'New',
         response: r.Response || '',
         created: new Date(r.Created),
-        mine: r.AuthorId === me.Id
+        mine: !!me && r.AuthorId === me.Id
       }));
+      return { requests, user: me && { id: me.Id, name: me.Title || '' } };
     });
   }
 
@@ -173,9 +188,14 @@ export class CatalogService {
     return `${this._siteUrl}/_api/web/GetList('${literal}')`;
   }
 
-  private async _items<T>(list: string, fields: string): Promise<T[]> {
+  private _items<T>(list: string, fields: string): Promise<T[]> {
+    return this._pages<T>(`${this._listApi(list)}/items?$select=${fields}&$top=1000`);
+  }
+
+  /** Reads a query to the end, following the links to the next page. */
+  private async _pages<T>(first: string): Promise<T[]> {
     const rows: T[] = [];
-    let url: string | undefined = `${this._listApi(list)}/items?$select=${fields}&$top=1000`;
+    let url: string | undefined = first;
     while (url) {
       const page: IPage<T> = await this._get<IPage<T>>(url);
       rows.push(...page.value);

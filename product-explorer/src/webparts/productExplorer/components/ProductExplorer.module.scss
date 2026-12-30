@@ -189,7 +189,8 @@
   display: flex; flex-wrap: wrap; gap: 3px; padding: 3px; border: 2px solid var(--text); border-radius: 14px; background: var(--bg);
   button { min-height: 40px; padding: 6px 16px; border: 0; border-radius: 9px; background: none; font-weight: 700; transition: background .2s; }
   button:hover { background: var(--soft); }
-  button span { margin-left: 4px; font-family: var(--mono); font-size: calc(var(--fs) * .87); font-weight: 400; }
+  button { display: inline-flex; align-items: center; gap: 7px; }
+  button span { font-family: var(--mono); font-size: calc(var(--fs) * .87); font-weight: 400; }
   button[aria-pressed='true'] { background: var(--text); color: var(--bg); }
 }
 .sync { display: flex; flex-wrap: wrap; gap: 14px; align-items: center; color: var(--muted); font-size: calc(var(--fs) * .92); }
@@ -198,12 +199,20 @@
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 22px;
   button { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 16px; border: 1.5px solid var(--line); border-radius: 19px; background: var(--bg); transition: border-color .2s; }
   button i { width: 14px; height: 14px; border: 3.5px solid var(--l); border-radius: 50%; transition: background .2s; }
+  button svg { color: var(--l); stroke-width: 2.2; }
+  button span { font-family: var(--mono); font-size: calc(var(--fs) * .87); }
   button:hover { border-color: var(--text); }
   button:hover i, button[aria-pressed='true'] i { background: var(--l); }
   button[aria-pressed='true'] { border-color: var(--text); background: var(--text); color: var(--bg); }
   label { display: inline-flex; align-items: center; gap: 8px; min-height: 38px; margin-left: 8px; }
 }
 .summary { margin: -6px 0 16px !important; color: var(--muted); }
+/* Requests that match the search, offered from the other tabs. */
+.also {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 36px; margin: -6px 0 18px; padding: 4px 14px; border: 1.5px dashed var(--text); border-radius: 18px; background: var(--bg);
+  &:hover { background: var(--pop); color: var(--popText); border-style: solid; }
+  .center & { margin: 0; min-height: 40px; }
+}
 
 .primary, .quiet { display: inline-flex; align-items: center; min-height: 40px; padding: 6px 18px; border: 1.5px solid var(--text); border-radius: 11px; background: var(--bg); text-decoration: none; transition: background .2s; }
 .quiet:hover { background: var(--soft); }
@@ -221,6 +230,7 @@
 .lineName {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px !important; font-size: calc(var(--fs) * 1.1); font-weight: 700;
   i { width: 30px; height: 7px; border-radius: 4px; background: var(--l); }
+  svg { margin-right: -2px; color: var(--l); stroke-width: 2.2; }
   span { font-family: var(--mono); font-size: calc(var(--fs) * .87); font-weight: 400; color: var(--muted); }
 }
 .grid { flex: 1; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(var(--w), 100%), 1fr)); gap: 32px 18px; padding-top: 11px; }
@@ -258,14 +268,25 @@
   label { position: relative; z-index: 1; display: inline-flex; align-items: center; gap: 8px; min-height: 36px; }
 }
 
+/* The sign of a product: a white glyph on the product's own color. Stops are lit like station lamps. */
 .icon {
-  flex: none; display: inline-grid; place-items: center; width: 52px; height: 52px; border-radius: 14px; color: #ffffff; font-size: 21px; font-weight: 700;
+  flex: none; display: inline-grid; place-items: center; width: 52px; height: 52px; border-radius: 27%; color: #ffffff; font-size: 21px; font-weight: 700;
   background: linear-gradient(var(--c), color-mix(in srgb, var(--c) 78%, #000000)); box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .22);
   img { width: 100%; height: 100%; object-fit: contain; }
+  path + path { stroke: #ffd966; }
 }
+/* Beside text a glyph is drawn larger than other small icons, because its drawing leaves a margin. */
+.explorer .glyph { width: 1.5em; height: 1.5em; margin: -.2em 0; stroke-width: 1.9; path + path { stroke-width: 3.3; } }
+.explorer .icon svg, .explorer .ticketIcon svg { width: 100%; height: 100%; margin: 0; }
+/* A glyph redraws itself, like a line being laid, when its row or card gets attention. */
+.icon:hover, .card:hover, button:hover, label:hover, li[aria-selected='true'], button:focus-visible, .card:focus-within {
+  .glyph path:first-child { animation: trace .7s var(--ease); }
+  .glyph path + path { animation: blink .7s var(--ease); }
+}
+.ticketIcon { flex: none; display: inline-grid; place-items: center; width: 32px; height: 32px; border: 1.5px solid var(--popText); border-radius: 9px; background: var(--pop); color: var(--popText); }
 .image { background: none; box-shadow: none; }
 
-.badge { display: inline-block; padding: 2px 10px; border: 1px solid transparent; border-radius: 12px; font-size: calc(var(--fs) * .82); background: var(--soft); color: var(--muted); }
+.badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 10px; border: 1px solid transparent; border-radius: 12px; font-size: calc(var(--fs) * .82); background: var(--soft); color: var(--muted); }
 .badges { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
 .good { background: var(--goodBg); color: var(--good); }
 .warn { background: var(--warnBg); color: var(--warn); }
@@ -392,6 +413,27 @@
 }
 
 /* ---------- Requests ---------- */
+/* The person's own requests, above the catalog. */
+.mine {
+  display: grid; grid-template-columns: minmax(0, 16em) minmax(0, 1fr); align-items: center; gap: 10px 18px; margin-top: 16px; padding: 12px 14px; border: 2px solid var(--text); border-radius: 16px; background: var(--bg);
+  ul { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 10px; }
+  li button {
+    display: grid; align-content: start; width: 100%; height: 100%; padding: 8px 12px; border: 1.5px solid var(--line); border-radius: 12px; background: var(--page); text-align: left;
+    transition: border-color .2s, box-shadow .25s var(--ease);
+  }
+  li button:hover { border-color: var(--text); box-shadow: 4px 4px 0 var(--pop); }
+  b, .mineAnswer { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .badges { margin: 3px 0; }
+}
+.mineHead {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px 16px;
+  h3 { display: flex; align-items: flex-start; gap: 10px; font-size: calc(var(--fs) * 1.1); }
+  h3 svg { flex: none; width: 1.6em; height: 1.6em; margin: -.1em 0 0; border: 1.5px solid var(--popText); border-radius: 7px; background: var(--pop); color: var(--popText); }
+  button { min-height: 32px; margin-left: calc(1.6em * 1.1 + 10px); }
+}
+.mineAnswer { color: var(--muted); font-size: calc(var(--fs) * .92); }
+/* The card someone was sent to. */
+.arrived { outline: 3px solid var(--accent); outline-offset: 2px; box-shadow: 6px 6px 0 var(--pop); animation: arrive .9s var(--ease); }
 /* A dashed line: a stop that is not on the map yet. */
 .callout {
   display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; margin-top: 22px;
@@ -405,7 +447,7 @@
 }
 .explorer .bright { color: var(--popText); }
 .center { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px; }
-.meta { color: var(--muted); font-size: calc(var(--fs) * .92); }
+.meta { color: var(--muted); font-size: calc(var(--fs) * .92); svg { margin: -.2em 3px -.2em 0; vertical-align: -.2em; } }
 /* How far a request has travelled: new, under review, planned, done. */
 .track {
   display: flex; align-items: center; margin-left: auto;
@@ -449,7 +491,7 @@
   b { font-weight: 700; }
   small { color: var(--muted); font-size: calc(var(--fs) * .87); }
 }
-.options { display: flex; flex-wrap: wrap; gap: 6px 20px; legend { float: left; width: 100%; } label { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; } }
+.options { display: flex; flex-wrap: wrap; gap: 6px 20px; legend { float: left; width: 100%; } label { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; } svg { margin-right: -3px; color: var(--muted); } }
 .similar {
   padding: 14px 18px; border: 1.5px dashed var(--muted); border-radius: 14px; background: var(--soft);
   h3 { margin: 0 0 8px; font-size: var(--fs); }
@@ -476,6 +518,7 @@
 }
 
 /* ---------- Narrow columns, motion, Windows high contrast ---------- */
+@container (max-width: 940px) { .mine { grid-template-columns: minmax(0, 1fr); li:nth-child(n + 3) { display: none; } } .mineHead button { margin-left: 0; } }
 @container (min-width: 940px) {
   .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .explorer .map { display: block; }
@@ -494,12 +537,16 @@
   .display { margin-left: 0; }
   .chips label { margin-left: 0; }
   .goals i { display: none; }
+  .mine li:nth-child(n + 2), .mineAnswer { display: none; }
   .dialogBody { padding: 20px; }
   .detailHead { margin: -20px -20px 0; padding: 22px 64px 20px 20px; .icon { width: 52px; height: 52px; font-size: 21px; } }
   .hop { margin: 0 -20px 18px; }
 }
 
 @keyframes lay { from { stroke-dashoffset: 1; } }
+@keyframes trace { from { stroke-dasharray: 1; stroke-dashoffset: 1; } to { stroke-dasharray: 1; stroke-dashoffset: 0; } }
+@keyframes blink { 0%, 55% { opacity: 0; } 70% { opacity: 1; stroke-width: 5.5; } }
+@keyframes arrive { from { outline-offset: 14px; outline-color: transparent; } }
 @keyframes ride { from { stroke-dashoffset: 1; } to { stroke-dashoffset: 0; } }
 @keyframes march { to { stroke-dashoffset: -11.1; } }
 @keyframes pop { from { transform: scale(0); } }

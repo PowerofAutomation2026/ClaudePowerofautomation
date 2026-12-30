@@ -21,16 +21,41 @@ function host(content) {
     ThirdPartyProducts: content.thirdParty.map((p, i) => ({ ...p, Id: i + 1 })),
     FeatureRequests: content.requests.map((r, i) => ({ ...r, Id: i + 1, AuthorId: i % 3 ? 8 : 7, Created: new Date(Date.now() - (20 - i) * 864e5).toISOString() }))
   };
+  // ?many adds enough requests of other people to push the sample ones out of the newest 200.
+  if (options.has('many')) {
+    for (let i = 0; i < 230; i++) {
+      rows.FeatureRequests.push({ Title: `Filler request ${i + 1}`, ProductName: i % 2 ? 'Teams' : 'Zoom', ProductType: i % 2 ? 'Microsoft' : 'Third party', RequestType: 'Improvement',
+        Description: 'Generated for the preview.', Impact: 'My team', Status: 'New', Response: null, Id: 7 + i, AuthorId: 20 + i % 5, Created: new Date(Date.now() - (230 - i) * 36e5).toISOString() });
+    }
+  }
+  // A test can change rows before the page loads: sessionStorage.demoPatch = '{"1":{"Status":"Done"}}'.
+  try {
+    const patch = JSON.parse(sessionStorage.getItem('demoPatch') || '{}');
+    rows.FeatureRequests.forEach(r => Object.assign(r, patch[r.Id]));
+  } catch { /* no patch */ }
   if (options.has('norequests')) { delete rows.FeatureRequests; delete rows.ThirdPartyProducts; }
+  // The signed-in person: ?user=8, ?user=5 (no requests), and ?title= to try other display names.
+  const users = { 7: 'Sam Rivera', 8: 'Okafor, Chidi', 5: 'Madonna' };
+  const me = Number(options.get('user')) || 7;
+  window.demoCalls = [];
   window.demoStatus = Number(options.get('status')) || 200;
   const spHttpClient = {
     async get(url) {
-      if (url.includes('/currentuser')) return { ok: true, status: 200, json: async () => ({ Id: 7 }) };
+      window.demoCalls.push(decodeURIComponent(url));
+      if (url.includes('/currentuser')) return { ok: true, status: 200, json: async () => ({ Id: me, Title: options.has('title') ? options.get('title') : users[me] || '' }) };
       let status = window.demoStatus;
       const list = decodeURIComponent(url).match(/GetList\('\/sites\/demo\/Lists\/(\w+)'\)/)[1];
       if (!rows[list]) status = 404;
       let body = { Low: !options.has('reader') ? '4294967295' : list === 'FeatureRequests' ? '3' : '1' };
-      if (status === 200 && list === 'FeatureRequests' && url.includes('/items?')) body = { value: rows[list].slice().reverse() };
+      const author = (decodeURIComponent(url).match(/AuthorId eq (\d+)/) || [])[1];
+      if (author && window.demoFilterStatus) status = window.demoFilterStatus;
+      if (status === 200 && list === 'FeatureRequests' && url.includes('/items?')) {
+        const skip = Number((url.match(/skip=(\d+)/) || [])[1] || 0);
+        const top = author ? 3 : 200; // small pages for the own requests, so paging is really used
+        const found = rows[list].filter(r => !author || r.AuthorId === Number(author)).sort((a, b) => b.Id - a.Id);
+        body = { value: found.slice(skip, skip + top) };
+        if (author && found.length > skip + top) body['@odata.nextLink'] = `${url.split('&skip=')[0]}&skip=${skip + top}`;
+      }
       else if (status === 200 && url.includes('/items?')) {
         const skip = Number((url.match(/skip=(\d+)/) || [])[1] || 0);
         body = { value: rows[list].slice(skip, skip + 40) };
@@ -42,7 +67,7 @@ function host(content) {
       await new Promise(done => setTimeout(done, 400)); // a real save takes a moment
       const status = window.demoPostStatus || 201;
       const list = rows.FeatureRequests;
-      const row = { ...JSON.parse(request.body), Id: list.length + 1, AuthorId: 7, Status: 'New', Response: null, Created: new Date().toISOString() };
+      const row = { ...JSON.parse(request.body), Id: list.length + 1, AuthorId: me, Status: 'New', Response: null, Created: new Date().toISOString() };
       if (status === 201) list.push(row);
       return { ok: status === 201, status, json: async () => row };
     }
