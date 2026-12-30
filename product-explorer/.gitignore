@@ -39,3 +39,4 @@ obj
 # Styles Generated Code
 *.scss.ts
 preview/preview.html
+release
