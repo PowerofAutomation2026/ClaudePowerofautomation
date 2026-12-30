@@ -1,0 +1,39 @@
+{
+  "$schema": "https://developer.microsoft.com/json-schemas/spfx-build/package-solution.schema.json",
+  "solution": {
+    "name": "Microsoft Product Explorer",
+    "id": "76c63713-0013-497e-adf4-1f7eba52bffa",
+    "version": "1.0.0.0",
+    "includeClientSideAssets": true,
+    "skipFeatureDeployment": true,
+    "developer": {
+      "name": "",
+      "websiteUrl": "",
+      "privacyUrl": "",
+      "termsOfUseUrl": "",
+      "mpnId": "Undefined-1.24.2"
+    },
+    "metadata": {
+      "shortDescription": {
+        "default": "A friendly guide to Microsoft products and features, driven by SharePoint lists."
+      },
+      "longDescription": {
+        "default": "A friendly guide to Microsoft products and features, driven by SharePoint lists."
+      },
+      "screenshotPaths": [],
+      "videoUrl": "",
+      "categories": []
+    },
+    "features": [
+      {
+        "title": "Microsoft Product Explorer",
+        "description": "The feature that activates the Microsoft Product Explorer web part.",
+        "id": "bd26fa6a-48cf-4649-9a09-35d7d6fd897c",
+        "version": "1.0.0.0"
+      }
+    ]
+  },
+  "paths": {
+    "zippedPackage": "solution/microsoft-product-explorer.sppkg"
+  }
+}

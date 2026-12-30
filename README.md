@@ -1,3 +1,5 @@
+> Also in this repository: [Microsoft Product Explorer](product-explorer/README.md), a SharePoint app that needs no premium license.
+
 # Ownership Command Center
 
 A Power Apps **code app** (React + TypeScript) for Power Platform admins:

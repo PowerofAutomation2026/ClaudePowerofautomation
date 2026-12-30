@@ -1,0 +1,313 @@
+import * as React from 'react';
+import styles from './ProductExplorer.module.scss';
+import type { CatalogService } from '../CatalogService';
+import { CatalogError, INCLUDED_PRODUCT, SEPARATE_LICENSE, isNews, score, toWords, type ICatalog, type IFeature, type IProduct } from '../model';
+import { Badge, colorOf, Dialog, FeatureItem, Highlight, Icon } from './parts';
+import { DisplayMenu } from './DisplayMenu';
+import { SearchBox } from './SearchBox';
+import { usePreferences } from './preferences';
+
+export interface IProductExplorerProps {
+  service: CatalogService;
+  heading: string;
+  refreshMinutes: number;
+  isDark: boolean;
+}
+
+type Tab = 'products' | 'goals' | 'features';
+const TABS: { key: Tab; label: string }[] = [
+  { key: 'products', label: 'Products' },
+  { key: 'goals', label: 'I want to…' },
+  { key: 'features', label: 'All features' }
+];
+const MAX_COMPARE: number = 3;
+
+const licenseTone = (license: string): 'good' | 'warn' => license === INCLUDED_PRODUCT ? 'good' : 'warn';
+
+/** Feeds the pointer position to the card's spotlight. */
+const trackPointer = (e: React.PointerEvent<HTMLElement>): void => {
+  const box: DOMRect = e.currentTarget.getBoundingClientRect();
+  e.currentTarget.style.setProperty('--x', `${e.clientX - box.left}px`);
+  e.currentTarget.style.setProperty('--y', `${e.clientY - box.top}px`);
+};
+
+const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, refreshMinutes, isDark }) => {
+  const [catalog, setCatalog] = React.useState<ICatalog>();
+  const [error, setError] = React.useState<CatalogError>();
+  const [syncedAt, setSyncedAt] = React.useState<Date>();
+  const [busy, setBusy] = React.useState<boolean>(false);
+  const [tab, setTab] = React.useState<Tab>('products');
+  const [query, setQuery] = React.useState<string>('');
+  const [category, setCategory] = React.useState<string>('');
+  const [includedOnly, setIncludedOnly] = React.useState<boolean>(false);
+  const [openId, setOpenId] = React.useState<number>();
+  const [compareIds, setCompareIds] = React.useState<number[]>([]);
+  const [comparing, setComparing] = React.useState<boolean>(false);
+  const [preferences, setPreferences] = usePreferences();
+  const resultsId: string = React.useId();
+  const request = React.useRef<number>(0);
+  const lastTry = React.useRef<number>(0);
+
+  const sync = React.useCallback(async (): Promise<void> => {
+    const current: number = ++request.current;
+    lastTry.current = Date.now();
+    setBusy(true);
+    try {
+      const next: ICatalog = await service.load();
+      if (current !== request.current) return;
+      setCatalog(next);
+      setSyncedAt(new Date());
+      setError(undefined);
+    } catch (e) {
+      if (current !== request.current) return;
+      setError(e instanceof CatalogError ? e : new CatalogError('other', 'SharePoint could not be reached.'));
+    }
+    setBusy(false);
+  }, [service]);
+
+  // Keep in step with the lists: on load, on a timer while visible, and when the user comes back to the tab.
+  React.useEffect(() => {
+    setCatalog(undefined);
+    const interval: number = refreshMinutes * 60000;
+    const syncIfDue = (): void => {
+      if (!document.hidden && Date.now() - lastTry.current >= interval) sync().catch(() => undefined);
+    };
+    sync().catch(() => undefined);
+    const timer: number = window.setInterval(syncIfDue, 15000);
+    document.addEventListener('visibilitychange', syncIfDue);
+    return () => {
+      request.current++;
+      window.clearInterval(timer);
+      document.removeEventListener('visibilitychange', syncIfDue);
+    };
+  }, [sync, refreshMinutes]);
+
+  const dark: boolean = preferences.theme === 'auto' ? isDark : preferences.theme === 'dark';
+  const rootClass: string = [
+    styles.explorer, dark && styles.dark, preferences.contrast && styles.contrast, preferences.calm && styles.calm,
+    preferences.size !== 'normal' && styles[preferences.size]
+  ].filter(c => !!c).join(' ');
+
+  if (!catalog) {
+    return (
+      <section className={rootClass}>
+        {error ? (
+          <div className={styles.empty} role="alert">
+            <h2>{error.kind === 'missing' ? 'Almost ready' : error.kind === 'denied' ? 'You need access' : 'Something went wrong'}</h2>
+            <p>{error.message}</p>
+            {error.kind === 'missing' && <p>Run <code>Deploy-ProductExplorer.ps1</code> for this site, or choose the right site in the web part settings.</p>}
+            {error.kind === 'denied' && <p>Ask the site owner to give you read access.</p>}
+            <button type="button" className={styles.primary} onClick={sync} disabled={busy}>Try again</button>
+          </div>
+        ) : <div className={styles.empty} role="status"><span className={styles.loader} aria-hidden="true" />Loading products…</div>}
+      </section>
+    );
+  }
+
+  const { products, features } = catalog;
+  const words: string[] = toWords(query);
+  const productById: Map<number, IProduct> = new Map(products.map(p => [p.id, p]));
+  const featuresOf = (id: number): IFeature[] => features.filter(f => f.productId === id);
+  const categories: string[] = products.map(p => p.category).filter((c, i, all) => all.indexOf(c) === i);
+  const activeCategory: string = categories.indexOf(category) === -1 ? '' : category;
+  const inScope = (p: IProduct): boolean => !activeCategory || p.category === activeCategory;
+
+  const usable = (p: IProduct): boolean => inScope(p) && (!includedOnly || p.license !== SEPARATE_LICENSE);
+
+  // Best matches first. When nothing matches exactly, allow one typing mistake per word.
+  const pick = <T,>(items: T[], texts: (item: T) => string[]): { items: T[]; fuzzy: boolean } => {
+    if (!words.length) return { items, fuzzy: false };
+    const rank = (fuzzy: boolean): T[] => items
+      .map((item, index) => ({ item, index, rank: score(words, texts(item), fuzzy) }))
+      .filter(r => r.rank > 0)
+      .sort((a, b) => b.rank - a.rank || a.index - b.index)
+      .map(r => r.item);
+    const exact: T[] = rank(false);
+    return exact.length ? { items: exact, fuzzy: false } : { items: rank(true), fuzzy: true };
+  };
+  const productHits = pick(products.filter(usable), p =>
+    [p.title, p.goals.join(' '), p.tagline, `${p.description} ${p.category}`, featuresOf(p.id).map(f => `${f.title} ${f.description}`).join(' ')]);
+  const goalHits = pick(
+    products.filter(usable).reduce<{ goal: string; product: IProduct }[]>((all, product) => all.concat(product.goals.map(goal => ({ goal, product }))), []),
+    g => [g.goal, g.product.title]);
+  const featureHits = pick(
+    features.filter(f => inScope(productById.get(f.productId) as IProduct) && (!includedOnly || f.license === 'Included')),
+    f => [f.title, f.description, f.howTo, (productById.get(f.productId) as IProduct).title]);
+  const shownProducts: IProduct[] = productHits.items;
+  const shownGoals: { goal: string; product: IProduct }[] = goalHits.items;
+  const shownFeatures: IFeature[] = featureHits.items;
+  const news: IFeature[] = features.filter(f => isNews(f)).slice(0, 6);
+  const counts: Record<Tab, number> = { products: shownProducts.length, goals: shownGoals.length, features: shownFeatures.length };
+  const fuzzy: boolean = { products: productHits, goals: goalHits, features: featureHits }[tab].fuzzy && counts[tab] > 0;
+  const nouns: Record<Tab, string> = { products: 'products', goals: 'tasks', features: 'features' };
+  const filtered: boolean = !!words.length || !!activeCategory || includedOnly;
+
+  const opened: IProduct | undefined = openId === undefined ? undefined : productById.get(openId);
+  const compared: IProduct[] = compareIds.map(id => productById.get(id)).filter((p): p is IProduct => !!p);
+  const toggleCompare = (id: number): void =>
+    setCompareIds(ids => ids.indexOf(id) !== -1 ? ids.filter(i => i !== id) : ids.length < MAX_COMPARE ? [...ids, id] : ids);
+  const clearFilters = (): void => { setQuery(''); setCategory(''); setIncludedOnly(false); };
+
+  return (
+    <section className={rootClass}>
+      <a className={styles.skip} href={`#${resultsId}`} onClick={e => { e.preventDefault(); document.getElementById(resultsId)?.focus(); }}>Skip to results</a>
+      <header className={styles.hero}>
+        <div className={styles.sky} aria-hidden="true">
+          <i /><i /><i />
+          <div className={styles.floaters}>{products.slice(0, 9).map(p => <Icon key={p.id} product={p} />)}</div>
+        </div>
+        <DisplayMenu preferences={preferences} isDark={dark} onChange={setPreferences} />
+        <h2>{heading}</h2>
+        <p>Explore {products.length} products and {features.length} features, in plain language.</p>
+        <SearchBox catalog={catalog} value={query} onChange={setQuery} onOpen={setOpenId} />
+      </header>
+
+      <div className={styles.bar}>
+        <div className={styles.tabs} role="group" aria-label="View">
+          {TABS.map(t => (
+            <button type="button" key={t.key} aria-pressed={tab === t.key} onClick={() => setTab(t.key)}>
+              {t.label} <span>{counts[t.key]}</span>
+            </button>
+          ))}
+        </div>
+        <div className={styles.sync}>
+          <span role="status">
+            {busy ? 'Syncing…' : error ? 'Could not sync. Showing the last copy.' : syncedAt ? `Synced ${syncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}
+          </span>
+          <button type="button" className={styles.quiet} onClick={sync} disabled={busy}>Refresh</button>
+          {catalog.canEdit && <a href={catalog.productsListUrl} target="_blank" rel="noopener noreferrer">Edit products</a>}
+          {catalog.canEdit && <a href={catalog.featuresListUrl} target="_blank" rel="noopener noreferrer">Edit features</a>}
+        </div>
+      </div>
+
+      <div className={styles.chips} role="group" aria-label="Filters">
+        <button type="button" aria-pressed={!activeCategory} onClick={() => setCategory('')}>Everything</button>
+        {categories.map(c => (
+          <button type="button" key={c} aria-pressed={activeCategory === c} onClick={() => setCategory(activeCategory === c ? '' : c)}>{c}</button>
+        ))}
+        <label><input type="checkbox" checked={includedOnly} onChange={e => setIncludedOnly(e.target.checked)} /> No extra license</label>
+      </div>
+
+      <p id={resultsId} tabIndex={-1} role="status" className={filtered ? styles.summary : styles.hiddenText}>
+        {counts[tab]} {nouns[tab]} found{fuzzy ? '. No exact match, so these are close ones.' : ''}
+      </p>
+
+      {tab === 'products' && !filtered && news.length > 0 && (
+        <div className={styles.news}>
+          <h3>What’s new</h3>
+          <ul className={styles.featureGrid}>
+            {news.map(f => <FeatureItem key={f.id} level="h4" feature={f} product={productById.get(f.productId)} onOpen={() => setOpenId(f.productId)} />)}
+          </ul>
+        </div>
+      )}
+
+      {counts[tab] === 0 && (
+        <div className={styles.empty}>
+          <h3>Nothing matches</h3>
+          <p>Try a simpler word, or clear the filters.</p>
+          <button type="button" className={styles.primary} onClick={clearFilters}>Clear filters</button>
+        </div>
+      )}
+
+      {tab === 'products' && (
+        <ul className={styles.grid}>
+          {shownProducts.map((p, index) => {
+            const selected: boolean = compareIds.indexOf(p.id) !== -1;
+            return (
+              <li
+                key={p.id}
+                className={`${styles.card} ${selected ? styles.selected : ''}`}
+                style={{ ...colorOf(p), animationDelay: `${Math.min(index, 12) * 35}ms` }}
+                onPointerMove={trackPointer}
+              >
+                <div className={styles.cardMain}>
+                  <Icon product={p} />
+                  <h3><button type="button" onClick={() => setOpenId(p.id)}><Highlight text={p.title} words={words} /></button></h3>
+                  <p><Highlight text={p.tagline} words={words} /></p>
+                  <Badge text={p.license} tone={licenseTone(p.license)} />
+                </div>
+                <div className={styles.cardFoot}>
+                  <span>{featuresOf(p.id).length} features</span>
+                  <label>
+                    <input
+                      type="checkbox"
+                      checked={selected}
+                      disabled={!selected && compared.length >= MAX_COMPARE}
+                      onChange={() => toggleCompare(p.id)}
+                      aria-label={`Compare ${p.title}`}
+                    /> Compare
+                  </label>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      {tab === 'goals' && (
+        <ul className={styles.goals}>
+          {shownGoals.map(({ goal, product }) => (
+            <li key={`${product.id}-${goal}`} style={colorOf(product)}>
+              <button type="button" onClick={() => setOpenId(product.id)}>
+                <span className={styles.goal}><Highlight text={goal} words={words} /></span>
+                <span className={styles.goalProduct}><Icon product={product} />{product.title}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {tab === 'features' && (
+        <ul className={styles.featureGrid}>
+          {shownFeatures.map(f => <FeatureItem key={f.id} level="h3" words={words} feature={f} product={productById.get(f.productId)} onOpen={() => setOpenId(f.productId)} />)}
+        </ul>
+      )}
+
+      <p className={styles.note}>What you can use depends on your organization’s Microsoft 365 plan. Ask IT if you are unsure.</p>
+
+      {compared.length > 0 && (
+        <div className={styles.compareBar} role="region" aria-label="Compare products">
+          <span>{compared.map(p => p.title).join(', ')}</span>
+          <button type="button" className={styles.quiet} onClick={() => setCompareIds([])}>Clear</button>
+          <button type="button" className={styles.primary} disabled={compared.length < 2} onClick={() => setComparing(true)}>
+            {compared.length < 2 ? 'Pick one more' : 'Compare'}
+          </button>
+        </div>
+      )}
+
+      {comparing && compared.length > 1 && (
+        <Dialog label="Compare products" wide onClose={() => setComparing(false)}>
+          <h2>Compare products</h2>
+          <div className={styles.tableWrap}>
+            <table>
+              <thead><tr><td aria-label="Aspect" />{compared.map(p => <th key={p.id} scope="col"><Icon product={p} />{p.title}</th>)}</tr></thead>
+              <tbody>
+                <tr><th scope="row">In short</th>{compared.map(p => <td key={p.id}>{p.description}</td>)}</tr>
+                <tr><th scope="row">Use it to</th>{compared.map(p => <td key={p.id}>{p.goals.join('; ')}</td>)}</tr>
+                <tr><th scope="row">License</th>{compared.map(p => <td key={p.id}>{p.license}</td>)}</tr>
+                <tr><th scope="row">Features</th>{compared.map(p => <td key={p.id}><ul>{featuresOf(p.id).map(f => <li key={f.id}>{f.title}</li>)}</ul></td>)}</tr>
+              </tbody>
+            </table>
+          </div>
+        </Dialog>
+      )}
+
+      {opened && (
+        <Dialog key={opened.id} label={opened.title} product={opened} onClose={() => setOpenId(undefined)}>
+          <div className={styles.detailHead}><Icon product={opened} /><div><h2>{opened.title}</h2><p>{opened.tagline}</p></div></div>
+          <p className={styles.lead}>{opened.description}</p>
+          {opened.license && <Badge text={opened.license} tone={licenseTone(opened.license)} />}
+          <div className={styles.actions}>
+            {opened.openUrl && <a className={styles.primary} href={opened.openUrl} target="_blank" rel="noopener noreferrer">Open {opened.title}</a>}
+            {opened.learnUrl && <a className={styles.quiet} href={opened.learnUrl} target="_blank" rel="noopener noreferrer">Help and training</a>}
+          </div>
+          <h3>What you can do</h3>
+          <ul className={styles.featureList}>{featuresOf(opened.id).map(f => <FeatureItem key={f.id} level="h4" feature={f} />)}</ul>
+          {featuresOf(opened.id).length === 0 && <p>No features have been added yet.</p>}
+        </Dialog>
+      )}
+    </section>
+  );
+};
+
+export default ProductExplorer;
