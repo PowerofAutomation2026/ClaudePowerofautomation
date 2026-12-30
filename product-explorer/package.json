@@ -9,6 +9,7 @@
     "build": "heft test --clean --production && heft package-solution --production",
     "package": "npm run build && node -e \"require('fs').copyFileSync('sharepoint/solution/microsoft-product-explorer.sppkg','package/microsoft-product-explorer.sppkg')\"",
     "preview": "node preview/build-preview.js",
+    "docs": "node docs/build-docs.js",
     "clean": "heft clean",
     "eject-webpack": "heft eject-webpack",
     "start": "heft start --clean"
