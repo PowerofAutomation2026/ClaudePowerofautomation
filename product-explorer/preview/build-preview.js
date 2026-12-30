@@ -17,20 +17,34 @@ function host(content) {
   const link = Url => (Url ? { Url, Description: '' } : null);
   const rows = window.demoRows = {
     MicrosoftProducts: content.products.map((p, i) => ({ ...p, Id: i + 1, OpenUrl: link(p.OpenUrl), LearnUrl: link(p.LearnUrl), IconUrl: null })),
-    MicrosoftProductFeatures: content.features.map((f, i) => ({ ...f, Id: i + 1, ProductId: content.products.findIndex(p => p.Title === f.Product) + 1, LearnUrl: null, ReleaseDate: null }))
+    MicrosoftProductFeatures: content.features.map((f, i) => ({ ...f, Id: i + 1, ProductId: content.products.findIndex(p => p.Title === f.Product) + 1, LearnUrl: null, ReleaseDate: null })),
+    ThirdPartyProducts: content.thirdParty.map((p, i) => ({ ...p, Id: i + 1 })),
+    FeatureRequests: content.requests.map((r, i) => ({ ...r, Id: i + 1, AuthorId: i % 3 ? 8 : 7, Created: new Date(Date.now() - (20 - i) * 864e5).toISOString() }))
   };
+  if (options.has('norequests')) { delete rows.FeatureRequests; delete rows.ThirdPartyProducts; }
   window.demoStatus = Number(options.get('status')) || 200;
   const spHttpClient = {
     async get(url) {
-      const status = window.demoStatus;
+      if (url.includes('/currentuser')) return { ok: true, status: 200, json: async () => ({ Id: 7 }) };
+      let status = window.demoStatus;
       const list = decodeURIComponent(url).match(/GetList\('\/sites\/demo\/Lists\/(\w+)'\)/)[1];
-      let body = { Low: options.has('reader') ? '1' : '4294967295' };
-      if (url.includes('/items?')) {
+      if (!rows[list]) status = 404;
+      let body = { Low: !options.has('reader') ? '4294967295' : list === 'FeatureRequests' ? '3' : '1' };
+      if (status === 200 && list === 'FeatureRequests' && url.includes('/items?')) body = { value: rows[list].slice().reverse() };
+      else if (status === 200 && url.includes('/items?')) {
         const skip = Number((url.match(/skip=(\d+)/) || [])[1] || 0);
         body = { value: rows[list].slice(skip, skip + 40) };
         if (rows[list].length > skip + 40) body['@odata.nextLink'] = `${site}/_api/web/GetList('/sites/demo/Lists/${list}')/items?skip=${skip + 40}`;
       }
       return { ok: status === 200, status, json: async () => JSON.parse(JSON.stringify(body)) };
+    },
+    async post(url, configuration, request) {
+      await new Promise(done => setTimeout(done, 400)); // a real save takes a moment
+      const status = window.demoPostStatus || 201;
+      const list = rows.FeatureRequests;
+      const row = { ...JSON.parse(request.body), Id: list.length + 1, AuthorId: 7, Status: 'New', Response: null, Created: new Date().toISOString() };
+      if (status === 201) list.push(row);
+      return { ok: status === 201, status, json: async () => row };
     }
   };
   function BaseClientSideWebPart() { // a function, because the bundle is compiled to ES5

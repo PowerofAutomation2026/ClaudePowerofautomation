@@ -1,9 +1,11 @@
 import * as React from 'react';
 import styles from './ProductExplorer.module.scss';
 import type { CatalogService } from '../CatalogService';
-import { CatalogError, INCLUDED_PRODUCT, SEPARATE_LICENSE, isNews, score, toWords, type ICatalog, type IFeature, type IProduct } from '../model';
+import { CatalogError, INCLUDED_PRODUCT, SEPARATE_LICENSE, isNews, newDraft, score, toWords, type ICatalog, type IFeature, type IFeatureRequest, type IProduct, type IRequestDraft } from '../model';
 import { Badge, colorOf, Dialog, FeatureItem, Highlight, Icon } from './parts';
 import { DisplayMenu } from './DisplayMenu';
+import { RequestDialog } from './RequestDialog';
+import { RequestList } from './RequestList';
 import { SearchBox } from './SearchBox';
 import { usePreferences } from './preferences';
 
@@ -14,11 +16,12 @@ export interface IProductExplorerProps {
   isDark: boolean;
 }
 
-type Tab = 'products' | 'goals' | 'features';
+type Tab = 'products' | 'goals' | 'features' | 'requests';
 const TABS: { key: Tab; label: string }[] = [
   { key: 'products', label: 'Products' },
   { key: 'goals', label: 'I want to…' },
-  { key: 'features', label: 'All features' }
+  { key: 'features', label: 'All features' },
+  { key: 'requests', label: 'Requests' }
 ];
 const MAX_COMPARE: number = 3;
 
@@ -44,6 +47,9 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
   const [compareIds, setCompareIds] = React.useState<number[]>([]);
   const [comparing, setComparing] = React.useState<boolean>(false);
   const [preferences, setPreferences] = usePreferences();
+  const [draft, setDraft] = React.useState<IRequestDraft>(newDraft);
+  const [requesting, setRequesting] = React.useState<boolean>(false);
+  const [mineOnly, setMineOnly] = React.useState<boolean>(false);
   const resultsId: string = React.useId();
   const request = React.useRef<number>(0);
   const lastTry = React.useRef<number>(0);
@@ -104,7 +110,7 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
     );
   }
 
-  const { products, features } = catalog;
+  const { products, features, requests = [] } = catalog;
   const words: string[] = toWords(query);
   const productById: Map<number, IProduct> = new Map(products.map(p => [p.id, p]));
   const featuresOf = (id: number): IFeature[] => features.filter(f => f.productId === id);
@@ -136,17 +142,24 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
   const shownProducts: IProduct[] = productHits.items;
   const shownGoals: { goal: string; product: IProduct }[] = goalHits.items;
   const shownFeatures: IFeature[] = featureHits.items;
+  const requestHits = pick(requests.filter(r => !mineOnly || r.mine), r => [r.title, r.productName, r.description, r.status, r.requestType]);
+  const shownRequests: IFeatureRequest[] = requestHits.items;
   const news: IFeature[] = features.filter(f => isNews(f)).slice(0, 6);
-  const counts: Record<Tab, number> = { products: shownProducts.length, goals: shownGoals.length, features: shownFeatures.length };
-  const fuzzy: boolean = { products: productHits, goals: goalHits, features: featureHits }[tab].fuzzy && counts[tab] > 0;
-  const nouns: Record<Tab, string> = { products: 'products', goals: 'tasks', features: 'features' };
-  const filtered: boolean = !!words.length || !!activeCategory || includedOnly;
+  const counts: Record<Tab, number> = { products: shownProducts.length, goals: shownGoals.length, features: shownFeatures.length, requests: shownRequests.length };
+  const fuzzy: boolean = { products: productHits, goals: goalHits, features: featureHits, requests: requestHits }[tab].fuzzy && counts[tab] > 0;
+  const nouns: Record<Tab, string> = { products: 'products', goals: 'tasks', features: 'features', requests: 'requests' };
+  const filtered: boolean = !!words.length || (tab === 'requests' ? mineOnly : !!activeCategory || includedOnly);
 
   const opened: IProduct | undefined = openId === undefined ? undefined : productById.get(openId);
   const compared: IProduct[] = compareIds.map(id => productById.get(id)).filter((p): p is IProduct => !!p);
   const toggleCompare = (id: number): void =>
     setCompareIds(ids => ids.indexOf(id) !== -1 ? ids.filter(i => i !== id) : ids.length < MAX_COMPARE ? [...ids, id] : ids);
-  const clearFilters = (): void => { setQuery(''); setCategory(''); setIncludedOnly(false); };
+  const clearFilters = (): void => { setQuery(''); setCategory(''); setIncludedOnly(false); setMineOnly(false); };
+  const startRequest = (start: Partial<IRequestDraft> = {}): void => {
+    setOpenId(undefined);
+    setDraft(current => ({ ...current, ...start }));
+    setRequesting(true);
+  };
 
   return (
     <section className={rootClass}>
@@ -160,11 +173,17 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
         <h2>{heading}</h2>
         <p>Explore {products.length} products and {features.length} features, in plain language.</p>
         <SearchBox catalog={catalog} value={query} onChange={setQuery} onOpen={setOpenId} />
+        {catalog.canRequest && (
+          <div className={styles.callout}>
+            <span>Missing something?</span>
+            <button type="button" className={styles.bright} onClick={() => startRequest()}>Request a feature</button>
+          </div>
+        )}
       </header>
 
       <div className={styles.bar}>
         <div className={styles.tabs} role="group" aria-label="View">
-          {TABS.map(t => (
+          {TABS.filter(t => t.key !== 'requests' || catalog.requests).map(t => (
             <button type="button" key={t.key} aria-pressed={tab === t.key} onClick={() => setTab(t.key)}>
               {t.label} <span>{counts[t.key]}</span>
             </button>
@@ -177,16 +196,22 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
           <button type="button" className={styles.quiet} onClick={sync} disabled={busy}>Refresh</button>
           {catalog.canEdit && <a href={catalog.productsListUrl} target="_blank" rel="noopener noreferrer">Edit products</a>}
           {catalog.canEdit && <a href={catalog.featuresListUrl} target="_blank" rel="noopener noreferrer">Edit features</a>}
+          {catalog.canEdit && catalog.requests && <a href={catalog.requestsListUrl} target="_blank" rel="noopener noreferrer">Manage requests</a>}
         </div>
       </div>
 
-      <div className={styles.chips} role="group" aria-label="Filters">
+      {tab === 'requests' ? (
+        <div className={styles.chips} role="group" aria-label="Filters">
+          <button type="button" aria-pressed={!mineOnly} onClick={() => setMineOnly(false)}>Everyone’s requests</button>
+          <button type="button" aria-pressed={mineOnly} onClick={() => setMineOnly(true)}>My requests</button>
+        </div>
+      ) : <div className={styles.chips} role="group" aria-label="Filters">
         <button type="button" aria-pressed={!activeCategory} onClick={() => setCategory('')}>Everything</button>
         {categories.map(c => (
           <button type="button" key={c} aria-pressed={activeCategory === c} onClick={() => setCategory(activeCategory === c ? '' : c)}>{c}</button>
         ))}
         <label><input type="checkbox" checked={includedOnly} onChange={e => setIncludedOnly(e.target.checked)} /> No extra license</label>
-      </div>
+      </div>}
 
       <p id={resultsId} tabIndex={-1} role="status" className={filtered ? styles.summary : styles.hiddenText}>
         {counts[tab]} {nouns[tab]} found{fuzzy ? '. No exact match, so these are close ones.' : ''}
@@ -205,7 +230,10 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
         <div className={styles.empty}>
           <h3>Nothing matches</h3>
           <p>Try a simpler word, or clear the filters.</p>
-          <button type="button" className={styles.primary} onClick={clearFilters}>Clear filters</button>
+          <div className={styles.center}>
+            <button type="button" className={styles.primary} onClick={clearFilters}>Clear filters</button>
+            {catalog.canRequest && <button type="button" className={styles.quiet} onClick={() => startRequest(query.trim() ? { title: query.trim() } : {})}>Request it instead</button>}
+          </div>
         </div>
       )}
 
@@ -263,6 +291,8 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
         </ul>
       )}
 
+      {tab === 'requests' && <RequestList requests={shownRequests} words={words} />}
+
       <p className={styles.note}>What you can use depends on your organization’s Microsoft 365 plan. Ask IT if you are unsure.</p>
 
       {compared.length > 0 && (
@@ -300,11 +330,28 @@ const ProductExplorer: React.FC<IProductExplorerProps> = ({ service, heading, re
           <div className={styles.actions}>
             {opened.openUrl && <a className={styles.primary} href={opened.openUrl} target="_blank" rel="noopener noreferrer">Open {opened.title}</a>}
             {opened.learnUrl && <a className={styles.quiet} href={opened.learnUrl} target="_blank" rel="noopener noreferrer">Help and training</a>}
+            {catalog.canRequest && <button type="button" className={styles.quiet} onClick={() => startRequest({ productType: 'Microsoft', productName: opened.title })}>Request a feature</button>}
           </div>
           <h3>What you can do</h3>
           <ul className={styles.featureList}>{featuresOf(opened.id).map(f => <FeatureItem key={f.id} level="h4" feature={f} />)}</ul>
           {featuresOf(opened.id).length === 0 && <p>No features have been added yet.</p>}
         </Dialog>
+      )}
+
+      {requesting && (
+        <RequestDialog
+          catalog={catalog}
+          draft={draft}
+          onChange={change => setDraft(current => ({ ...current, ...change }))}
+          onSubmit={async () => {
+            const id: number = await service.submit(draft);
+            setDraft(newDraft());
+            sync().catch(() => undefined);
+            return id;
+          }}
+          onClose={() => setRequesting(false)}
+          onFollow={() => { setRequesting(false); clearFilters(); setMineOnly(true); setTab('requests'); }}
+        />
       )}
     </section>
   );

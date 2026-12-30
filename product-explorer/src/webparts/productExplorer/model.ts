@@ -28,10 +28,49 @@ export interface IFeature {
   sortOrder: number;
 }
 
+export interface IThirdPartyProduct {
+  id: number;
+  title: string;
+  vendor: string;
+  category: string;
+  iconText: string;
+  color: string;
+  sortOrder: number;
+}
+
+export type ProductType = 'Microsoft' | 'Third party' | 'Other';
+export const REQUEST_TYPES: string[] = ['New feature', 'Improvement', 'Access or license', 'Training'];
+export const IMPACTS: string[] = ['Just me', 'My team', 'My department', 'The whole organization'];
+
+export interface IRequestDraft {
+  productType: ProductType;
+  productName: string;
+  requestType: string;
+  title: string;
+  description: string;
+  impact: string;
+}
+
+export interface IFeatureRequest extends IRequestDraft {
+  id: number;
+  status: string;
+  response: string;
+  created: Date;
+  mine: boolean;
+}
+
+export const newDraft = (): IRequestDraft =>
+  ({ productType: 'Microsoft', productName: '', requestType: REQUEST_TYPES[0], title: '', description: '', impact: IMPACTS[1] });
+
 export interface ICatalog {
   products: IProduct[];
   features: IFeature[];
   canEdit: boolean;
+  thirdParty: IThirdPartyProduct[];
+  /** Newest first. Undefined when the site has no request list, which hides the whole feature. */
+  requests?: IFeatureRequest[];
+  canRequest: boolean;
+  requestsListUrl: string;
   productsListUrl: string;
   featuresListUrl: string;
 }

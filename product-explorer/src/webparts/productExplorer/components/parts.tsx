@@ -1,11 +1,11 @@
 import * as React from 'react';
 import styles from './ProductExplorer.module.scss';
-import type { IFeature, IProduct } from '../model';
+import type { IFeature, IProduct, IThirdPartyProduct } from '../model';
 
 /** Exposes a product's color to the stylesheet as --c. */
-export const colorOf = (product: IProduct): React.CSSProperties => ({ ['--c' as string]: product.color });
+export const colorOf = (product: { color: string }): React.CSSProperties => ({ ['--c' as string]: product.color });
 
-export const Icon: React.FC<{ product: IProduct }> = ({ product }) => (
+export const Icon: React.FC<{ product: Pick<IThirdPartyProduct, 'iconText' | 'color'> & { iconUrl?: string } }> = ({ product }) => (
   <span className={`${styles.icon} ${product.iconUrl ? styles.image : ''}`} style={colorOf(product)} aria-hidden="true">
     {product.iconUrl ? <img src={product.iconUrl} alt="" /> : product.iconText}
   </span>

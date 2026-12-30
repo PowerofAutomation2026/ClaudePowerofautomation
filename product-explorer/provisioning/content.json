@@ -1016,5 +1016,231 @@
       "SortOrder": 30,
       "Active": true
     }
+  ],
+  "thirdParty": [
+    {
+      "Title": "Adobe Acrobat",
+      "Vendor": "Adobe",
+      "Category": "Documents and design",
+      "IconText": "Ac",
+      "Color": "#b30b00",
+      "SortOrder": 10,
+      "Active": true
+    },
+    {
+      "Title": "Adobe Creative Cloud",
+      "Vendor": "Adobe",
+      "Category": "Documents and design",
+      "IconText": "Cc",
+      "Color": "#a3195b",
+      "SortOrder": 20,
+      "Active": true
+    },
+    {
+      "Title": "Canva",
+      "Vendor": "Canva",
+      "Category": "Documents and design",
+      "IconText": "Ca",
+      "Color": "#00737a",
+      "SortOrder": 30,
+      "Active": true
+    },
+    {
+      "Title": "Figma",
+      "Vendor": "Figma",
+      "Category": "Documents and design",
+      "IconText": "Fi",
+      "Color": "#7a3ff2",
+      "SortOrder": 40,
+      "Active": true
+    },
+    {
+      "Title": "Miro",
+      "Vendor": "Miro",
+      "Category": "Documents and design",
+      "IconText": "Mi",
+      "Color": "#7a5b00",
+      "SortOrder": 50,
+      "Active": true
+    },
+    {
+      "Title": "DocuSign",
+      "Vendor": "Docusign",
+      "Category": "Documents and design",
+      "IconText": "Ds",
+      "Color": "#3d2bb8",
+      "SortOrder": 60,
+      "Active": true
+    },
+    {
+      "Title": "Zoom",
+      "Vendor": "Zoom",
+      "Category": "Communication",
+      "IconText": "Z",
+      "Color": "#0b5cff",
+      "SortOrder": 70,
+      "Active": true
+    },
+    {
+      "Title": "Slack",
+      "Vendor": "Salesforce",
+      "Category": "Communication",
+      "IconText": "Sl",
+      "Color": "#4a154b",
+      "SortOrder": 80,
+      "Active": true
+    },
+    {
+      "Title": "Webex",
+      "Vendor": "Cisco",
+      "Category": "Communication",
+      "IconText": "We",
+      "Color": "#00706b",
+      "SortOrder": 90,
+      "Active": true
+    },
+    {
+      "Title": "Jira",
+      "Vendor": "Atlassian",
+      "Category": "Projects and IT",
+      "IconText": "J",
+      "Color": "#0052cc",
+      "SortOrder": 100,
+      "Active": true
+    },
+    {
+      "Title": "Confluence",
+      "Vendor": "Atlassian",
+      "Category": "Projects and IT",
+      "IconText": "Co",
+      "Color": "#1558bc",
+      "SortOrder": 110,
+      "Active": true
+    },
+    {
+      "Title": "Asana",
+      "Vendor": "Asana",
+      "Category": "Projects and IT",
+      "IconText": "As",
+      "Color": "#b3402f",
+      "SortOrder": 120,
+      "Active": true
+    },
+    {
+      "Title": "ServiceNow",
+      "Vendor": "ServiceNow",
+      "Category": "Projects and IT",
+      "IconText": "Sn",
+      "Color": "#1f6b3a",
+      "SortOrder": 130,
+      "Active": true
+    },
+    {
+      "Title": "Zendesk",
+      "Vendor": "Zendesk",
+      "Category": "Projects and IT",
+      "IconText": "Ze",
+      "Color": "#03363d",
+      "SortOrder": 140,
+      "Active": true
+    },
+    {
+      "Title": "Salesforce",
+      "Vendor": "Salesforce",
+      "Category": "Business systems",
+      "IconText": "Sf",
+      "Color": "#0070a8",
+      "SortOrder": 150,
+      "Active": true
+    },
+    {
+      "Title": "SAP",
+      "Vendor": "SAP",
+      "Category": "Business systems",
+      "IconText": "Sp",
+      "Color": "#00629b",
+      "SortOrder": 160,
+      "Active": true
+    },
+    {
+      "Title": "Workday",
+      "Vendor": "Workday",
+      "Category": "Business systems",
+      "IconText": "Wd",
+      "Color": "#005cb9",
+      "SortOrder": 170,
+      "Active": true
+    },
+    {
+      "Title": "Tableau",
+      "Vendor": "Salesforce",
+      "Category": "Business systems",
+      "IconText": "Tb",
+      "Color": "#a14a12",
+      "SortOrder": 180,
+      "Active": true
+    }
+  ],
+  "requests": [
+    {
+      "Title": "Approval template for purchase requests",
+      "ProductName": "Power Automate",
+      "ProductType": "Microsoft",
+      "RequestType": "New feature",
+      "Description": "We approve purchases by email and lose track. A ready-made approval flow would help.",
+      "Impact": "My department",
+      "Status": "Planned",
+      "Response": "We are building a shared template. Sample request. Delete it when you go live."
+    },
+    {
+      "Title": "Shared calendar for meeting rooms",
+      "ProductName": "Outlook",
+      "ProductType": "Microsoft",
+      "RequestType": "Improvement",
+      "Description": "I would like to see all rooms on our floor in one calendar.",
+      "Impact": "My team",
+      "Status": "Under review",
+      "Response": "Sample request. Delete it when you go live."
+    },
+    {
+      "Title": "Short Excel course for beginners",
+      "ProductName": "Excel",
+      "ProductType": "Microsoft",
+      "RequestType": "Training",
+      "Description": "Many new colleagues ask how PivotTables work.",
+      "Impact": "My department",
+      "Status": "Done",
+      "Response": "The course is on the training page. Sample request. Delete it when you go live."
+    },
+    {
+      "Title": "Sign contracts online",
+      "ProductName": "DocuSign",
+      "ProductType": "Third party",
+      "RequestType": "Access or license",
+      "Description": "We still print, sign and scan contracts with customers.",
+      "Impact": "My team",
+      "Status": "New",
+      "Response": "Sample request. Delete it when you go live."
+    },
+    {
+      "Title": "Show Jira issues inside Teams",
+      "ProductName": "Jira",
+      "ProductType": "Third party",
+      "RequestType": "New feature",
+      "Description": "I switch between Jira and Teams all day and would like to see my issues in one place.",
+      "Impact": "My team",
+      "Status": "Under review",
+      "Response": "Sample request. Delete it when you go live."
+    },
+    {
+      "Title": "Single sign-on for Miro",
+      "ProductName": "Miro",
+      "ProductType": "Third party",
+      "RequestType": "Improvement",
+      "Description": "A separate password for Miro is hard to remember.",
+      "Impact": "The whole organization",
+      "Status": "Declined",
+      "Response": "Our current Miro plan does not include it. Sample request. Delete it when you go live."
+    }
   ]
 }

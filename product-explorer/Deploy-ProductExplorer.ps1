@@ -27,6 +27,8 @@ param(
   [switch]$UpdateContent,
   # Give everyone in the organization (not guests) read access to the site.
   [switch]$ShareWithEveryone,
+  # Create the request list empty, without the sample requests.
+  [switch]$NoSampleRequests,
   # Rebuild the app package from source first (needs Node.js 22).
   [switch]$Build
 )
@@ -171,6 +173,24 @@ $featureFields = @(
   @{ Name = 'Active';      Label = 'Show in app';   Type = 'Boolean' }
 )
 
+$thirdPartyFields = @(
+  @{ Name = 'Vendor';      Label = 'Company';       Type = 'Text' }
+  @{ Name = 'Category';    Label = 'Category';      Type = 'Text' }
+  @{ Name = 'IconText';    Label = 'Icon text';     Type = 'Text' }
+  @{ Name = 'Color';       Label = 'Color (#rrggbb)'; Type = 'Text' }
+  @{ Name = 'SortOrder';   Label = 'Sort order';    Type = 'Number' }
+  @{ Name = 'Active';      Label = 'Show in app';   Type = 'Boolean' }
+)
+$requestFields = @(
+  @{ Name = 'Status';      Label = 'Status';        Type = 'Choice'; Choices = 'New', 'Under review', 'Planned', 'Done', 'Declined' }
+  @{ Name = 'ProductName'; Label = 'Product';       Type = 'Text' }
+  @{ Name = 'ProductType'; Label = 'Product source'; Type = 'Choice'; Choices = 'Microsoft', 'Third party', 'Other' }
+  @{ Name = 'RequestType'; Label = 'Kind of request'; Type = 'Choice'; Choices = 'New feature', 'Improvement', 'Access or license', 'Training' }
+  @{ Name = 'Description'; Label = 'Description';   Type = 'Note' }
+  @{ Name = 'Impact';      Label = 'Who benefits';  Type = 'Choice'; Choices = 'Just me', 'My team', 'My department', 'The whole organization' }
+  @{ Name = 'Response';    Label = 'Answer';        Type = 'Note' }
+)
+
 function Get-FieldXml($Field, $LookupListId) {
   $name  = $Field.Name
   $label = [System.Security.SecurityElement]::Escape($Field.Label)
@@ -195,6 +215,7 @@ function Get-FieldXml($Field, $LookupListId) {
 function Set-AppList([string]$Title, [string]$UrlName, $Fields, $LookupListId) {
   Write-Step "List: $Title"
   $list = Get-PnPList -Identity "Lists/$UrlName" -Connection $conn
+  $script:ListIsNew = -not $list
   if ($list) { Write-Ok 'Already exists' }
   else {
     New-PnPList -Title $Title -Url "Lists/$UrlName" -Template GenericList -EnableVersioning -OnQuickLaunch -Connection $conn | Out-Null
@@ -253,6 +274,37 @@ foreach ($row in $seed.features) {
 }
 Write-Ok "Features: $($count.Added) added, $($count.Updated) updated, $($count.Kept) kept"
 
+$thirdParty = Set-AppList 'Third-Party Products' 'ThirdPartyProducts' $thirdPartyFields
+$count = @{ Added = 0; Updated = 0; Kept = 0 }
+$thirdPartyIds = @{}
+Get-PnPListItem -List $thirdParty -PageSize 500 -Connection $conn | ForEach-Object { $thirdPartyIds[[string]$_['Title']] = $_.Id }
+foreach ($row in $seed.thirdParty) { Save-Row $thirdParty $thirdPartyIds $row.Title (ConvertTo-Values $row) $count }
+Write-Ok "Third-party products: $($count.Added) added, $($count.Updated) updated, $($count.Kept) kept"
+
+$requests = Set-AppList 'Feature Requests' 'FeatureRequests' $requestFields
+# Samples go in once, when the list is created, so deleted samples do not come back.
+if ($script:ListIsNew -and -not $NoSampleRequests) {
+  foreach ($row in $seed.requests) { Add-PnPListItem -List $requests -Values (ConvertTo-Values $row) -Connection $conn | Out-Null }
+  Write-Ok "Sample requests: $(@($seed.requests).Count) added"
+}
+
+# Site visitors can only read. On this one list they may also add rows, but not change or delete any.
+if (-not (Get-PnPProperty -ClientObject $requests -Property HasUniqueRoleAssignments -Connection $conn)) {
+  $visitors = Get-PnPGroup -AssociatedVisitorGroup -Connection $conn
+  if ($visitors) {
+    $level = 'Submit Requests'
+    $roles = @(Get-PnPRoleDefinition -Connection $conn)
+    # Looked up by type, because the name is translated on non-English sites.
+    $readRole = ($roles | Where-Object { "$($_.RoleTypeKind)" -eq 'Reader' } | Select-Object -First 1).Name
+    if (-not ($roles | Where-Object { $_.Name -eq $level })) {
+      Add-PnPRoleDefinition -RoleName $level -Clone $readRole -Include AddListItems -Description 'Read, and add new items' -Connection $conn | Out-Null
+    }
+    Set-PnPList -Identity $requests -BreakRoleInheritance -CopyRoleAssignments -Connection $conn | Out-Null
+    Set-PnPListPermission -Identity $requests -Group $visitors -AddRole $level -Connection $conn
+    Write-Ok 'Site visitors can send requests'
+  } else { Write-Note 'This site has no visitors group. Give people permission to add items to the Feature Requests list yourself.' }
+}
+
 # --- App ---------------------------------------------------------------------------------------------------------
 Write-Step 'Publishing the app to the tenant app catalog'
 if (-not (Get-PnPTenantAppCatalogUrl -Connection $admin)) {
@@ -302,4 +354,6 @@ if ($ShareWithEveryone) {
 Write-Host "`nReady: $SiteUrl/SitePages/$PageName.aspx" -ForegroundColor Green
 Write-Host "Edit products: $SiteUrl/Lists/MicrosoftProducts"
 Write-Host "Edit features: $SiteUrl/Lists/MicrosoftProductFeatures"
+Write-Host "Edit third-party products: $SiteUrl/Lists/ThirdPartyProducts"
+Write-Host "Answer requests: $SiteUrl/Lists/FeatureRequests"
 if (-not $ShareWithEveryone) { Write-Host 'Only people with access to this site can open it. Run again with -ShareWithEveryone to let the whole organization read it.' }

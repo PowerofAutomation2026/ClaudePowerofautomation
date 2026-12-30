@@ -1,6 +1,6 @@
 /* eslint-disable @rushstack/no-new-null -- SharePoint REST returns null for empty columns */
 import { SPHttpClient, type SPHttpClientResponse } from '@microsoft/sp-http';
-import { CatalogError, type ICatalog, type IFeature, type IProduct } from './model';
+import { CatalogError, type ICatalog, type IFeature, type IFeatureRequest, type IProduct, type IRequestDraft, type IThirdPartyProduct, type ProductType } from './model';
 
 interface IUrlValue { Url?: string }
 interface IPage<T> { value: T[]; '@odata.nextLink'?: string; 'odata.nextLink'?: string }
@@ -15,7 +15,17 @@ interface IFeatureRow {
   Status: string | null; License: string | null; Popular: boolean | null; ReleaseDate: string | null;
   LearnUrl: IUrlValue | null; SortOrder: number | null; Active: boolean | null;
 }
+interface IThirdPartyRow {
+  Id: number; Title: string | null; Vendor: string | null; Category: string | null; IconText: string | null; Color: string | null;
+  SortOrder: number | null; Active: boolean | null;
+}
+interface IRequestRow {
+  Id: number; Title: string | null; ProductName: string | null; ProductType: string | null; RequestType: string | null;
+  Description: string | null; Impact: string | null; Status: string | null; Response: string | null; Created: string; AuthorId: number;
+}
 
+const THIRD_PARTY_FIELDS: string = 'Id,Title,Vendor,Category,IconText,Color,SortOrder,Active';
+const REQUEST_FIELDS: string = 'Id,Title,ProductName,ProductType,RequestType,Description,Impact,Status,Response,Created,AuthorId';
 const PRODUCT_FIELDS: string = 'Id,Title,Category,Tagline,Description,License,Goals,IconText,IconUrl,Color,OpenUrl,LearnUrl,SortOrder,Active';
 const FEATURE_FIELDS: string = 'Id,Title,ProductId,Description,HowTo,Status,License,Popular,ReleaseDate,LearnUrl,SortOrder,Active';
 const ADD_LIST_ITEMS: number = 2;
@@ -25,6 +35,8 @@ export function safeUrl(value: IUrlValue | null | undefined): string | undefined
   const url: string = (value?.Url || '').trim();
   return /^https?:\/\//i.test(url) ? url : undefined;
 }
+
+const safeColor = (value: string | null): string => /^#[0-9a-f]{6}$/i.test(value || '') ? value as string : '#4f6bed';
 
 function byOrder(a: { sortOrder: number; title: string }, b: { sortOrder: number; title: string }): number {
   return a.sortOrder - b.sortOrder || a.title.localeCompare(b.title);
@@ -41,10 +53,13 @@ export class CatalogService {
   }
 
   public async load(): Promise<ICatalog> {
-    const [productRows, featureRows, canEdit] = await Promise.all([
+    const [productRows, featureRows, canEdit, thirdParty, requests, canRequest] = await Promise.all([
       this._items<IProductRow>('MicrosoftProducts', PRODUCT_FIELDS),
       this._items<IFeatureRow>('MicrosoftProductFeatures', FEATURE_FIELDS),
-      this._canEdit()
+      this._canAdd('MicrosoftProductFeatures'),
+      this._thirdParty(),
+      this._requests(),
+      this._canAdd('FeatureRequests')
     ]);
 
     const products: IProduct[] = productRows.filter(r => r.Active !== false && !!r.Title).map(r => ({
@@ -57,7 +72,7 @@ export class CatalogService {
       goals: (r.Goals || '').split(/\r?\n/).map(g => g.trim()).filter(g => !!g),
       iconText: (r.IconText || r.Title || '?').slice(0, 2),
       iconUrl: safeUrl(r.IconUrl),
-      color: /^#[0-9a-f]{6}$/i.test(r.Color || '') ? r.Color as string : '#4f6bed',
+      color: safeColor(r.Color),
       openUrl: safeUrl(r.OpenUrl),
       learnUrl: safeUrl(r.LearnUrl),
       sortOrder: r.SortOrder ?? 9999
@@ -81,10 +96,75 @@ export class CatalogService {
       })).sort(byOrder);
 
     return {
-      products, features, canEdit,
+      products, features, canEdit, thirdParty, requests, canRequest,
+      requestsListUrl: `${this._siteUrl}/Lists/FeatureRequests`,
       productsListUrl: `${this._siteUrl}/Lists/MicrosoftProducts`,
       featuresListUrl: `${this._siteUrl}/Lists/MicrosoftProductFeatures`
     };
+  }
+
+  /** Saves a request as the signed-in user and returns its number. */
+  public async submit(draft: IRequestDraft): Promise<number> {
+    const response: SPHttpClientResponse = await this._client.post(`${this._listApi('FeatureRequests')}/items`, SPHttpClient.configurations.v1, {
+      headers: { 'Content-Type': 'application/json;charset=utf-8', Accept: 'application/json' },
+      body: JSON.stringify({
+        Title: draft.title.trim(),
+        ProductName: draft.productName.trim(),
+        ProductType: draft.productType,
+        RequestType: draft.requestType,
+        Description: draft.description.trim(),
+        Impact: draft.impact
+      })
+    });
+    if (response.ok) return (await response.json()).Id;
+    throw response.status === 401 || response.status === 403
+      ? new CatalogError('denied', 'You do not have permission to send requests. Ask the site owner.')
+      : new CatalogError('other', `SharePoint could not save the request (${response.status}). Your text is still here, so please try again.`);
+  }
+
+  private async _thirdParty(): Promise<IThirdPartyProduct[]> {
+    const rows: IThirdPartyRow[] = await this._optional(() => this._items<IThirdPartyRow>('ThirdPartyProducts', THIRD_PARTY_FIELDS)) || [];
+    return rows.filter(r => r.Active !== false && !!r.Title).map(r => ({
+      id: r.Id,
+      title: r.Title || '',
+      vendor: r.Vendor || '',
+      category: r.Category || 'Other',
+      iconText: (r.IconText || r.Title || '?').slice(0, 2),
+      color: safeColor(r.Color),
+      sortOrder: r.SortOrder ?? 9999
+    })).sort(byOrder);
+  }
+
+  private async _requests(): Promise<IFeatureRequest[] | undefined> {
+    return this._optional(async () => {
+      const [page, me] = await Promise.all([
+        this._get<IPage<IRequestRow>>(`${this._listApi('FeatureRequests')}/items?$select=${REQUEST_FIELDS}&$orderby=Id desc&$top=200`),
+        this._get<{ Id: number }>(`${this._siteUrl}/_api/web/currentuser?$select=Id`)
+      ]);
+      return page.value.map(r => ({
+        id: r.Id,
+        title: r.Title || '',
+        productName: r.ProductName || '',
+        productType: (r.ProductType || 'Other') as ProductType,
+        requestType: r.RequestType || '',
+        description: r.Description || '',
+        impact: r.Impact || '',
+        status: r.Status || 'New',
+        response: r.Response || '',
+        created: new Date(r.Created),
+        mine: r.AuthorId === me.Id
+      }));
+    });
+  }
+
+  /** Request lists are an extra: without them, or without access to them, the rest of the app keeps working. */
+  private async _optional<T>(load: () => Promise<T>): Promise<T | undefined> {
+    try {
+      return await load();
+    } catch (e) {
+      if (e instanceof CatalogError && e.kind !== 'other') return undefined;
+      throw e;
+    }
   }
 
   private _listApi(name: string): string {
@@ -104,12 +184,12 @@ export class CatalogService {
     return rows;
   }
 
-  private async _canEdit(): Promise<boolean> {
+  private async _canAdd(list: string): Promise<boolean> {
     try {
-      const result: { Low?: string } = await this._get(`${this._listApi('MicrosoftProductFeatures')}/EffectiveBasePermissions`);
+      const result: { Low?: string } = await this._get(`${this._listApi(list)}/EffectiveBasePermissions`);
       return (Number(result.Low || 0) & ADD_LIST_ITEMS) !== 0;
     } catch {
-      return false; // Only hides the edit buttons; SharePoint enforces the real permission.
+      return false; // Only hides buttons; SharePoint enforces the real permission.
     }
   }
 
