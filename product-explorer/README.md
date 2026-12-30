@@ -29,7 +29,7 @@ The script:
 2. creates one Entra app registration on the first run, so PnP.PowerShell can sign in as you. It has delegated
    `AllSites.FullControl` and no secret. Expect the browser to open three times on the first run (sign in, approve, sign in)
    and once on later runs
-3. creates the site `/sites/microsoft-product-explorer`, or uses the one in `-SiteUrl`
+3. creates the site `/sites/microsoft-product-explorer`, or uses the existing one in `-SiteUrl`
 4. creates four lists and fills them: 19 Microsoft products, 68 features, 18 third-party products and 6 sample requests.
    Site visitors get permission to add requests, but not to change or delete any
 5. publishes the app to the tenant app catalog
@@ -43,8 +43,8 @@ prints its name at the end. The log has no passwords or tokens in it; attach it 
 
 | Option | What it does |
 |---|---|
-| `-SiteUrl` | Use another site |
-| `-ShareWithEveryone` | Give everyone in the organization read access. Without it, only people with access to the site can open the app |
+| `-SiteUrl` | Install on a site you already have (see below) |
+| `-ShareWithEveryone` | Give everyone in the organization read access to the whole site. Without it, only people with access to the site can open the app |
 | `-NoSampleRequests` | Create the request list empty |
 | `-UpdateContent` | Reset the shipped rows to the text in `provisioning/content.json`. Rows you added stay |
 | `-ClientId` | Use an existing Entra app instead of creating one. It is remembered in `.deploy-state` |
@@ -52,6 +52,19 @@ prints its name at the end. The log has no passwords or tokens in it; attach it 
 | `-Build` | Rebuild the package from source first (needs Node.js 22) |
 
 A new app can take several minutes to become available. The script waits up to 10 minutes; if it stops there, run it again.
+
+### Install on an existing site
+
+```powershell
+./Deploy-ProductExplorer.ps1 -SiteUrl https://contoso.sharepoint.com/sites/intranet
+```
+
+You can paste the address of any page or list in that site. You must be an owner of it. The script adds four lists, the
+page `SitePages/Product-Explorer.aspx` and a permission level called *Submit Requests*. It does not create a site, and
+it does not change the home page, the navigation or anything else. If the address is wrong, or the site already uses one
+of the list names for something else, it stops before changing the site. Subsites are not supported.
+
+Every site you install on gets its own lists, so products and requests are not shared between them.
 
 ### Troubleshooting
 

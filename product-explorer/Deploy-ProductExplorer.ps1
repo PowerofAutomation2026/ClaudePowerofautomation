@@ -11,7 +11,8 @@
 .EXAMPLE
   ./Deploy-ProductExplorer.ps1 -Tenant contoso
 .EXAMPLE
-  ./Deploy-ProductExplorer.ps1 -Tenant contoso -SiteUrl https://contoso.sharepoint.com/sites/intranet
+  ./Deploy-ProductExplorer.ps1 -SiteUrl https://contoso.sharepoint.com/sites/intranet
+  Installs on a site you already have. Its home page and navigation are not changed.
 .EXAMPLE
   ./Deploy-ProductExplorer.ps1 -Tenant contoso -UpdateContent
 #>
@@ -19,7 +20,8 @@
 param(
   # The "contoso" part of contoso.sharepoint.com
   [string]$Tenant,
-  # Site to use. It is created if it does not exist.
+  # A site you already have. It must exist; its home page and navigation are left alone.
+  # Leave empty to use a separate site, which is created when needed.
   [string]$SiteUrl,
   # Existing Entra app (client) id for PnP.PowerShell. Leave empty to create one on the first run.
   [string]$ClientId,
@@ -175,14 +177,27 @@ Start-Log ''
 # --- Input -------------------------------------------------------------------------------------------------------
 $Step = 'Checking the input'
 if (-not $Tenant -and $SiteUrl -match '^https://([a-z0-9-]+)\.sharepoint\.com') { $Tenant = $Matches[1] }
-if (-not $Tenant) { $Tenant = Read-Host 'Your tenant name (the "contoso" part of contoso.sharepoint.com)' }
+if (-not $Tenant) {
+  Write-Host 'To install on a site you already have, paste its address, like https://contoso.sharepoint.com/sites/intranet'
+  Write-Host 'To get a new, separate site, type only your tenant name (the "contoso" part of contoso.sharepoint.com)'
+  $answer = "$(Read-Host 'Site address or tenant name')".Trim()
+  if (-not $SiteUrl -and $answer -match '^https://[a-z0-9-]+\.sharepoint\.com/(sites|teams)/') { $SiteUrl = $answer }
+  $Tenant = $answer
+}
 $Tenant = $Tenant.Trim().ToLowerInvariant() -replace '^https://', '' -replace '\.(sharepoint|onmicrosoft)\.com.*$', '' -replace '-admin$', ''
 if ($Tenant -notmatch '^[a-z0-9-]+$') { throw "'$Tenant' is not a valid tenant name. Use the part before .sharepoint.com, for example contoso." }
 $root = "https://$Tenant.sharepoint.com"
 $defaultSiteUrl = "$root/sites/microsoft-product-explorer"
-if (-not $SiteUrl) { $SiteUrl = $defaultSiteUrl }
-$SiteUrl = $SiteUrl.Trim().TrimEnd('/')
+# A site that was asked for by address is somebody's site: it is never created and its home page never changes.
+$useExisting = [bool]"$SiteUrl".Trim()
+if (-not $useExisting) { $SiteUrl = $defaultSiteUrl }
+$SiteUrl = ($SiteUrl.Trim() -replace '[?#].*$', '').TrimEnd('/')
 if ($SiteUrl -ne $root -and -not $SiteUrl.StartsWith("$root/", [StringComparison]::OrdinalIgnoreCase)) { throw "The site must be in $root." }
+# The address of a page or list in the site is fine too: only the site part is used.
+$inSite = '(/(Lists|SitePages|SiteAssets|Shared(%20| )Documents|_layouts)(/.*)?)?$'
+if ($SiteUrl -match "^(https://[^/]+/(sites|teams)/[^/]+)$inSite") { $SiteUrl = $Matches[1] }
+elseif ($SiteUrl -match "^(https://[^/]+)$inSite") { $SiteUrl = $Matches[1] }
+else { throw "'$SiteUrl' is not the address of a site. Use an address like $root/sites/intranet. Subsites are not supported." }
 $webPath = [uri]::UnescapeDataString(([uri]$SiteUrl).AbsolutePath).TrimEnd('/')
 $EntraTenant = "$EntraTenant".Trim().Trim('{}')
 $ClientId = "$ClientId".Trim().Trim('{}')
@@ -293,6 +308,9 @@ if (-not (Get-PnPTenantAppCatalogUrl -Connection $admin)) {
 # --- Site --------------------------------------------------------------------------------------------------------
 Write-Step "Site: $SiteUrl"
 $site = Get-PnPTenantSite -Connection $admin | Where-Object { "$($_.Url)".TrimEnd('/') -eq $SiteUrl } | Select-Object -First 1
+if (-not $site -and $useExisting) {
+  throw "There is no site at $SiteUrl. Nothing was created. Check the address, or leave out -SiteUrl to get a new, separate site."
+}
 $isNewSite = -not $site
 if ($site) { Write-Ok 'Already exists' }
 else {
@@ -307,9 +325,10 @@ $web = Invoke-WithRetry { Get-PnPWeb -Includes WebTemplate -Connection $conn } '
 if (-not $web) { throw "SharePoint returned nothing for $SiteUrl." }
 $isCommunicationSite = "$($web.WebTemplate)" -eq 'SITEPAGEPUBLISHING'
 # "Ours" means: this script made the site, in this run or in an earlier one that stopped halfway. Only then
-# may the app page become the home page. A site you already had never qualifies.
-$isOurSite = $isNewSite -or (Test-Mark 'newsite') -or
-  ($SiteUrl -eq $defaultSiteUrl -and $isCommunicationSite -and "$($web.Title)" -eq $SiteTitle)
+# may the app page become the home page. A site you already had, or passed with -SiteUrl, never qualifies.
+$isOurSite = -not $useExisting -and ($isNewSite -or (Test-Mark 'newsite') -or
+  ($SiteUrl -eq $defaultSiteUrl -and $isCommunicationSite -and "$($web.Title)" -eq $SiteTitle))
+if ($useExisting) { Clear-Mark 'home'; Write-Ok 'Using your site. Its home page and navigation are not changed.' }
 
 # --- Lists -------------------------------------------------------------------------------------------------------
 $licenseProduct = 'Included in Microsoft 365', 'Some features need a premium license', 'Separate license'
@@ -386,12 +405,31 @@ function Find-AppList([string]$UrlName) {
   Get-PnPList -Connection $conn | Where-Object { "$($_.RootFolder.ServerRelativeUrl)".TrimEnd('/') -eq $path } | Select-Object -First 1
 }
 
+# Stops before anything is changed when the site already uses one of the list names for something else.
+function Assert-NoListConflict($Lists) {
+  $all = @(Get-PnPList -Connection $conn)
+  foreach ($wanted in $Lists) {
+    $path = "$webPath/Lists/$($wanted.UrlName)"
+    $list = $all | Where-Object { "$($_.RootFolder.ServerRelativeUrl)".TrimEnd('/') -eq $path } | Select-Object -First 1
+    if (-not $list) {
+      if ($all | Where-Object { $_.Title -eq $wanted.Title }) { throw "This site already has another list called '$($wanted.Title)'. Rename it or use another site. Nothing was changed." }
+      continue
+    }
+    # The columns are always added before the first row, so a list with rows but without most columns is not ours.
+    $names = @(Get-PnPField -List $list -Connection $conn | ForEach-Object { $_.InternalName })
+    $present = @($wanted.Fields | Where-Object { $names -contains $_.Name }).Count
+    if ($list.ItemCount -gt 0 -and $present -lt $wanted.Fields.Count / 2) {
+      throw "This site already has its own list at $path with other content. Use another site. Nothing was changed."
+    }
+  }
+}
+
 function Set-AppList([string]$Title, [string]$UrlName, $Fields, $LookupListId) {
   Write-Step "List: $Title"
   $list = Find-AppList $UrlName
   if ($list) { Write-Ok 'Already exists' }
   else {
-    $created = New-PnPList -Title $Title -Url "Lists/$UrlName" -Template GenericList -EnableVersioning -OnQuickLaunch -Connection $conn
+    $created = New-PnPList -Title $Title -Url "Lists/$UrlName" -Template GenericList -EnableVersioning -OnQuickLaunch:(-not $useExisting) -Connection $conn
     $list = Find-AppList $UrlName
     if (-not $list) { $list = $created }
     if (-not $list) { throw "The list '$Title' was created but SharePoint does not show it yet. Run the script again." }
@@ -434,6 +472,14 @@ function Save-Row($List, [hashtable]$Known, [string]$Key, [hashtable]$Values, $C
     $Count.Updated++
   } else { $Count.Kept++ }
 }
+
+$Step = 'Checking the lists of the site'
+Assert-NoListConflict @(
+  @{ Title = 'Microsoft Products';         UrlName = 'MicrosoftProducts';        Fields = $productFields }
+  @{ Title = 'Microsoft Product Features'; UrlName = 'MicrosoftProductFeatures'; Fields = $featureFields }
+  @{ Title = 'Third-Party Products';       UrlName = 'ThirdPartyProducts';       Fields = $thirdPartyFields }
+  @{ Title = 'Feature Requests';           UrlName = 'FeatureRequests';          Fields = $requestFields }
+)
 
 $products = Set-AppList 'Microsoft Products' 'MicrosoftProducts' $productFields
 $count = @{ Added = 0; Updated = 0; Kept = 0 }
@@ -628,6 +674,7 @@ Clear-Mark 'newsite'
 $shared = $false
 if ($ShareWithEveryone) {
   Write-Step 'Giving everyone in the organization read access'
+  if ($useExisting) { Write-Note 'This covers the whole site, not only the app.' }
   try {
     $tenantId = "$(Get-PnPTenantId -Connection $admin)".Trim('{}')
     if ($tenantId -notmatch '^[0-9a-fA-F-]{36}$') { $tenantId = $EntraTenant }
@@ -648,7 +695,8 @@ Write-Host "Edit products: $SiteUrl/Lists/MicrosoftProducts"
 Write-Host "Edit features: $SiteUrl/Lists/MicrosoftProductFeatures"
 Write-Host "Edit third-party products: $SiteUrl/Lists/ThirdPartyProducts"
 Write-Host "Answer requests: $SiteUrl/Lists/FeatureRequests"
-if (-not $shared) { Write-Host 'Only people with access to this site can open it. Run again with -ShareWithEveryone to let the whole organization read it.' }
+if (-not $shared -and $useExisting) { Write-Host 'Everyone who can open this site can use the app. Add a link to the page where people will find it.' }
+elseif (-not $shared) { Write-Host 'Only people with access to this site can open it. Run again with -ShareWithEveryone to let the whole organization read it.' }
 if ($LogFile) { Write-Host "Log file: $LogFile" }
 Stop-Log
 exit 0
