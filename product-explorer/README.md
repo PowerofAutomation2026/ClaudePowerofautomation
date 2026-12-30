@@ -23,7 +23,7 @@ People find the right tool, learn what it can do and ask for what is missing.</p
 </div>
 
 > [!TIP]
-> **See the real design:** download this folder and open [`docs/index.html`](docs/index.html) in a browser. It shows real
+> **See the real design:** download this project and open [`docs/index.html`](docs/index.html) in a browser. It shows real
 > pieces of the app as HTML, without a single image file. [`docs/demo.html`](docs/demo.html) is the app itself with sample
 > content, ready to click through. GitHub shows only the source code of these two files.
 
@@ -200,7 +200,7 @@ not use Power Apps, Dataverse or premium connectors. People only need SharePoint
 <tr><td valign="top">The script creates <code>/sites/microsoft-product-explorer</code> and makes the app its home page.</td><td valign="top">The script adds the lists and one page. The home page and the menu stay as they are.</td></tr>
 </table>
 
-Download or clone the `product-explorer` folder and open PowerShell in it.
+Download or clone this project and open PowerShell in its folder.
 
 **New site**
 
