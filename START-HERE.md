@@ -53,7 +53,10 @@ Running it again updates the app and leaves an existing flow alone.
 
 No app registration, no Dataverse tables, no security roles, no Azure or AWS resources. Logs and settings of the app stay in the browser of the admin.
 
+## Results in Teams, and the classic agent (optional)
+Add `-ResultsSite "https://company.sharepoint.com/sites/Security" -ReplaceAlertFlow` to the command, with a **private** site. Then follow `copilot/CLASSIC-AGENT.md`.
+
 ## Remove it
 Delete the app in make.powerapps.com → Apps. Delete the flow and the solution under Solutions. Delete connections you no longer need.
 
-More detail and limits: `README.md`, sections v1.12.0 to v1.17.0.
+More detail and limits: `README.md`, sections v1.12.0 to v1.18.0.

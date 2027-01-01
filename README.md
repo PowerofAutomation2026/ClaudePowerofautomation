@@ -334,3 +334,12 @@ The map data is Natural Earth (public domain). `tests/flowsim.ts` runs the whole
 **Attack radar**: reads a sign-in log of all users and lists addresses that used a decoy account, tried 5 or more accounts in a day, or guessed 10 or more times on one account. Offers a block list for Entra named locations. Addresses where several of your people sign in normally are never on that list. Slow attacks from many addresses can stay hidden.
 
 Tests: `npm test`, and `pwsh tests/mcp.test.ps1` for the MCP script.
+
+## v1.18.0 - Blast Map: results list in Teams and a classic agent without AI
+- `-ResultsSite "https://company.sharepoint.com/sites/Security"`: the alert flow saves its findings in the SharePoint list "Blast Map Results" (it makes the list itself). Show the list as a Teams tab: no agent, so no Copilot Credits.
+- The same option adds the flow **Blast Map - Answers for the agent**. A classic Copilot Studio agent calls it from the menu topic `copilot/classic-menu.topic.yaml`. It only reads saved results. Set-up and cost: `copilot/CLASSIC-AGENT.md`.
+- Each answer shows the time of the last check, and warns when it is older than 13 hours or when a part was not checked.
+- If saving fails, the alert is still sent and a second mail says that the list is out of date.
+- `-ReplaceAlertFlow` replaces an alert flow that is already installed, so the old solution need not be deleted by hand.
+- The list names staff: use a private site and share the agent only with security people.
+- Not tested in a real tenant. The topic was checked against Microsoft's published topic schema, the flows with a simulator.

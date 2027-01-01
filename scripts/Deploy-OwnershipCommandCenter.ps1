@@ -26,6 +26,8 @@
 .PARAMETER AccountSearch   Adds the "Brand Web Search" custom connector (Brave Search key), to find social media accounts that use your name.
 .PARAMETER IpCheck         Adds the "IP Address Check" custom connector (ipapi.is key), to see if an address is a VPN.
 .PARAMETER Copilot         Adds the "Blast Map MCP" connector for a Copilot Studio agent. See copilot/README.md.
+.PARAMETER ResultsSite     Private SharePoint site. The flow keeps its results there in a list (for a Teams tab), and the flow for the classic agent is added.
+.PARAMETER ReplaceAlertFlow Replaces an alert flow that is already there. Its own settings are lost and it must be turned on again.
 .PARAMETER SkipAlertFlow   Deploy the app only, without the Power Automate alert flow.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 
@@ -47,6 +49,8 @@ param(
   [switch]$AccountSearch,
   [switch]$IpCheck,
   [switch]$Copilot,
+  [string]$ResultsSite,
+  [switch]$ReplaceAlertFlow,
   [switch]$SkipAlertFlow,
   [switch]$SkipPrereqInstall
 )
@@ -320,7 +324,7 @@ function Install-AlertFlow {
   $manual = 'The app is published. You can add the flow later: Blast Map tab, "Download the flow".'
   $sol = (& pac solution list 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
   if ($LASTEXITCODE -ne 0) { Warn "Solutions could not be read (does this environment have Dataverse?). $manual"; return }
-  if ($sol -match 'BlastMapBreachWatch') { Ok 'The flow is already in this environment - left as it is, so your settings stay.'; return }
+  if ($sol -match 'BlastMapBreachWatch' -and -not $ReplaceAlertFlow) { Ok 'The flow is already in this environment - left as it is, so your settings stay. Use -ReplaceAlertFlow to get the new version.'; return }
 
   $mail = $AlertTo
   if (-not $mail) {
@@ -340,13 +344,14 @@ function Install-AlertFlow {
   # A flow with custom connectors can be refused by an environment. Then the same flow is added without them.
   foreach ($withCustom in @($true, $false)) {
     if (-not $withCustom) { $domainApi = $null; $searchApi = $null }
-    $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" "--askToLock=$("$AskToLock".ToLower())" "--domainApi=$domainApi" "--searchApi=$searchApi" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" "--askToLock=$("$AskToLock".ToLower())" "--resultsSite=$ResultsSite" "--domainApi=$domainApi" "--searchApi=$searchApi" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
     if ($LASTEXITCODE -ne 0) { Warn "The flow could not be built: $o. $manual"; return }
 
     $refs = @(); $missing = @()
     $wanted = @(@('occ_haveibeenpwned','shared_haveibeenpwnedip'), @('occ_office365','shared_office365'), @('occ_teams','shared_teams'))
     if (-not $domainApi) { $wanted += ,@('occ_office365users','shared_office365users') } else { $wanted += ,@('occ_domain',$domainApi) }
     if ($Brands) { $wanted += ,@('occ_rss','shared_rss'); if ($searchApi) { $wanted += ,@('occ_search',$searchApi) } }
+    if ($ResultsSite) { $wanted += ,@('occ_sharepoint','shared_sharepointonline') }
     if ($AskToLock) { $wanted += ,@('occ_approvals','shared_approvals'); $wanted += ,@('occ_entra','shared_azuread') }
     foreach ($r in $wanted) {
       $hit = $conns | Where-Object { $_.Api -eq $r[1] } | Select-Object -First 1
@@ -370,6 +375,31 @@ function Install-AlertFlow {
 if (-not $SkipAlertFlow) {
   $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   try { Install-AlertFlow } catch { Warn "The alert flow step failed: $($_.Exception.Message). The app itself is published." }
+  $ErrorActionPreference = $prev
+}
+
+# ---------- 7b. Flow that a classic Copilot Studio agent calls (optional) ----------
+function Install-AnswerFlow {
+  Step 'Adding the flow "Blast Map - Answers for the agent" (for a classic agent, no AI)'
+  $sol = (& pac solution list 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  if ($LASTEXITCODE -ne 0) { Warn 'Solutions could not be read, so this flow was not added.'; return }
+  if ($sol -match 'BlastMapAnswers' -and -not $ReplaceAlertFlow) { Ok 'It is already in this environment - left as it is.'; return }
+  $sp = @(Get-Connections) | Where-Object { $_.Api -eq 'shared_sharepointonline' } | Select-Object -First 1
+  if (-not $sp) { Warn "Create a SharePoint connection, then run this script again: https://make.powerapps.com/environments/$EnvironmentId/connections/available?apiName=shared_sharepointonline"; return }
+  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+  $zip = Join-Path $stateDir 'BlastMapAnswers.zip'; $settings = Join-Path $stateDir 'BlastMapAnswers.settings.json'
+  $link = if ($playUrl) { $playUrl } else { '' }
+  $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip '--kind=answers' '--alertTo=a@example.com' '--domains=example.com' "--appUrl=$link" "--resultsSite=$ResultsSite" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  if ($LASTEXITCODE -ne 0) { Warn "The flow could not be built: $o"; return }
+  $ref = [ordered]@{ LogicalName = 'occ_sharepoint'; ConnectionId = $sp.Id; ConnectorId = '/providers/Microsoft.PowerApps/apis/shared_sharepointonline' }
+  [System.IO.File]::WriteAllText($settings, (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ EnvironmentVariables = @(); ConnectionReferences = @($ref) })), $utf8NoBom)
+  $o = (& pac solution import --path $zip --settings-file $settings 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  if ($LASTEXITCODE -ne 0 -or $o -match '(?im)^\s*error') { Warn "The flow import failed:`n$o"; return }
+  Ok 'Flow added. Turn it on, then follow copilot/CLASSIC-AGENT.md.'
+}
+if ($ResultsSite) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { Install-AnswerFlow } catch { Warn "The answer flow step failed: $($_.Exception.Message). The app itself is published." }
   $ErrorActionPreference = $prev
 }
 

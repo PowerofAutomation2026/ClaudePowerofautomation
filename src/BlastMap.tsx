@@ -523,18 +523,18 @@ function Evidence({ backend, canIp, person, assets, hits, leakDate, demo, log, f
 
 /** Settings for the Power Automate flow that watches when nobody has this app open. */
 function AutoAlerts({ me, appUrl, flash }: { me: Person | null; appUrl: string; flash: (m: string) => void }) {
-  const [f, setF] = useState(() => store.get('occ.alertflow', { alertTo: '', domains: '', suppliers: '', brands: '', feeds: '', checkPeople: true, notifyEmployee: false, askToLock: false, checkLookalikes: true, checkDarkWeb: true, perMinute: 10, appUrl: '' }))
+  const [f, setF] = useState(() => store.get('occ.alertflow', { alertTo: '', domains: '', suppliers: '', brands: '', feeds: '', checkPeople: true, notifyEmployee: false, askToLock: false, checkLookalikes: true, checkDarkWeb: true, perMinute: 10, appUrl: '', resultsSite: '' }))
   const [errors, setErrors] = useState<string[]>([])
   useEffect(() => { store.set('occ.alertflow', f) }, [f])
   useEffect(() => { setF((x) => ({ ...x, alertTo: x.alertTo || me?.email || '', domains: x.domains || me?.email.split('@')[1] || '', appUrl: x.appUrl || appUrl })) }, [me, appUrl])
-  const settings = (): AlertSettings => ({ alertTo: splitList(f.alertTo), domains: splitList(f.domains).map(cleanDomain), suppliers: splitList(f.suppliers).map(cleanDomain), brands: splitList(f.brands), extraFeeds: splitList(f.feeds), checkPeople: f.checkPeople, notifyEmployee: f.checkPeople && f.notifyEmployee, askToLock: f.checkPeople && !!f.askToLock, checkLookalikes: f.checkLookalikes !== false, checkDarkWeb: f.checkDarkWeb !== false, ownSites: store.get<string[]>(OURS, []), perMinute: f.perMinute, appUrl: f.appUrl.trim() })
+  const settings = (): AlertSettings => ({ alertTo: splitList(f.alertTo), domains: splitList(f.domains).map(cleanDomain), suppliers: splitList(f.suppliers).map(cleanDomain), brands: splitList(f.brands), resultsSite: (f.resultsSite ?? '').trim() || undefined, extraFeeds: splitList(f.feeds), checkPeople: f.checkPeople, notifyEmployee: f.checkPeople && f.notifyEmployee, askToLock: f.checkPeople && !!f.askToLock, checkLookalikes: f.checkLookalikes !== false, checkDarkWeb: f.checkDarkWeb !== false, ownSites: store.get<string[]>(OURS, []), perMinute: f.perMinute, appUrl: f.appUrl.trim() })
   const build = () => {
     const s = settings(), e = checkSettings(s)
     setErrors(e)
     if (e.length) return
     saveBlob('BlastMapBreachWatch.zip', zip(solutionFiles(s)), 'application/zip'); flash('Power Automate solution downloaded')
   }
-  const text = (k: 'alertTo' | 'domains' | 'suppliers' | 'brands' | 'feeds' | 'appUrl', label: string, ph: string) => <label>{label}<input value={f[k]} placeholder={ph} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></label>
+  const text = (k: 'resultsSite' | 'alertTo' | 'domains' | 'suppliers' | 'brands' | 'feeds' | 'appUrl', label: string, ph: string) => <label>{label}<input value={f[k] ?? ''} placeholder={ph} onChange={(e) => setF({ ...f, [k]: e.target.value })} /></label>
   return (
     <section className="card">
       <h2>Automatic alerts with Power Automate</h2>
@@ -542,7 +542,7 @@ function AutoAlerts({ me, appUrl, flash }: { me: Person | null; appUrl: string; 
       <div className="bm-form">
         {text('alertTo', 'Who gets the alert', 'you@company.com, security@company.com')}{text('domains', 'Your company domains', 'company.com')}
         {text('suppliers', 'Supplier domains (optional)', 'supplier.com, payroll.com')}{text('brands', 'Brand names to watch in news and Reddit (optional)', 'Contoso, Contoso Pay')}
-        {text('feeds', 'More RSS feeds, for example Google Alerts (optional)', 'https://…')}{text('appUrl', 'Link to this app (optional)', 'https://apps.powerapps.com/play/…')}
+        {text('feeds', 'More RSS feeds, for example Google Alerts (optional)', 'https://…')}{text('appUrl', 'Link to this app (optional)', 'https://apps.powerapps.com/play/…')}{text('resultsSite', 'Private SharePoint site for a results list in Teams (optional)', 'https://company.sharepoint.com/sites/Security')}
         <label>Have I Been Pwned requests per minute<input type="number" min={1} value={f.perMinute} onChange={(e) => setF({ ...f, perMinute: +e.target.value })} /></label>
       </div>
       <label className="row bm-check"><input type="checkbox" checked={f.checkPeople} onChange={(e) => setF({ ...f, checkPeople: e.target.checked })} /> Check all staff when a new breach appears (needs a paid Have I Been Pwned key, sends staff addresses to it)</label>

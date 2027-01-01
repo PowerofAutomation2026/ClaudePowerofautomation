@@ -10,7 +10,8 @@ import { afterLock, closingHtml, findCauses, fixList, openPoints } from '../src/
 import { briefHtml, drillRow, drillTrend, rankDrill, rememberDrill, thiefChanges } from '../src/insight'
 import { test } from 'node:test'
 import { agentLabel, atRisk, changedSince, isClassic, judge, startsQuarantined, lockGate, parseLeaks, leaksToText } from '../src/blast'
-import { checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
+import { readFileSync } from 'node:fs'
+import { ANSWER_ID, answerDefinition, answerFiles, checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
 import type { AlertSettings } from '../src/alertFlow'
 import { evidenceHtml, groupIps, parseSignIns } from '../src/evidence'
 
@@ -49,7 +50,7 @@ test('only classic Copilot Studio agents get quarantine', () => {
 
 const S: AlertSettings = { alertTo: ['a@x.com'], domains: ['x.com'], suppliers: ['s.com'], brands: ['@{evil()}', "O'Brand & Co"], extraFeeds: ['https://f.example/rss'], checkPeople: true, notifyEmployee: true, perMinute: 10, appUrl: 'https://apps.powerapps.com/play/1?a=b' }
 for (const askToLock of [false, true]) test(`flow: every reference resolves and names are unique (ask to lock: ${askToLock})`, () => {
-  const def = flowDefinition({ ...S, askToLock, checkLookalikes: true }), names = new Set<string>(), exprs: string[] = []
+  const def = flowDefinition({ ...S, askToLock, checkLookalikes: true, resultsSite: 'https://x.sharepoint.com/sites/Sec' }), names = new Set<string>(), exprs: string[] = []
   const strings = (x: any): void => { if (typeof x === 'string') exprs.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(strings) }
   const walk = (acts: any) => {
     for (const [n, a] of Object.entries<any>(acts)) {
@@ -276,4 +277,27 @@ test('radar: decoy, spray and guessing, without blocking our own office', () => 
   assert.deepEqual(r.map((a) => [a.ip, a.level]).sort(), [['1.1.1.1', 'possible'], ['4.4.4.4', 'possible'], ['8.8.4.4', 'likely'], ['9.9.9.9', 'certain']])
   assert.deepEqual(r[0]!.gotIn, ['a@x.com']); assert.equal(blockList(r).split('\n').sort().join(), '8.8.4.4/32,9.9.9.9/32')
   assert.equal(findAttackers(log, [''])[0]!.level, 'likely'); assert.equal(findAttackers(sampleRadarLog(Date.now()), ['payroll.admin@contoso.com'])[0]!.level, 'certain')
+})
+
+// ---------- results list and classic agent ----------
+const SITE = 'https://x.sharepoint.com/sites/Sec'
+test('results list: made once, one row per kind, "check" last, and a failure never stops the alert', () => {
+  const list = (p: any) => p['parameters/method'] === 'GET' ? { status: 404 } : { body: {} }
+  const r = simulate(flowDefinition({ ...FULL, askToLock: false, resultsSite: SITE + '/' }), NOW, world({ HttpRequest: list }))
+  assert.deepEqual(r.errors, []); const h = ops(r, 'HttpRequest'); assert.equal(h[0].dataset, SITE)
+  assert.equal(h.filter((x) => x['parameters/uri'].endsWith('createfieldasxml')).length, 2)
+  const rows = h.filter((x) => x['parameters/uri'].endsWith('/items')).map((x) => JSON.parse(x['parameters/body']))
+  assert.deepEqual(rows.map((x) => x.Kind), ['leaks', 'darkweb', 'fakes', 'check']); assert.match(rows[0].Detail, /ann\.lee@contoso\.com/); assert.match(rows[2].Detail, /contoso\[\.\]net/); assert.equal(rows[3].Title, 'All checks finished')
+  const again = simulate(flowDefinition({ ...FULL, askToLock: false, resultsSite: SITE }), NOW, world({ HttpRequest: { body: { Id: 1 } } })); assert.equal(ops(again, 'HttpRequest').length, 5)
+  const broken = simulate(flowDefinition({ ...FULL, askToLock: false, resultsSite: SITE }), NOW, world({ HttpRequest: { status: 403 } })); assert.deepEqual(ops(broken, 'SendEmailV2').map((m) => /not saved/.test(m['emailMessage/Subject'])).sort(), [false, true])
+  assert.ok(checkSettings({ ...FULL, resultsSite: 'https://evil.com/x' }).length)
+})
+test('answer flow: fresh, old, empty and broken results', () => {
+  const ask = (kind: string, check: any, rows: any, now = NOW) => { const r = simulate(answerDefinition(SITE, 'https://a.b/x'), now, (_op, p) => p['parameters/uri'].includes("'check'") ? check : rows, { text: kind }); return { text: r.res.Respond_to_the_agent!.body.answer as string, r } }
+  const good = { body: { value: [{ Title: 'All checks finished', Detail: null, Created: '2026-12-29T18:12:00Z' }] } }, row = { body: { value: [{ Title: '1 new', Detail: '- ann', Created: '2026-12-28T18:12:00Z' }] } }
+  const a = ask('leaks', good, row); assert.match(a.text, /^Last check: 2026-12-29 18:12 UTC\. All checks finished/); assert.match(a.text, /- ann/); assert.match(a.text, /Open Blast Map: https:\/\/a\.b\/x$/); assert.deepEqual(a.r.errors, [])
+  assert.match(ask('leaks', good, row, '2026-12-31T00:00:00Z').text, /^WARNING, OLD/); assert.match(ask('leaks', { body: { value: [] } }, { body: { value: [] } }).text, /^NOT CHECKED YET[\s\S]*does not prove/)
+  assert.match(ask('leaks', { status: 404 }, row).text, /could not be read/); assert.match(ask('leaks', good, { status: 500 }).text, /does NOT mean/)
+  assert.ok(ask("x' or 1 eq 1", good, row).r.sent[1]!.params['parameters/uri'].includes("Kind eq 'leaks' and"))
+  const topic = readFileSync('copilot/classic-menu.topic.yaml', 'utf8'); assert.ok(topic.includes(`flowId: ${ANSWER_ID}`)); assert.ok(answerFiles(SITE, '')['solution.xml']!.includes('BlastMapAnswers'))
 })

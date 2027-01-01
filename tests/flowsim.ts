@@ -1,5 +1,5 @@
 /** A small stand-in for the Power Automate engine: runs the flow definition with pretend answers. It knows only what this flow uses. */
-type Ctx = { now: string; vars: Record<string, any>; res: Record<string, { status: string; outputs?: any; body?: any }>; loops: Record<string, any>; item?: any }
+type Ctx = { now: string; vars: Record<string, any>; res: Record<string, { status: string; outputs?: any; body?: any }>; loops: Record<string, any>; item?: any; trigger?: any }
 export type Answer = { status?: number; body?: any }
 const iso = (d: Date) => d.toISOString().replace(/\.\d{3}Z$/, 'Z'), str = (x: any) => (x === null || x === undefined ? '' : typeof x === 'string' ? x : JSON.stringify(x))
 const date = (x: any) => { const t = new Date(/Z$|[+-]\d\d:\d\d$/.test(x) ? x : `${String(x).replace(' ', 'T')}${String(x).length > 10 ? 'Z' : 'T00:00:00Z'}`); if (Number.isNaN(+t)) throw new Error(`bad date ${x}`); return t }
@@ -11,7 +11,7 @@ const F: Record<string, (c: Ctx, ...a: any[]) => any> = {
   toLower: (_c, a) => { if (typeof a !== 'string') throw new Error('toLower()'); return a.toLowerCase() }, replace: (_c, a, b, d) => { if (typeof a !== 'string') throw new Error('replace()'); return a.replaceAll(b, d) }, concat: (_c, ...a) => a.map(str).join(''), coalesce: (_c, ...a) => a.find((x) => x !== null && x !== undefined) ?? null, string: (_c, a) => str(a), json: (_c, a) => JSON.parse(a), int: (_c, a) => { const n = Number(a); if (!Number.isInteger(n)) throw new Error('int()'); return n },
   greater: (_c, a, b) => a > b, greaterOrEquals: (_c, a, b) => a >= b, less: (_c, a, b) => a < b, mul: (_c, a, b) => a * b, add: (_c, a, b) => a + b, union: (_c, a, b) => [...a, ...b.filter((x: any) => !a.some((y: any) => same(x, y)))], createArray: (_c, ...a) => a,
   utcNow: (c) => c.now, ticks: (_c, a) => +date(a), addHours: (_c, a, n) => iso(new Date(+date(a) + n * 36e5)), addDays: (_c, a, n) => iso(new Date(+date(a) + n * 864e5)), dayOfWeek: (_c, a) => date(a).getUTCDay(),
-  formatDateTime: (_c, a, f) => { const s = iso(date(a)); return f === 'HH' ? s.slice(11, 13) : f === 'yyyy-MM-dd' ? s.slice(0, 10) : f === 'yyyy-MM-ddTHH:00:00Z' ? `${s.slice(0, 13)}:00:00Z` : (() => { throw new Error(f) })() }, base64ToString: (_c, a) => Buffer.from(a, 'base64').toString(), encodeUriComponent: (_c, a) => encodeURIComponent(a),
+  formatDateTime: (_c, a, f) => { const s = iso(date(a)); return f === 'HH' ? s.slice(11, 13) : f === 'yyyy-MM-dd' ? s.slice(0, 10) : f === 'yyyy-MM-dd HH:mm' ? s.slice(0, 16).replace('T', ' ') : f === 'yyyy-MM-ddTHH:00:00Z' ? `${s.slice(0, 13)}:00:00Z` : (() => { throw new Error(f) })() }, base64ToString: (_c, a) => Buffer.from(a, 'base64').toString(), encodeUriComponent: (_c, a) => encodeURIComponent(a), decodeUriComponent: (_c, a) => decodeURIComponent(a), take: (_c, a, n) => a.slice(0, n), min: (_c, ...a) => Math.min(...a), triggerBody: (c) => c.trigger ?? null,
   item: (c) => c.item, items: (c, n) => { if (!(n in c.loops)) throw new Error(`items(${n}) outside its loop`); return c.loops[n] }, variables: (c, n) => { if (!(n in c.vars)) throw new Error(`no variable ${n}`); return c.vars[n] },
   outputs: (c, n) => c.res[n]?.outputs ?? null, body: (c, n) => c.res[n]?.body ?? null, actions: (c, n) => c.res[n] ?? null,
 }
@@ -51,8 +51,8 @@ function fill(x: any, c: Ctx): any {
 const test = (e: any, c: Ctx): boolean => { const [k, v] = Object.entries<any>(e)[0]!; return k === 'and' ? v.every((x: any) => test(x, c)) : k === 'or' ? v.some((x: any) => test(x, c)) : k === 'not' ? !test(v, c) : F[k]!(c, ...fill(v, c)) }
 class Stop extends Error {}
 
-export function simulate(def: any, now: string, answer: (op: string, params: any) => Answer): { vars: Record<string, any>; sent: { op: string; params: any }[]; errors: string[]; failed: boolean } {
-  const c: Ctx = { now, vars: {}, res: {}, loops: {} }, sent: { op: string; params: any }[] = [], errors: string[] = []
+export function simulate(def: any, now: string, answer: (op: string, params: any) => Answer, trigger?: any): { vars: Record<string, any>; sent: { op: string; params: any }[]; errors: string[]; failed: boolean; res: Ctx['res'] } {
+  const c: Ctx = { now, vars: {}, res: {}, loops: {}, trigger }, sent: { op: string; params: any }[] = [], errors: string[] = []
   const web = (name: string, op: string, params: any) => { sent.push({ op, params }); const r = answer(op, params), code = r.status ?? 200; c.res[name] = { status: code < 400 ? 'Succeeded' : 'Failed', body: r.body ?? null, outputs: { statusCode: code, body: r.body ?? null, 'body/outcome': r.body?.outcome, 'body/value': r.body?.value, 'body/@odata.nextLink': r.body?.['@odata.nextLink'] } } }
   /** Like the real engine: a group fails when a last step in it failed, or was skipped because of a failure. */
   const group = (acts: any): boolean => {
@@ -82,6 +82,7 @@ export function simulate(def: any, now: string, answer: (op: string, params: any
     if (a.type === 'If') return end(group(test(a.expression, c) ? a.actions : a.else?.actions ?? {}))
     if (a.type === 'Scope') return end(group(a.actions))
     if (a.type === 'Foreach') { const list = fill(a.foreach, c); if (!Array.isArray(list)) throw new Error('loop over nothing'); let good = true; for (const x of list) { c.loops[n] = x; good = group(a.actions) && good } delete c.loops[n]; return end(good) }
+    if (a.type === 'Response') return put(fill(a.inputs.body, c))
     if (a.type === 'Wait') return put(null)
     if (a.type === 'Terminate') { errors.push(`stopped by ${n}`); throw new Stop() }
     if (a.type === 'Http') return web(n, 'GET', fill(a.inputs, c).uri)
@@ -90,5 +91,5 @@ export function simulate(def: any, now: string, answer: (op: string, params: any
   }
   let good = false
   try { good = group(def.actions) } catch (e) { if (!(e instanceof Stop)) throw e }
-  return { vars: c.vars, sent, errors, failed: !good }
+  return { res: c.res, vars: c.vars, sent, errors, failed: !good }
 }

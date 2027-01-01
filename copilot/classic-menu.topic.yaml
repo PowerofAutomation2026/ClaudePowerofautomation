@@ -1,0 +1,86 @@
+# Blast Map menu for a CLASSIC Copilot Studio agent (no AI, no MCP). See CLASSIC-AGENT.md.
+kind: AdaptiveDialog
+beginDialog:
+  kind: OnRecognizedIntent
+  id: main
+  intent:
+    displayName: Blast Map menu
+    triggerQueries:
+      - blast map
+      - security menu
+      - are we breached
+      - any new leaks
+      - is our company hacked
+      - check for breaches
+      - dark web alerts
+      - fake websites
+      - what should I do after a leak
+      - report a scam
+
+  actions:
+    - kind: SetVariable
+      id: setVariable_bmOpts
+      variable: Topic.Options
+      value: |-
+        =Table(
+            { DisplayName: "New leaks", Kind: "leaks" },
+            { DisplayName: "Dark web alerts", Kind: "darkweb" },
+            { DisplayName: "Fake websites and accounts", Kind: "fakes" },
+            { DisplayName: "What to do now", Kind: "plan" })
+
+    - kind: Question
+      id: question_bmPick
+      alwaysPrompt: true
+      variable: Topic.Pick
+      prompt: What do you want to see?
+      entity:
+        kind: DynamicClosedListEntity
+        items: =Topic.Options
+
+    - kind: ConditionGroup
+      id: conditionGroup_bmKind
+      conditions:
+        - id: conditionItem_bmPlan
+          condition: =Topic.Pick.Kind = "plan"
+          actions:
+            - kind: SetVariable
+              id: setVariable_bmPlans
+              variable: Topic.Plans
+              value: |-
+                =Table(
+                    { DisplayName: "A password leaked", Steps: "1. Ask if the same password was used at work. If yes or not sure, treat it as stolen." & Char(10) & "2. Open Blast Map for this person and see what runs on the login." & Char(10) & "3. Lock the login there, then reset the password." & Char(10) & "4. Turn on a second check (MFA), best with a passkey." & Char(10) & "5. Open the sign-in log in Blast Map to see if someone used it." },
+                    { DisplayName: "Malware took a login", Steps: "1. Disconnect the infected device from the network. Do not type a new password on it." & Char(10) & "2. Open Blast Map for this person and lock the login there." & Char(10) & "3. Clean or replace the device." & Char(10) & "4. Reset the password from a clean device, and change other passwords saved in that browser." & Char(10) & "5. Open the sign-in log in Blast Map to find the cause." },
+                    { DisplayName: "A sign-in we do not know", Steps: "1. Ask the person by phone if it was them." & Char(10) & "2. If not, open Blast Map and lock the login now." & Char(10) & "3. Reset the password and remove sign-in methods they do not know." & Char(10) & "4. Check mailbox rules and forwarding." & Char(10) & "5. Download the evidence pack and report to the police. Do not contact or hack back." },
+                    { DisplayName: "A fake website or account", Steps: "1. Do not open it on a work computer." & Char(10) & "2. Make sure it is not your own or an honest company's." & Char(10) & "3. Take a screenshot with the link and date." & Char(10) & "4. Report it to the registrar or the social network with proof of your brand." & Char(10) & "5. Warn staff and customers." },
+                    { DisplayName: "We are on a leak site", Steps: "1. Check that it is really your company and not a similar name." & Char(10) & "2. Call your incident response company or cyber insurer now." & Char(10) & "3. Keep all logs. Do not wipe devices." & Char(10) & "4. Do not pay or talk to the gang without the police and a lawyer." & Char(10) & "5. Ask your privacy contact if it must be reported. In the EU and UK the limit can be 72 hours." },
+                    { DisplayName: "A scam message", Steps: "1. Do not click, reply or pay." & Char(10) & "2. Report it with the Report button in Outlook." & Char(10) & "3. If someone typed a password or code, treat it as a sign-in we do not know." & Char(10) & "4. If money was sent, call your bank now." })
+
+            - kind: Question
+              id: question_bmPlan
+              alwaysPrompt: true
+              variable: Topic.Plan
+              prompt: What happened?
+              entity:
+                kind: DynamicClosedListEntity
+                items: =Topic.Plans
+
+            - kind: SendActivity
+              id: sendActivity_bmPlan
+              activity: "{Topic.Plan.Steps}"
+
+      elseActions:
+        - kind: InvokeFlowAction
+          id: invokeFlowAction_bmRead
+          input:
+            binding:
+              text: =Topic.Pick.Kind
+
+          output:
+            binding:
+              answer: Topic.Answer
+
+          flowId: b1a57a90-4c1e-4d7a-9a35-0cc0b1a57a91
+
+        - kind: SendActivity
+          id: sendActivity_bmAnswer
+          activity: "{Topic.Answer}"

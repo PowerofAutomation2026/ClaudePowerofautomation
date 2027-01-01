@@ -18,6 +18,7 @@ export interface AlertSettings {
   checkDarkWeb?: boolean   // ransomware leak-site tracker and malware-log statistics
   domainApi?: string       // name of the "Pwned Domain Search" custom connector in this environment
   searchApi?: string       // name of the "Brand Web Search" custom connector in this environment
+  resultsSite?: string     // SharePoint site that keeps the results, for a Teams tab and the classic agent
   ownSites?: string[]      // lookalike names the company owns itself
   perMinute: number        // Have I Been Pwned requests per minute of the plan
   appUrl: string           // link back to this app
@@ -31,6 +32,7 @@ const CONNECTORS = {
   mail: { api: 'shared_office365', ref: 'occ_office365', label: 'Office 365 Outlook' },
   teams: { api: 'shared_teams', ref: 'occ_teams', label: 'Microsoft Teams' },
   rss: { api: 'shared_rss', ref: 'occ_rss', label: 'RSS' },
+  sharepoint: { api: 'shared_sharepointonline', ref: 'occ_sharepoint', label: 'SharePoint' },
   approvals: { api: 'shared_approvals', ref: 'occ_approvals', label: 'Approvals' },
   entra: { api: 'shared_azuread', ref: 'occ_entra', label: 'Microsoft Entra ID' },
   // Custom connectors get another name in every environment: solutionFiles puts the real one in.
@@ -48,6 +50,7 @@ export const brandFeeds = (b: string) => [
 
 export const splitList = (s: string) => [...new Set(s.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean))]
 export const cleanDomain = (s: string) => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^.*@/, '').replace(/^www\./, '').replace(/[/?#:].*$/, '')
+const SITE = /^https:\/\/[a-z0-9-]+\.sharepoint\.(com|us|cn|de)(\/(sites|teams)\/[^/\s?#'"]+)?\/?$/i
 const MAIL = /^[^\s@;,]+@[^\s@;,]+\.[^\s@;,]+$/, DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/
 
 export function checkSettings(s: AlertSettings): string[] {
@@ -61,6 +64,7 @@ export function checkSettings(s: AlertSettings): string[] {
   s.extraFeeds.filter((x) => !/^https:\/\/\S+$/.test(x)).forEach((x) => e.push(`"${x}" is not an https feed address.`))
   if (s.appUrl && !/^https:\/\/\S+$/.test(s.appUrl)) e.push('The app link must start with https://')
   ;[s.domainApi, s.searchApi].filter((x) => x && !/^shared_[a-z0-9_-]+$/.test(x)).forEach((x) => e.push(`"${x}" is not a connector name.`))
+  if (s.resultsSite && !SITE.test(s.resultsSite)) e.push('The results site must look like https://company.sharepoint.com/sites/Security')
   if (!(s.perMinute >= 1)) e.push('Requests per minute must be 1 or more.')
   return e
 }
@@ -82,6 +86,13 @@ const S = (k: string) => `outputs('Settings')?['${k}']`
 /** Expression literals are safe: user text only ever lives in the Settings JSON, never inside an expression. */
 const inWindow = (d: string) => `greaterOrEquals(ticks(${d}), ticks(outputs('Window_start'))), less(ticks(${d}), ticks(outputs('Window_end')))`
 const COUNT = (x: string) => `length(${x})`
+
+export const LIST_NAME = 'Blast Map Results'
+const LIST = `_api/web/lists/getbytitle('${LIST_NAME}')`
+const column = (xml: string) => JSON.stringify({ parameters: { SchemaXml: xml, Options: 24 } })
+const sharepoint = (site: string, method: 'GET' | 'POST', uri: string, body?: string, runAfter: A = {}): A => call('sharepoint', 'HttpRequest', {
+  dataset: site.replace(/\/$/, ''), 'parameters/method': method, 'parameters/uri': uri, 'parameters/headers': { accept: 'application/json;odata=nometadata', ...(body ? { 'content-type': 'application/json;odata=nometadata' } : {}) }, ...(body ? { 'parameters/body': body } : {}),
+}, runAfter)
 
 const sendMail = (to: string, subject: string, body: string, runAfter: A = {}, importance = 'High') =>
   call('mail', 'SendEmailV2', { 'emailMessage/To': to, 'emailMessage/Subject': subject, 'emailMessage/Body': body, 'emailMessage/Importance': importance }, runAfter)
@@ -297,6 +308,40 @@ export function flowDefinition(s: AlertSettings): A {
     } : {}),
   }
 
+  // ---------- results list: one row per kind of finding, plus one "check" row per run so that readers can see how fresh it is ----------
+  const NL = `decodeUriComponent('%0A')`, lines = (n: string) => `join(take(body('${n}'), 25), ${NL})`
+  const pick = (from: string, text: string, runAfter: A = {}): A => ({ type: 'Select', runAfter, inputs: { from, select: text } })
+  const sites = (n: string) => `coalesce(body('${n}'), createArray())`, total = (...x: string[]) => x.slice(1).reduce((a, b) => `add(${a}, ${COUNT(b)})`, COUNT(x[0]!))
+  const saveResults: A = {
+    Find_list: sharepoint(s.resultsSite ?? '', 'GET', `${LIST}?$select=Id`),
+    List_exists: when({ not: { equals: [`@actions('Find_list')?['status']`, 'Succeeded'] } }, {
+      Make_list: sharepoint(s.resultsSite ?? '', 'POST', '_api/web/lists', JSON.stringify({ Title: LIST_NAME, BaseTemplate: 100, Description: 'Findings of the Blast Map breach watch. Names staff: keep this site private.' })),
+      Make_kind: sharepoint(s.resultsSite ?? '', 'POST', `${LIST}/fields/createfieldasxml`, column(`<Field Type='Text' DisplayName='Kind' Name='Kind' Indexed='TRUE'/>`), ok('Make_list')),
+      Make_detail: sharepoint(s.resultsSite ?? '', 'POST', `${LIST}/fields/createfieldasxml`, column(`<Field Type='Note' DisplayName='Detail' Name='Detail' NumLines='15' RichText='FALSE'/>`), ok('Make_kind')),
+    }, null, { Find_list: ['Succeeded', 'Failed', 'TimedOut'] }),
+    People_lines: pick(`@${v('People')}`, `- @{item()?['Person']}: @{item()?['Breach']}. @{item()?['Cause']}`, ok('List_exists')),
+    Own_lines: pick(`@${sites('Own_sites')}`, `- YOUR OWN SITE @{item()?['Domain']}: @{item()?['Title']}`, ok('People_lines')),
+    Supplier_lines: pick(`@${sites('Supplier_sites')}`, `- Supplier @{item()?['Domain']}: @{item()?['Title']}`, ok('Own_lines')),
+    Dark_lines: pick(`@${v('DarkWeb')}`, `- @{item()?['About']}: @{item()?['What']} (@{item()?['Date']})`, ok('Supplier_lines')),
+    Site_lines: pick(`@${v('FakeSites')}`, `- Website (do not open) @{replace(item()?['Site'], '.', '[.]')}: registered @{item()?['Registered']}. @{item()?['Sign']}`, ok('Dark_lines')),
+    Account_lines: pick(`@${v('Accounts')}`, `- @{item()?['Network']}: @{item()?['Link']}`, ok('Site_lines')),
+    Mention_lines: pick(`@${v('Mentions')}`, `- Mention of @{item()?['Brand']}: @{item()?['Title']}`, ok('Account_lines')),
+    Problem_lines: pick(`@union(${v('Problems')}, ${v('FeedProblems')})`, `- @{item()?['Problem']}`, ok('Mention_lines')),
+    Rows: compose([
+      { Kind: 'leaks', Count: `@${total(v('People'), sites('Own_sites'), sites('Supplier_sites'))}`, Title: `@{${total(v('People'), sites('Own_sites'), sites('Supplier_sites'))}} new leak finding(s)`, Detail: `@{concat(${lines('Own_lines')}, ${NL}, ${lines('People_lines')}, ${NL}, ${lines('Supplier_lines')})}` },
+      { Kind: 'darkweb', Count: `@${COUNT(v('DarkWeb'))}`, Title: `@{${COUNT(v('DarkWeb'))}} dark web finding(s). Check first that it is really your company`, Detail: `@{${lines('Dark_lines')}}` },
+      { Kind: 'fakes', Count: `@${total(v('FakeSites'), v('Accounts'), v('Mentions'))}`, Title: `@{${total(v('FakeSites'), v('Accounts'), v('Mentions'))}} possible fake(s) or mention(s). They can be your own or false alarms`, Detail: `@{concat(${lines('Site_lines')}, ${NL}, ${lines('Account_lines')}, ${NL}, ${lines('Mention_lines')})}` },
+      // Last, so a "check" row only exists when everything before it was saved.
+      { Kind: 'check', Count: 1, Title: `@{if(equals(add(${COUNT(v('Problems'))}, ${COUNT(v('FeedProblems'))}), 0), 'All checks finished', concat(string(add(${COUNT(v('Problems'))}, ${COUNT(v('FeedProblems'))})), ' part(s) could NOT be checked'))}`, Detail: `@{${lines('Problem_lines')}}` },
+    ], ok('Problem_lines')),
+    Each_row: each(`@outputs('Rows')`, {
+      Row_has_content: when({ greater: [`@items('Each_row')?['Count']`, 0] }, {
+        Row: compose({ Title: `@items('Each_row')?['Title']`, Kind: `@items('Each_row')?['Kind']`, Detail: `@items('Each_row')?['Detail']` }),
+        Save_row: sharepoint(s.resultsSite ?? '', 'POST', `${LIST}/items`, `@{string(outputs('Row'))}`, ok('Row')),
+      }, null),
+    }, ok('Rows')),
+  }
+
   const any = [v('People'), `coalesce(body('Own_sites'), createArray())`, `coalesce(body('Supplier_sites'), createArray())`, v('Mentions'), v('FakeSites'), v('DarkWeb'), v('Accounts'), v('Problems')].map((x) => ({ greater: [`@${COUNT(x)}`, 0] }))
   // A feed that is always blocked would send four mails a day, so feed problems alone are reported once a week.
   const weekly = { and: [{ greater: [`@${COUNT(v('FeedProblems'))}`, 0] }, { equals: [`@dayOfWeek(utcNow())`, 1] }, { less: [`@int(formatDateTime(utcNow(), 'HH'))`, 6] }] }
@@ -316,6 +361,10 @@ export function flowDefinition(s: AlertSettings): A {
     Init_accounts: variable('Accounts', 'array', [], ok('Init_dark_web')),
     Watch: { type: 'Scope', runAfter: ok('Init_accounts'), actions: watch },
     Anything_to_report: when({ or: [...any, weekly] }, report, null, ok('Watch')),
+    ...(s.resultsSite ? {
+      Save_results: { type: 'Scope', runAfter: ok('Watch'), actions: saveResults },
+      Save_failed: sendMail(`@{join(${S('alertTo')}, ';')}`, 'Breach watch: results were not saved', `<p>The checks ran, but the SharePoint list "${LIST_NAME}" could not be written, so the list and the Teams agent are out of date. Check the SharePoint connection and its rights on the site.</p>`, { Save_results: ['Failed', 'TimedOut'] }, 'Normal'),
+    } : {}),
     Alert_failed: sendMail(`@{join(${S('alertTo')}, ';')}`, 'Breach watch did NOT finish', `<p>The breach watch stopped with an error, so this period was <b>not</b> fully checked. Open the flow run in Power Automate to see the failed step. After the fix, set hoursToLookBack in the Settings step to cover the gap, run the flow once, then set it back to 6.</p>`, { Watch: ['Failed', 'TimedOut'] }),
     Mark_failed: { type: 'Terminate', runAfter: { Alert_failed: ['Succeeded', 'Failed', 'TimedOut'] }, inputs: { runStatus: 'Failed', runError: { code: 'Watch', message: 'The breach watch did not finish.' } } },
   }
@@ -333,17 +382,46 @@ const connectorsOf = (def: A): C[] => (Object.keys(CONNECTORS) as C[]).filter((c
 /** The files of the solution, in the layout Power Platform exports. */
 export function solutionFiles(s: AlertSettings): Record<string, string> {
   const real = (t: string) => t.replaceAll(CONNECTORS.domain.api, s.domainApi ?? '').replaceAll(CONNECTORS.search.api, s.searchApi ?? '')
-  return Object.fromEntries(Object.entries(draftFiles(s)).map(([k, t]) => [k, real(t)]))
+  return Object.fromEntries(Object.entries(packFiles(flowDefinition(s), ID, NAME, 'BlastMapBreachWatch', 'Blast Map - Breach watch')).map(([k, t]) => [k, real(t)]))
 }
-function draftFiles(s: AlertSettings): Record<string, string> {
-  const definition = flowDefinition(s), used = connectorsOf(definition), file = `${NAME}-${ID.toUpperCase()}.json`
+
+/** Must stay the same as flowId in copilot/classic-menu.topic.yaml. */
+export const ANSWER_ID = 'b1a57a90-4c1e-4d7a-9a35-0cc0b1a57a91'
+/** The flow a classic Copilot Studio agent calls: it only reads the results list and returns text. */
+export function answerDefinition(site: string, appUrl: string): A {
+  const NL = `decodeUriComponent('%0A')`, rows = `coalesce(body('Read_rows')?['value'], createArray())`, last = `first(coalesce(body('Read_check')?['value'], createArray()))`
+  const link = appUrl ? `${appUrl.replace(/'/g, '%27')}` : ''
+  return {
+    $schema: 'https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#', contentVersion: '1.0.0.0',
+    parameters: { $connections: { defaultValue: {}, type: 'Object' }, $authentication: { defaultValue: {}, type: 'SecureObject' } },
+    triggers: { manual: { type: 'Request', kind: 'Skills', inputs: { schema: { type: 'object', properties: { text: { title: 'Kind', type: 'string', description: 'leaks, darkweb or fakes', 'x-ms-content-hint': 'TEXT', 'x-ms-dynamically-added': true } }, required: ['text'] } } } },
+    actions: {
+      // Only these words ever reach the SharePoint question.
+      Kind: compose(`@if(contains(createArray('leaks', 'darkweb', 'fakes'), coalesce(triggerBody()?['text'], '')), triggerBody()?['text'], 'leaks')`),
+      Read_check: sharepoint(site, 'GET', `${LIST}/items?$select=Title,Detail,Created&$filter=Kind eq 'check'&$orderby=Id desc&$top=1`, undefined, ok('Kind')),
+      Read_rows: sharepoint(site, 'GET', `${LIST}/items?$select=Title,Detail,Created&$filter=Kind eq '@{outputs('Kind')}' and Created ge datetime'@{formatDateTime(addDays(utcNow(), -30), 'yyyy-MM-dd')}T00:00:00Z'&$orderby=Id desc&$top=5`, undefined, ok('Read_check')),
+      Row_text: { type: 'Select', runAfter: ok('Read_rows'), inputs: { from: `@${rows}`, select: `**@{formatDateTime(item()?['Created'], 'yyyy-MM-dd')}: @{item()?['Title']}**@{${NL}}@{take(coalesce(item()?['Detail'], ''), min(length(coalesce(item()?['Detail'], '')), 1500))}` } },
+      // Old or missing results must never look like good news.
+      Freshness: compose(`@if(equals(${last}, null), 'NOT CHECKED YET: no finished check is saved. Turn on the flow Blast Map - Breach watch.', concat(if(less(ticks(coalesce(${last}?['Created'], '2000-01-01T00:00:00Z')), ticks(addHours(utcNow(), -13))), 'WARNING, OLD RESULTS. ', ''), 'Last check: ', formatDateTime(coalesce(${last}?['Created'], '2000-01-01T00:00:00Z'), 'yyyy-MM-dd HH:mm'), ' UTC. ', coalesce(${last}?['Title'], ''), '. ', coalesce(${last}?['Detail'], '')))`, ok('Row_text')),
+      Answer: compose(`@concat(outputs('Freshness'), ${NL}, ${NL}, if(equals(length(${rows}), 0), 'Nothing saved for this in the last 30 days. This does not prove that there was no breach.', join(body('Row_text'), concat(${NL}, ${NL})))${link ? `, ${NL}, ${NL}, 'Open Blast Map: ${link}'` : ''})`, ok('Freshness')),
+      Respond_to_the_agent: {
+        type: 'Response', kind: 'Skills', runAfter: { Answer: ['Succeeded', 'Failed', 'Skipped', 'TimedOut'] },
+        inputs: { statusCode: 200, schema: { type: 'object', properties: { answer: { title: 'Answer', type: 'string', 'x-ms-content-hint': 'TEXT', 'x-ms-dynamically-added': true } }, additionalProperties: {} }, body: { answer: `@{coalesce(outputs('Answer'), 'The results could not be read. This does NOT mean that all is well. Tell your security team.')}` } },
+      },
+    },
+  }
+}
+export const answerFiles = (site: string, appUrl: string) => packFiles(answerDefinition(site, appUrl), ANSWER_ID, 'BlastMapAnswers', 'BlastMapAnswers', 'Blast Map - Answers for the agent')
+
+function packFiles(definition: A, ID: string, NAME: string, unique: string, title: string): Record<string, string> {
+  const used = connectorsOf(definition), file = `${NAME}-${ID.toUpperCase()}.json`
   const connectionReferences = Object.fromEntries(used.map((c) => [CONNECTORS[c].api, { runtimeSource: 'embedded', connection: { connectionReferenceLogicalName: CONNECTORS[c].ref }, api: { name: CONNECTORS[c].api } }]))
   const names = (tag: string, text: string) => `<${tag}s><${tag} description="${text}" languagecode="1033" /></${tag}s>`
   const address = (n: number) => `<Address><AddressNumber>${n}</AddressNumber><AddressTypeCode>1</AddressTypeCode><ShippingMethodCode>1</ShippingMethodCode></Address>`
   return {
     '[Content_Types].xml': '<?xml version="1.0" encoding="utf-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/octet-stream" /><Default Extension="json" ContentType="application/octet-stream" /></Types>',
-    'solution.xml': `<?xml version="1.0" encoding="utf-8"?><ImportExportXml version="9.2.24014.198" SolutionPackageVersion="9.2" languagecode="1033" generatedBy="CrmLive" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><SolutionManifest><UniqueName>BlastMapBreachWatch</UniqueName><LocalizedNames><LocalizedName description="Blast Map - Breach watch" languagecode="1033" /></LocalizedNames><Descriptions /><Version>1.0.0.0</Version><Managed>0</Managed><Publisher><UniqueName>ownershipcommandcenter</UniqueName>${names('LocalizedName', 'Ownership Command Center')}<Descriptions /><EMailAddress xsi:nil="true"></EMailAddress><SupportingWebsiteUrl xsi:nil="true"></SupportingWebsiteUrl><CustomizationPrefix>occ</CustomizationPrefix><CustomizationOptionValuePrefix>28471</CustomizationOptionValuePrefix><Addresses>${address(1)}${address(2)}</Addresses></Publisher><RootComponents><RootComponent type="29" id="{${ID}}" behavior="0" /></RootComponents><MissingDependencies /></SolutionManifest></ImportExportXml>`,
-    'customizations.xml': `<?xml version="1.0" encoding="utf-8"?><ImportExportXml xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Entities></Entities><Roles></Roles><Workflows><Workflow WorkflowId="{${ID}}" Name="Blast Map - Breach watch"><JsonFileName>/Workflows/${file}</JsonFileName><Type>1</Type><Subprocess>0</Subprocess><Category>5</Category><Mode>0</Mode><Scope>4</Scope><OnDemand>0</OnDemand><TriggerOnCreate>0</TriggerOnCreate><TriggerOnDelete>0</TriggerOnDelete><AsyncAutodelete>0</AsyncAutodelete><SyncWorkflowLogOnFailure>0</SyncWorkflowLogOnFailure><StateCode>0</StateCode><StatusCode>1</StatusCode><RunAs>1</RunAs><IsTransacted>1</IsTransacted><IntroducedVersion>1.0.0.0</IntroducedVersion><IsCustomizable>1</IsCustomizable><BusinessProcessType>0</BusinessProcessType><IsCustomProcessingStepAllowedForOtherPublishers>1</IsCustomProcessingStepAllowedForOtherPublishers><PrimaryEntity>none</PrimaryEntity>${names('LocalizedName', 'Blast Map - Breach watch')}</Workflow></Workflows><FieldSecurityProfiles></FieldSecurityProfiles><Templates /><EntityMaps /><EntityRelationships /><OrganizationSettings /><optionsets /><CustomControls /><EntityDataProviders /><connectionreferences>${used.map((c) => `<connectionreference connectionreferencelogicalname="${CONNECTORS[c].ref}"><connectionreferencedisplayname>${CONNECTORS[c].label}</connectionreferencedisplayname><connectorid>/providers/Microsoft.PowerApps/apis/${CONNECTORS[c].api}</connectorid><iscustomizable>1</iscustomizable><promptingbehavior>0</promptingbehavior><statecode>0</statecode><statuscode>1</statuscode></connectionreference>`).join('')}</connectionreferences><Languages><Language>1033</Language></Languages></ImportExportXml>`,
+    'solution.xml': `<?xml version="1.0" encoding="utf-8"?><ImportExportXml version="9.2.24014.198" SolutionPackageVersion="9.2" languagecode="1033" generatedBy="CrmLive" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><SolutionManifest><UniqueName>${unique}</UniqueName><LocalizedNames><LocalizedName description="${title}" languagecode="1033" /></LocalizedNames><Descriptions /><Version>1.0.0.0</Version><Managed>0</Managed><Publisher><UniqueName>ownershipcommandcenter</UniqueName>${names('LocalizedName', 'Ownership Command Center')}<Descriptions /><EMailAddress xsi:nil="true"></EMailAddress><SupportingWebsiteUrl xsi:nil="true"></SupportingWebsiteUrl><CustomizationPrefix>occ</CustomizationPrefix><CustomizationOptionValuePrefix>28471</CustomizationOptionValuePrefix><Addresses>${address(1)}${address(2)}</Addresses></Publisher><RootComponents><RootComponent type="29" id="{${ID}}" behavior="0" /></RootComponents><MissingDependencies /></SolutionManifest></ImportExportXml>`,
+    'customizations.xml': `<?xml version="1.0" encoding="utf-8"?><ImportExportXml xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Entities></Entities><Roles></Roles><Workflows><Workflow WorkflowId="{${ID}}" Name="${title}"><JsonFileName>/Workflows/${file}</JsonFileName><Type>1</Type><Subprocess>0</Subprocess><Category>5</Category><Mode>0</Mode><Scope>4</Scope><OnDemand>0</OnDemand><TriggerOnCreate>0</TriggerOnCreate><TriggerOnDelete>0</TriggerOnDelete><AsyncAutodelete>0</AsyncAutodelete><SyncWorkflowLogOnFailure>0</SyncWorkflowLogOnFailure><StateCode>0</StateCode><StatusCode>1</StatusCode><RunAs>1</RunAs><IsTransacted>1</IsTransacted><IntroducedVersion>1.0.0.0</IntroducedVersion><IsCustomizable>1</IsCustomizable><BusinessProcessType>0</BusinessProcessType><IsCustomProcessingStepAllowedForOtherPublishers>1</IsCustomProcessingStepAllowedForOtherPublishers><PrimaryEntity>none</PrimaryEntity>${names('LocalizedName', title)}</Workflow></Workflows><FieldSecurityProfiles></FieldSecurityProfiles><Templates /><EntityMaps /><EntityRelationships /><OrganizationSettings /><optionsets /><CustomControls /><EntityDataProviders /><connectionreferences>${used.map((c) => `<connectionreference connectionreferencelogicalname="${CONNECTORS[c].ref}"><connectionreferencedisplayname>${CONNECTORS[c].label}</connectionreferencedisplayname><connectorid>/providers/Microsoft.PowerApps/apis/${CONNECTORS[c].api}</connectorid><iscustomizable>1</iscustomizable><promptingbehavior>0</promptingbehavior><statecode>0</statecode><statuscode>1</statuscode></connectionreference>`).join('')}</connectionreferences><Languages><Language>1033</Language></Languages></ImportExportXml>`,
     [`Workflows/${file}`]: JSON.stringify({ properties: { connectionReferences, definition }, schemaVersion: '1.0.0.0' }, null, 2),
   }
 }
