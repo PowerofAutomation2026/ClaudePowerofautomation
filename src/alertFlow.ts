@@ -11,6 +11,7 @@ export interface AlertSettings {
   extraFeeds: string[]     // more RSS feeds, each filtered by every brand
   checkPeople: boolean     // needs a paid Have I Been Pwned key
   notifyEmployee: boolean  // also email the affected person
+  askToLock?: boolean      // send an approval; only "Approve" blocks sign-in and ends sessions
   perMinute: number        // Have I Been Pwned requests per minute of the plan
   appUrl: string           // link back to this app
 }
@@ -23,6 +24,8 @@ const CONNECTORS = {
   mail: { api: 'shared_office365', ref: 'occ_office365', label: 'Office 365 Outlook' },
   teams: { api: 'shared_teams', ref: 'occ_teams', label: 'Microsoft Teams' },
   rss: { api: 'shared_rss', ref: 'occ_rss', label: 'RSS' },
+  approvals: { api: 'shared_approvals', ref: 'occ_approvals', label: 'Approvals' },
+  entra: { api: 'shared_azuread', ref: 'occ_entra', label: 'Microsoft Entra ID' },
 } as const
 type C = keyof typeof CONNECTORS
 
@@ -77,7 +80,7 @@ export function flowDefinition(s: AlertSettings): A {
   // Text typed by the admin must stay text: a leading @ or an @{...} would otherwise be run as an expression.
   const lit = (x: string) => x.replace(/@\{/g, '@@{').replace(/^@(?!@)/, '@@')
   const settings = {
-    alertTo: s.alertTo, companyDomains: s.domains, supplierDomains: s.suppliers, brandWatch: brandWatch.map((b) => ({ brand: lit(b.brand), url: lit(b.url) })),
+    alertTo: s.askToLock ? s.alertTo.map((x) => x.toLowerCase()) : s.alertTo, companyDomains: s.domains, supplierDomains: s.suppliers, brandWatch: brandWatch.map((b) => ({ brand: lit(b.brand), url: lit(b.url) })),
     checkPeople: s.checkPeople, notifyEmployee: s.notifyEmployee, secondsBetweenChecks: Math.ceil(60 / s.perMinute) + 1, hoursToLookBack: 6, appUrl: lit(s.appUrl),
   }
   const mine = (key: string) => `@contains(${S(key)}, toLower(coalesce(item()?['Domain'], '')))`
@@ -102,6 +105,8 @@ export function flowDefinition(s: AlertSettings): A {
           Add_person: append('People', {
             Person: `@{items('Each_person')?['Mail']}`, Breach: `@{join(body('Breach_titles'), ', ')}`, Date: `@{first(body('Hits_of_person'))?['BreachDate']}`,
             Exposed: `@{join(coalesce(first(body('Hits_of_person'))?['DataClasses'], createArray('unknown')), ', ')}`,
+            Id: `@{items('Each_person')?['Id']}`, Urgent: `@or(contains(string(body('Hits_of_person')), '"Passwords"'), contains(string(body('Hits_of_person')), '"IsStealerLog":true'))`,
+            Cause: `@{if(contains(string(body('Hits_of_person')), '"IsStealerLog":true'), 'Password-stealing malware on a device. Clean the device first, then change the password.', if(contains(string(body('Hits_of_person')), '"Passwords"'), 'Password stolen from another website. Change it if it was also used at work.', 'No password leaked. Expect fake emails.'))}`,
           }, ok('Breach_titles')),
         }, null, ok('Hits_of_person')),
       }, {
@@ -133,7 +138,7 @@ export function flowDefinition(s: AlertSettings): A {
   const v = (n: string) => `variables('${n}')`
   const section = (title: string, count: string, action: string) => `@{if(greater(${count}, 0), concat('<h3>${title}</h3>', body('${action}')), '')}`
   const report: A = {
-    People_table: table(`@${v('People')}`, [['Person', `@item()?['Person']`], ['New breach', `@item()?['Breach']`], ['Breach date', `@item()?['Date']`], ['What leaked', `@item()?['Exposed']`]], {}),
+    People_table: table(`@${v('People')}`, [['Person', `@item()?['Person']`], ['New breach', `@item()?['Breach']`], ['Breach date', `@item()?['Date']`], ['What leaked', `@item()?['Exposed']`], ['Likely cause and first step', `@item()?['Cause']`]], {}),
     Own_table: table(`@body('Own_sites')`, [['Site', `@item()?['Domain']`], ['Breach', `@item()?['Title']`], ['Date', `@item()?['BreachDate']`], ['Accounts', `@item()?['PwnCount']`]], ok('People_table')),
     Supplier_table: table(`@body('Supplier_sites')`, [['Supplier', `@item()?['Domain']`], ['Breach', `@item()?['Title']`], ['Date', `@item()?['BreachDate']`], ['Accounts', `@item()?['PwnCount']`]], ok('Own_table')),
     Mention_table: table(`@${v('Mentions')}`, [['Brand', `@item()?['Brand']`], ['Title', `@item()?['Title']`], ['Link', `@item()?['Link']`], ['Published', `@item()?['Published']`]], ok('Supplier_table')),
@@ -157,6 +162,24 @@ export function flowDefinition(s: AlertSettings): A {
           `<p>Your work address appears in this breach: <b>@{replace(replace(items('Each_employee')?['Breach'], '&', '&amp;'), '<', '&lt;')}</b>.</p><p>If you used the same password anywhere else, change it. Go to your account page the way you normally do. This message has no links on purpose.</p><p>Questions? Contact your IT team directly.</p>`, {}, 'Normal'),
       }),
     }, null, ok('Email_alert')),
+    ...(s.askToLock ? {
+      // People who get the alerts are left out, so nobody can lock out the whole security team with one click.
+      People_to_ask: filter(`@${v('People')}`, `@and(equals(item()?['Urgent'], true), not(contains(${S('alertTo')}, toLower(item()?['Person']))))`, ok('Email_alert')),
+      Each_lock: { ...each(`@body('People_to_ask')`, {
+        Ask_to_lock: { ...call('approvals', 'StartAndWaitForAnApproval', {
+          approvalType: 'Basic', 'WebhookApprovalCreationInput/title': `Lock the login of @{items('Each_lock')?['Person']}?`, 'WebhookApprovalCreationInput/assignedTo': `@{join(${S('alertTo')}, ';')}`,
+          'WebhookApprovalCreationInput/details': `New breach: @{items('Each_lock')?['Breach']}. @{items('Each_lock')?['Cause']}\n\nApprove = block sign-in and end all sessions now. Flows that run on this login may stop. Reject or no answer within 1 day = nothing is changed.`,
+          'WebhookApprovalCreationInput/enableNotifications': true, 'WebhookApprovalCreationInput/enableReassignment': false,
+        }), type: 'OpenApiConnectionWebhook', limit: { timeout: 'P1D' } },
+        // One chain that also runs after a timeout: no answer must end as "nothing changed", not as a failed run.
+        Approved: when({ equals: [`@outputs('Ask_to_lock')?['body/outcome']`, 'Approve'] }, {
+          Block_sign_in: call('entra', 'UpdateUser', { id: `@items('Each_lock')?['Id']`, 'body/accountEnabled': false }),
+          End_sessions: call('entra', 'RefreshTokens', { id: `@items('Each_lock')?['Id']` }, { Block_sign_in: ['Succeeded', 'Failed', 'TimedOut'] }),
+          Lock_result: sendMail(`@{join(${S('alertTo')}, ';')}`, `Lock result for @{items('Each_lock')?['Person']}`,
+            `<p>Block sign-in: <b>@{actions('Block_sign_in')?['status']}</b>. End sessions: <b>@{actions('End_sessions')?['status']}</b>.</p><p>If one is not "Succeeded", do it by hand in the Microsoft Entra admin center now. Open access can last about 1 more hour.</p><p>Next: open Blast Map, find the cause and close it. To undo the block, turn the account on again in Microsoft Entra.</p>`, { End_sessions: ['Succeeded', 'Failed', 'TimedOut'] }),
+        }, null, { Ask_to_lock: ['Succeeded', 'Failed', 'TimedOut'] }),
+      }, ok('People_to_ask')), runtimeConfiguration: { concurrency: { repetitions: 20 } } },
+    } : {}),
   }
 
   const any = [v('People'), `body('Own_sites')`, `body('Supplier_sites')`, v('Mentions'), v('Problems')].map((x) => ({ greater: [`@${COUNT(x)}`, 0] }))

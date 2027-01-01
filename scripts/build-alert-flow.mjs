@@ -12,7 +12,7 @@ if (!out) { console.error('Give the output file name.'); process.exit(1) }
 const js = (await build({ entryPoints: [join(here, '../src/alertFlow.ts')], bundle: true, format: 'esm', write: false, logLevel: 'error' })).outputFiles[0].text
 const { checkSettings, cleanDomain, solutionFiles, splitList, zip } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
 const list = (k) => splitList(arg[k] ?? '')
-const s = { alertTo: list('alertTo'), domains: list('domains').map(cleanDomain), suppliers: list('suppliers').map(cleanDomain), brands: list('brands'), extraFeeds: [], checkPeople: true, notifyEmployee: false, perMinute: Number(arg.perMinute ?? 10), appUrl: arg.appUrl ?? '' }
+const s = { alertTo: list('alertTo'), domains: list('domains').map(cleanDomain), suppliers: list('suppliers').map(cleanDomain), brands: list('brands'), extraFeeds: [], checkPeople: true, notifyEmployee: false, askToLock: arg.askToLock === 'true', perMinute: Number(arg.perMinute ?? 10), appUrl: arg.appUrl ?? '' }
 const errors = checkSettings(s)
 if (errors.length) { console.error(errors.join('\n')); process.exit(1) }
 writeFileSync(out, zip(solutionFiles(s)))

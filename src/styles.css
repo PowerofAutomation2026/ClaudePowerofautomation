@@ -196,3 +196,4 @@ tr.sel td { background: rgba(124,92,255,.16); } tr.sel td:first-child { box-shad
 .bm-time{list-style:none;margin:10px 0;padding:0 0 0 16px;border-left:2px solid var(--bad,#f0616d);display:grid;gap:14px}
 .bm h3{margin:18px 0 6px}
 .bm-steps h3{margin-top:0}
+.bm-stop{border:1px solid #f0616d;border-radius:12px;padding:4px 14px 14px;margin:12px 0}

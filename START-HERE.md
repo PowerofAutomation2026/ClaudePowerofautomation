@@ -15,6 +15,8 @@ Or, without questions except the sign-ins, run this in PowerShell from the unzip
 powershell -ExecutionPolicy Bypass -File .\scripts\Deploy-OwnershipCommandCenter.ps1 -EnvironmentId "<environment id>" -AlertTo "security@company.com" -CompanyDomains "company.com" -Brands "My Brand"
 ```
 
+Add `-AskToLock` to get a "Lock this login?" question in Teams when a password leaks. Only your *Approve* locks the login.
+
 The script installs Node.js and the Power Platform CLI if they are missing, builds and publishes the app, and adds the Power Automate alert flow **turned off**.
 Running it again updates the app and leaves an existing flow alone.
 
@@ -26,6 +28,7 @@ Running it again updates the app and leaves an existing flow alone.
 | Microsoft Entra ID | no session revoke or sign-in block |
 | Power Automate for Admins | no flow pause |
 | Office 365 Outlook, Microsoft Teams, RSS | no alert flow |
+| Approvals | only for `-AskToLock`: the "Lock this login?" question |
 | Microsoft Dataverse | new agents can show up later in other environments |
 
 ## First test (10 minutes)
@@ -41,11 +44,11 @@ Running it again updates the app and leaves an existing flow alone.
 | Ownership Command Center | Power Apps code app | your environment, Apps |
 | Blast Map - Breach watch (`BlastMapBreachWatch`) | unmanaged solution | Solutions |
 | Blast Map - Breach watch | cloud flow, 4 times a day, off at first | inside the solution |
-| Have I Been Pwned, Office 365 Users, Office 365 Outlook, Microsoft Teams, RSS | 5 connection references | inside the solution |
+| Have I Been Pwned, Office 365 Users, Office 365 Outlook, Microsoft Teams, RSS (and Approvals, Microsoft Entra ID with `-AskToLock`) | 5 or 7 connection references | inside the solution |
 
 No app registration, no Dataverse tables, no security roles, no Azure or AWS resources. Logs and settings of the app stay in the browser of the admin.
 
 ## Remove it
 Delete the app in make.powerapps.com → Apps. Delete the flow and the solution under Solutions. Delete connections you no longer need.
 
-More detail and limits: `README.md`, sections v1.12.0 and v1.13.0.
+More detail and limits: `README.md`, sections v1.12.0 to v1.14.0.

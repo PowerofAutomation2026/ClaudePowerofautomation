@@ -6,6 +6,8 @@ import type { AlertSettings } from './alertFlow'
 import { evidenceHtml, groupIps, parseSignIns, sha256 } from './evidence'
 import type { SignIn } from './evidence'
 import { FireDrill } from './FireDrill'
+import { CloseCase } from './CloseCase'
+import { lockedAt } from './cause'
 import { briefHtml, sampleSignIns, thiefChanges } from './insight'
 import { saveBlob } from './report'
 import { runTransfer } from './transferPlan'
@@ -262,13 +264,13 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
   }
 
   const gate = person ? lockGate({ person, me, dry, emergency, risky: risky.length, handed: handed.length, reconnected, accept }) : { ok: false as const, why: '' }
-  const lock = async () => {
+  const lock = async (force = false): Promise<string[]> => {
     const p = person!
-    if (!gate.ok) return
+    if (!gate.ok) return ['The login was NOT locked.']
     setError(null)
     const fail: string[] = []
     // Microsoft's order: block sign-in first, then revoke, so no new session can start in between.
-    if (block) {
+    if (block || force) {
       setBusy('Blocking sign-in…')
       if (dry) write(p, 'Block sign-in', p.email, 'dry')
       else try { await backend.setAccountEnabled!(p, false); setUndo((u) => [...u, { id: `b:${p.id}:${Date.now()}`, kind: 'block', person: p }]); write(p, 'Block sign-in', p.email, 'unconfirmed', 'Accepted by Microsoft Entra. This connector cannot read the result back.') }
@@ -281,6 +283,17 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
     if (fail.length) setError(fail.join(' '))
     else flash(dry ? 'Dry run: nothing was changed' : 'Sessions revoked')
     setBusy(null)
+    return fail
+  }
+
+  /** One button for an attack that is happening now: the login first, then what was changed. Everything except the session revoke has Undo. */
+  const oddAgents = classic.filter((a) => changedSince(a, leakDate) && !st[a.key]?.paused)
+  const stopAttack = async () => {
+    const fail = await lock(can.account)
+    if (!can.account) fail.push('Sign-in was not blocked: the connector is missing.')
+    if (toPause.length) { if (can.pause) await pause(); else fail.push('Changed flows were not paused: the connector is missing.') }
+    if (oddAgents.length) { if (can.quarantine) await quarantine(oddAgents); else fail.push('Changed agents were not quarantined: the connector is missing.') }
+    if (fail.length) setError(fail.join(' ')); else flash(dry ? 'Dry run: nothing was changed' : 'Attack steps sent. Check the result of each item.')
   }
 
   const undoOne = async (u: Undo) => {
@@ -333,7 +346,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
         {!dry && (emergency || risky.length > 0 || (handed.length > 0 && !reconnected) || !handed.length) && <label className="row bm-check"><input type="checkbox" checked={accept} onChange={(e) => setAccept(e.target.checked)} /> {risky.length ? `Lock now. I accept that ${risky.length} running flow(s) may stop.` : 'Lock this login now.'}</label>}
         {!dry && !gate.ok && <p className="bm-note warn">{gate.why}</p>}
         {!dry && !meKnown && <p className="bm-note warn">This app could not tell who you are. Make sure this is not your own account.</p>}
-        <button className={`btn ${dry ? 'primary' : 'danger'}`} disabled={!!busy || !can.revoke || !gate.ok || (locked && !dry)} onClick={lock}>{dry ? 'Test lock' : locked ? 'Sessions revoked' : 'Revoke sessions'}</button>
+        <button className={`btn ${dry ? 'primary' : 'danger'}`} disabled={!!busy || !can.revoke || !gate.ok || (locked && !dry)} onClick={() => void lock()}>{dry ? 'Test lock' : locked ? 'Sessions revoked' : 'Revoke sessions'}</button>
         {!can.revoke && <p className="bm-note warn">{NEEDS.revoke}</p>}
         <p className="bm-note">Open access can last about 1 more hour. Accounts synced from a local Active Directory must also be disabled there.</p>
       </>),
@@ -384,6 +397,9 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
             <label className="row bm-check"><input type="checkbox" checked={dry} disabled={!!busy} onChange={(e) => { setDry(e.target.checked); setAccept(false) }} /> <b>Dry run</b> (change nothing)</label>
           </div>
           <p className="bm-note">{emergency ? 'Lock first and repair flows after. Use this if you see strange sign-ins or edits right now.' : 'Move the flows, then lock. Every minute before the lock also gives a thief more time.'}</p>
+          {emergency && <div className="bm-stop"><p><b>Stop the attack</b> does this in order: {can.account ? 'block sign-in, ' : ''}end all sessions{toPause.length ? `, pause ${toPause.length} changed flow(s)` : ''}{oddAgents.length ? `, quarantine ${oddAgents.length} changed agent(s)` : ''}. {risky.length > 0 && `${risky.length} running flow(s) may stop.`}</p>
+            {!dry && !gate.ok && <p className="bm-note warn">{person.id.toLowerCase() === me?.id.toLowerCase() ? gate.why : 'First tick "Lock now" in step 1 below.'}</p>}
+            <button className={`btn ${dry ? 'primary' : 'danger'}`} disabled={!!busy || !can.revoke || !gate.ok || (locked && !dry)} onClick={() => void stopAttack()}>{dry ? 'Test stop the attack' : 'Stop the attack'}</button></div>}
           <ol className="bm-steps">{order.map((k) => <li key={k}>{steps[k]}</li>)}
             <li><h3>Finish by hand</h3><ul className="bm-note"><li>Reset the password and check the person's sign-in methods for ones they do not know.</li><li>If malware took the login, clean or replace the device before a new password is used on it.</li><li>Change passwords and keys stored in this person's flows.</li><li>Sign out of apps that keep their own session. Microsoft Entra cannot do that.</li></ul></li></ol>
         </section>
@@ -406,7 +422,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
               <td>{a.kind === 'agent' ? agentLabel(a) : a.kind}</td><td>{a.envName}</td><td>{ago(a.modifiedTime)}{changedSince(a, leakDate) && <div><span className="pill bad">after the leak</span></div>}</td>
               <td>{aws ? 'handle in AWS' : s.paused && s.handed ? `handed over, ${a.kind === 'agent' ? 'quarantined' : 'paused'}` : s.paused ? (a.kind === 'agent' ? 'quarantined' : 'paused') : s.handed ? 'handed over' : s.unconfirmed ? 'not confirmed' : a.state}</td></tr>) })}</tbody></table></section>
 
-        <Evidence key={person.id} person={person} assets={assets} hits={hits} leakDate={leakDate} demo={demo} log={log} flash={flash} />
+        <Evidence key={person.id} person={person} assets={assets} hits={hits} leakDate={leakDate} demo={demo} log={log} flash={flash} openItems={suspicious.filter((a) => !st[a.key]?.paused).length} />
       </>)}
 
       {(undo.length > 0 || log.length > 0) && <section className="card">
@@ -421,7 +437,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
 }
 
 /** Evidence for a police report, from the company's own sign-in logs. */
-function Evidence({ person, assets, hits, leakDate, demo, log, flash }: { person: Person; assets: Asset[]; hits: LeakHit[]; leakDate: string; demo: boolean; log: ContainEntry[]; flash: (m: string) => void }) {
+function Evidence({ person, assets, hits, leakDate, demo, log, flash, openItems }: { openItems: number; person: Person; assets: Asset[]; hits: LeakHit[]; leakDate: string; demo: boolean; log: ContainEntry[]; flash: (m: string) => void }) {
   const [file, setFile] = useState<{ name: string; hash: string; rows: SignIn[] } | null>(null)
   const [pick, setPick] = useState<Set<string>>(new Set())
   const [f, setF] = useState({ company: '', contact: '', what: '' })
@@ -438,14 +454,15 @@ function Evidence({ person, assets, hits, leakDate, demo, log, flash }: { person
     const html = evidenceHtml({ ...f, person: person.email, leak: [...new Set(hits.map((h) => h.source))].join(', '), leakDate, file: file!.name, hash: file!.hash, groups: res!.groups.filter((g) => pick.has(g.ip)), demo, changes: changes.map((c) => ({ at: c.at, name: c.asset.name, kind: c.asset.kind, env: c.asset.envName, ip: c.signIn.ip, signIn: c.signIn.at, minutes: c.minutes })), actions: log.filter((l) => l.person === person.email && !l.dryRun && l.demo === demo) })
     saveBlob('police-evidence-pack.html', html, 'text/html'); flash('Evidence pack downloaded')
   }
-  return (
+  const mine = useMemo(() => file?.rows.filter((r) => r.user === person.email.toLowerCase()) ?? [], [file, person])
+  return (<>
     <section className="card">
       <h2>Evidence for the police</h2>
       <p>Find where the unknown sign-ins came from, using your own Microsoft logs.</p>
       <p className="bm-note">An IP address shows a network, often a VPN. It does not show who or where the person is. The police can ask the network owner. Do not contact, track or hack back.</p>
       <ol className="bm-note"><li>Open <a href="https://entra.microsoft.com" target="_blank" rel="noreferrer">Microsoft Entra admin center</a>, go to Sign-in logs, filter on {person.email} and the last month. Microsoft deletes them after 30 days at most (7 days on the free plan), so do this today.</li><li>Choose Download, CSV. Keep that file unchanged.</li><li>Open it here. The file stays in this browser.</li></ol>
       <input type="file" accept=".csv,text/csv" aria-label="Sign-in log CSV" onChange={(e) => void load(e.target.files?.[0])} />
-      {demo && <button className="btn sm" onClick={() => void load(new File([sampleSignIns(person, assets, leakDate)], 'sample-sign-ins.csv'))}>Use sample log</button>}
+      {demo && <button className="btn sm" onClick={() => void load(new File([sampleSignIns(person, assets, leakDate, lockedAt(log, person.email, demo))], 'sample-sign-ins.csv'))}>Use sample log</button>}
       {error && <div className="banner bm-err" role="alert">{error}</div>}
       {res && (<>
         <p><b>{res.groups.length} address(es) used {leakDate ? `since ${leakDate}` : 'in this file'}.</b> {res.total === 0 ? `This file has no sign-ins for ${person.email}.` : res.baseline ? `Compared with ${res.baseline} earlier sign-in(s).` : 'There are no earlier sign-ins to compare with, so nothing is ticked for you.'} Ask the person before you tick an address as unknown.</p>
@@ -461,16 +478,18 @@ function Evidence({ person, assets, hits, leakDate, demo, log, flash }: { person
         <button className="btn primary" disabled={!pick.size} onClick={save}>Download evidence pack ({pick.size} address{pick.size === 1 ? '' : 'es'})</button>
       </>)}
       <p className="bm-note">Report to your local police, or: US <a href="https://www.ic3.gov" target="_blank" rel="noreferrer">ic3.gov</a>, Europe <a href="https://www.europol.europa.eu/report-a-crime/report-cybercrime-online" target="_blank" rel="noreferrer">Europol country list</a>, Australia <a href="https://www.cyber.gov.au/report-and-recover/report" target="_blank" rel="noreferrer">ReportCyber</a>. Personal data may also need a report to your privacy regulator, in the EU and UK within 72 hours.</p>
-    </section>)
+    </section>
+    <CloseCase person={person} hits={hits} leakDate={leakDate} mine={mine} unknown={res?.groups.filter((g) => pick.has(g.ip)).flatMap((g) => g.rows) ?? []} openItems={openItems} log={log} demo={demo} flash={flash} />
+  </>)
 }
 
 /** Settings for the Power Automate flow that watches when nobody has this app open. */
 function AutoAlerts({ me, appUrl, flash }: { me: Person | null; appUrl: string; flash: (m: string) => void }) {
-  const [f, setF] = useState(() => store.get('occ.alertflow', { alertTo: '', domains: '', suppliers: '', brands: '', feeds: '', checkPeople: true, notifyEmployee: false, perMinute: 10, appUrl: '' }))
+  const [f, setF] = useState(() => store.get('occ.alertflow', { alertTo: '', domains: '', suppliers: '', brands: '', feeds: '', checkPeople: true, notifyEmployee: false, askToLock: false, perMinute: 10, appUrl: '' }))
   const [errors, setErrors] = useState<string[]>([])
   useEffect(() => { store.set('occ.alertflow', f) }, [f])
   useEffect(() => { setF((x) => ({ ...x, alertTo: x.alertTo || me?.email || '', domains: x.domains || me?.email.split('@')[1] || '', appUrl: x.appUrl || appUrl })) }, [me, appUrl])
-  const settings = (): AlertSettings => ({ alertTo: splitList(f.alertTo), domains: splitList(f.domains).map(cleanDomain), suppliers: splitList(f.suppliers).map(cleanDomain), brands: splitList(f.brands), extraFeeds: splitList(f.feeds), checkPeople: f.checkPeople, notifyEmployee: f.checkPeople && f.notifyEmployee, perMinute: f.perMinute, appUrl: f.appUrl.trim() })
+  const settings = (): AlertSettings => ({ alertTo: splitList(f.alertTo), domains: splitList(f.domains).map(cleanDomain), suppliers: splitList(f.suppliers).map(cleanDomain), brands: splitList(f.brands), extraFeeds: splitList(f.feeds), checkPeople: f.checkPeople, notifyEmployee: f.checkPeople && f.notifyEmployee, askToLock: f.checkPeople && !!f.askToLock, perMinute: f.perMinute, appUrl: f.appUrl.trim() })
   const build = () => {
     const s = settings(), e = checkSettings(s)
     setErrors(e)
@@ -490,6 +509,7 @@ function AutoAlerts({ me, appUrl, flash }: { me: Person | null; appUrl: string; 
       </div>
       <label className="row bm-check"><input type="checkbox" checked={f.checkPeople} onChange={(e) => setF({ ...f, checkPeople: e.target.checked })} /> Check all staff when a new breach appears (needs a paid Have I Been Pwned key, sends staff addresses to it)</label>
       <label className="row bm-check"><input type="checkbox" disabled={!f.checkPeople} checked={f.checkPeople && f.notifyEmployee} onChange={(e) => setF({ ...f, notifyEmployee: e.target.checked })} /> Also email the affected person</label>
+      <label className="row bm-check"><input type="checkbox" disabled={!f.checkPeople} checked={f.checkPeople && !!f.askToLock} onChange={(e) => setF({ ...f, askToLock: e.target.checked })} /> Ask me "Lock this login?" when a password leaked. Approve blocks sign-in and ends sessions, and this person's flows may stop. Nothing happens without an answer.</label>
       {errors.length > 0 && <div className="banner bm-err" role="alert">{errors.join(' ')}</div>}
       <button className="btn primary" onClick={build} style={{ marginTop: 8 }}>Download the flow</button>
       <ol className="bm-note"><li>In <a href="https://make.powerautomate.com" target="_blank" rel="noreferrer">Power Automate</a>, open Solutions, Import solution, and choose the file.</li><li>Pick or create the connections it asks for.</li><li>Open "Blast Map - Breach watch", turn it on, and run it once.</li></ol>

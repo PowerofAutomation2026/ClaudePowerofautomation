@@ -2,7 +2,7 @@
  * Police evidence pack. Works ONLY from the company's own Entra sign-in log export: it lists where sign-ins came from.
  * An IP address shows a network, often a VPN or another victim's device - never the identity or home of a person.
  */
-export interface SignIn { at: string; user: string; ip: string; location: string; country: string; app: string; ok: boolean; status: string; agent: string; requestId: string }
+export interface SignIn { at: string; user: string; ip: string; location: string; country: string; app: string; ok: boolean; status: string; agent: string; requestId: string; client?: string; requirement?: string; mfa?: string; protocol?: string }
 export interface IpGroup { ip: string; locations: string[]; countries: string[]; first: string; last: string; ok: number; failed: number; rows: SignIn[]; reason: string; suspect: boolean }
 
 export function parseCsv(text: string): string[][] {
@@ -24,6 +24,7 @@ export function parseCsv(text: string): string[][] {
 const COLS = {
   at: ['date (utc)', 'date', 'createddatetime'], user: ['username', 'userprincipalname', 'user principal name'], ip: ['ip address', 'ipaddress'],
   location: ['location'], app: ['application', 'appdisplayname'], status: ['status'], browser: ['browser'], os: ['operating system'], agent: ['user agent', 'useragent'], requestId: ['request id', 'id'],
+  client: ['client app'], requirement: ['authentication requirement'], mfa: ['multifactor authentication result'], protocol: ['authentication protocol'],
 }
 /** Reads the CSV from Entra admin center > Sign-in logs > Download. Dates without a zone are UTC, as the export says. */
 export function parseSignIns(text: string): SignIn[] {
@@ -40,7 +41,7 @@ export function parseSignIns(text: string): SignIn[] {
     const t = Date.parse(/(z|[+-]\d\d:?\d\d)$/i.test(raw) ? raw : /^\d{4}-\d\d-\d\dT/.test(raw) ? raw + 'Z' : raw + ' UTC')
     if (Number.isNaN(t) || !v('ip')) continue
     const location = v('location')
-    rows.push({ at: new Date(t).toISOString(), user: v('user').toLowerCase(), ip: v('ip'), location: location || 'unknown', country: location.split(',').pop()!.trim().toUpperCase(), app: v('app'), ok: /^success/i.test(v('status')), status: v('status'), agent: v('agent') || [v('browser'), v('os')].filter(Boolean).join(' / '), requestId: v('requestId') })
+    rows.push({ at: new Date(t).toISOString(), user: v('user').toLowerCase(), ip: v('ip'), location: location || 'unknown', country: location.split(',').pop()!.trim().toUpperCase(), app: v('app'), ok: /^success/i.test(v('status')), status: v('status'), agent: v('agent') || [v('browser'), v('os')].filter(Boolean).join(' / '), requestId: v('requestId'), client: v('client'), requirement: v('requirement'), mfa: v('mfa'), protocol: v('protocol') })
   }
   return rows
 }

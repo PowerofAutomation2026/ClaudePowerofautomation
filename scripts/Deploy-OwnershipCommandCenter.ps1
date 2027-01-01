@@ -21,6 +21,7 @@
 .PARAMETER CompanyDomains  Your mail domains (comma separated). Default: the domain of the first AlertTo address.
 .PARAMETER Suppliers       Supplier domains to watch (comma separated, optional).
 .PARAMETER Brands          Brand names to watch in news and Reddit (comma separated, optional).
+.PARAMETER AskToLock       The flow also asks "Lock this login?" (Approvals). Only Approve blocks sign-in and ends sessions.
 .PARAMETER SkipAlertFlow   Deploy the app only, without the Power Automate alert flow.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 
@@ -37,6 +38,7 @@ param(
   [string]$CompanyDomains,
   [string]$Suppliers,
   [string]$Brands,
+  [switch]$AskToLock,
   [switch]$SkipAlertFlow,
   [switch]$SkipPrereqInstall
 )
@@ -301,11 +303,13 @@ function Install-AlertFlow {
   $zip = Join-Path $stateDir 'BlastMapBreachWatch.zip'
   $settings = Join-Path $stateDir 'BlastMapBreachWatch.settings.json'
   $link = if ($playUrl) { $playUrl } else { '' }
-  $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" "--askToLock=$("$AskToLock".ToLower())" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
   if ($LASTEXITCODE -ne 0) { Warn "The flow could not be built: $o. $manual"; return }
 
   $refs = @(); $missing = @(); $conns = @(Get-Connections)
-  foreach ($r in @(@('occ_haveibeenpwned','shared_haveibeenpwnedip'), @('occ_office365users','shared_office365users'), @('occ_office365','shared_office365'), @('occ_teams','shared_teams'), @('occ_rss','shared_rss'))) {
+  $wanted = @(@('occ_haveibeenpwned','shared_haveibeenpwnedip'), @('occ_office365users','shared_office365users'), @('occ_office365','shared_office365'), @('occ_teams','shared_teams'), @('occ_rss','shared_rss'))
+  if ($AskToLock) { $wanted += ,@('occ_approvals','shared_approvals'); $wanted += ,@('occ_entra','shared_azuread') }
+  foreach ($r in $wanted) {
     $hit = $conns | Where-Object { $_.Api -eq $r[1] } | Select-Object -First 1
     if ($hit) { $refs += [ordered]@{ LogicalName = $r[0]; ConnectionId = $hit.Id; ConnectorId = "/providers/Microsoft.PowerApps/apis/$($r[1])" } } else { $missing += $r[1] }
   }

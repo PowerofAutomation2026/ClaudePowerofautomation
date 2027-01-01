@@ -277,3 +277,11 @@ The alert flow also uses Office 365 Users, Office 365 Outlook, Microsoft Teams a
 - **Manager brief**: one plain page with what happened, what could stop, what was done and what is unknown. Made in the browser, no AI and no credits.
 
 No new connector is needed. In Demo mode press *Use sample log* to see the timeline.
+
+## v1.14.0 - Blast Map: stop the attack, find the cause, close it
+- **Stop the attack** (*Thief is active now*): one button blocks sign-in, ends all sessions, pauses flows and quarantines classic agents changed after the leak. Dry run first; you cannot lock your own account. All but the session revoke can be undone.
+- **Lock from your phone (optional)**: tick *Ask me "Lock this login?"* before you download the flow, or deploy with `-AskToLock`. The flow sends an approval when a password leaked. Only *Approve* blocks sign-in and ends sessions. Rejecting or no answer within 1 day changes nothing. People who receive the alerts are never offered for locking. Needs the Approvals and Microsoft Entra ID connections. An alert flow that is already installed is not replaced: delete the solution first, or download and import it again.
+- **Find the cause**: fixed rules (no AI, no credits) on the leak and the sign-in log: malware, guessed password, reused password, old mail program, device code, stolen session, no second check. Each shows why and how sure it is. It is a lead, not proof. The alert email also shows a first guess.
+- **Close it**: a checklist in Microsoft's order plus the fixes for the causes found. The case closes only when the login is locked, every point is done or not needed, and no address you ticked gets in again after the lock. You download the sign-in log a second time for that check. Steps you mark yourself are not verified.
+
+Limits: Microsoft warns that the Entra ID connector may not work as expected with multifactor Conditional Access, so test the lock with a test user. The log columns for client app, device code and second check are optional; without them those rules stay silent. Not tested in a live tenant yet.

@@ -35,13 +35,13 @@ export function thiefChanges(assets: Asset[], signIns: SignIn[], hours = 2): Thi
   }).sort((a, b) => a.at.localeCompare(b.at))
 }
 
-/** Demo only: a log in the Entra export layout, with one unknown sign-in shortly before an item changed. */
-export function sampleSignIns(person: Person, assets: Asset[], leakDate: string): string {
+/** Demo only: a log in the Entra export layout. A guessed password, one unknown sign-in before an item changed, and quiet after the lock. */
+export function sampleSignIns(person: Person, assets: Asset[], leakDate: string, lock: string): string {
   const hit = assets.filter((a) => a.kind === 'flow' && changedSince(a, leakDate)).map((a) => Date.parse(a.modifiedTime!)).sort()[0] ?? Date.now()
-  const row = (ms: number, ip: string, loc: string, status: string) => `"${new Date(ms).toISOString()}",${person.email},${ip},"${loc}",Power Automate,${status}`
+  const row = (ms: number, home: boolean, ok: boolean) => `"${new Date(ms).toISOString()}",${person.email},${home ? '203.0.113.5,"Seattle, Washington, US"' : '198.51.100.7,"Oslo, Oslo, NO"'},Power Automate,${ok ? 'Success' : 'Failure'},Browser,Single-factor authentication,`
   const before = (Date.parse(leakDate) || hit) - 5 * 864e5
-  return ['"Date (UTC)",Username,"IP address",Location,Application,Status', row(before, '203.0.113.5', 'Seattle, Washington, US', 'Success'),
-    row(hit - 41 * 6e4, '198.51.100.7', 'Oslo, Oslo, NO', 'Failure'), row(hit - 38 * 6e4, '198.51.100.7', 'Oslo, Oslo, NO', 'Success'), row(hit + 9 * 36e5, '203.0.113.5', 'Seattle, Washington, US', 'Success')].join('\n')
+  return ['"Date (UTC)",Username,"IP address",Location,Application,Status,"Client app","Authentication requirement","Multifactor authentication result"', row(before, true, true),
+    ...Array.from({ length: 12 }, (_, i) => row(hit - (60 - i) * 6e4, false, false)), row(hit - 38 * 6e4, false, true), row(hit + 9 * 36e5, true, true), ...(lock ? [row(Date.parse(lock) + 2 * 36e5, true, true)] : [])].join('\n')
 }
 
 // ---------- manager brief: one page in plain words ----------

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { afterLock, closingHtml, findCauses, fixList, openPoints } from '../src/cause'
 import { briefHtml, drillRow, drillTrend, rankDrill, rememberDrill, thiefChanges } from '../src/insight'
 import { test } from 'node:test'
 import { agentLabel, atRisk, changedSince, isClassic, judge, startsQuarantined, lockGate, parseLeaks, leaksToText } from '../src/blast'
@@ -40,8 +41,8 @@ test('only classic Copilot Studio agents get quarantine', () => {
 })
 
 const S: AlertSettings = { alertTo: ['a@x.com'], domains: ['x.com'], suppliers: ['s.com'], brands: ['@{evil()}', "O'Brand & Co"], extraFeeds: ['https://f.example/rss'], checkPeople: true, notifyEmployee: true, perMinute: 10, appUrl: 'https://apps.powerapps.com/play/1?a=b' }
-test('flow: every reference resolves and names are unique', () => {
-  const def = flowDefinition(S), names = new Set<string>(), exprs: string[] = []
+for (const askToLock of [false, true]) test(`flow: every reference resolves and names are unique (ask to lock: ${askToLock})`, () => {
+  const def = flowDefinition({ ...S, askToLock }), names = new Set<string>(), exprs: string[] = []
   const strings = (x: any): void => { if (typeof x === 'string') exprs.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(strings) }
   const walk = (acts: any) => {
     for (const [n, a] of Object.entries<any>(acts)) {
@@ -62,6 +63,8 @@ test('flow: every reference resolves and names are unique', () => {
   }
   assert.match(def.actions.Settings.inputs.brandWatch[0].brand, /^@@\{/, 'typed text is not run as an expression')
   assert.doesNotMatch(exprs.join(), /O'Brand/)
+  assert.equal(names.has('Block_sign_in'), askToLock, 'the flow can only lock when the admin asked for it')
+  if (askToLock) assert.deepEqual(def.actions.Anything_to_report.actions.Each_lock.actions.Approved.expression, { equals: [`@outputs('Ask_to_lock')?['body/outcome']`, 'Approve'] })
 })
 test('flow: without staff check the directory is still valid and settings are validated', () => {
   assert.deepEqual(checkSettings(S), [])
@@ -110,4 +113,31 @@ test('manager brief is escaped and does not overclaim', () => {
   const moved = { ...base, st: { f: { handed: true } }, locked: true }
   assert.match(briefHtml(moved), /still use the old connections/); assert.ok(!/No running process/.test(briefHtml(moved)))
   assert.match(briefHtml({ ...moved, reconnected: true }), /No running process/)
+})
+
+const sign = (at: string, o: any = {}): any => ({ at, ok: true, ip: '9.9.9.9', user: 'a@x.com', client: 'Browser', requirement: '', mfa: '', protocol: '', ...o })
+test('root cause: each rule fires on its own sign and nothing fires without signs', () => {
+  const ids = (hits: any[], mine: any[], unknown: any[]) => findCauses({ hits, mine, unknown }).map((c) => c.id)
+  const hit = { email: 'a@x.com', source: 'Shop', exposed: ['Passwords'] }, T = '2026-12-01T10:00:00.000Z'
+  assert.deepEqual(ids([], [], []), [])
+  assert.deepEqual(ids([{ ...hit, malware: true }], [], []), ['malware'])
+  assert.equal(findCauses({ hits: [hit], mine: [], unknown: [] })[0]!.sure, 'possible'); assert.equal(findCauses({ hits: [hit], mine: [], unknown: [sign(T)] })[0]!.sure, 'likely')
+  const fails = (k: number) => Array.from({ length: k }, (_, i) => sign(`2026-12-01T09:${10 + i}:00.000Z`, { ok: false }))
+  assert.deepEqual(ids([], fails(10), [sign(T)]), ['guessed']); assert.deepEqual(ids([], fails(9), [sign(T)]), []); assert.deepEqual(ids([], fails(20), [sign(T, { ok: false })]), [])
+  assert.deepEqual(ids([], [], [sign(T, { client: 'IMAP4' })]), ['old']); assert.deepEqual(ids([], [], [sign(T, { protocol: 'Device code' })]), ['device-code'])
+  assert.deepEqual(ids([], [], [sign(T, { requirement: 'Single-factor authentication' })]), ['no-mfa'])
+  assert.deepEqual(ids([], [], [sign(T, { requirement: 'singleFactorAuthentication', mfa: 'MFA requirement satisfied by claim in the token' })]), ['session'])
+  assert.deepEqual(ids([], [], [sign(T, { client: 'Mobile Apps and Desktop clients' })]), [])
+})
+
+test('a case closes only when the thief is out and every hole is handled', () => {
+  const lock = '2026-12-01T10:00:00.000Z', late = sign('2026-12-01T12:00:00.000Z'), soon = sign('2026-12-01T10:30:00.000Z')
+  assert.equal(afterLock('', [late], []).state, 'not-locked'); assert.equal(afterLock(lock, [soon], [soon]).state, 'need-log')
+  assert.equal(afterLock(lock, [late], [soon]).state, 'quiet'); assert.equal(afterLock(lock, [late], [late]).state, 'active')
+  const fixes = fixList([], 0), marks = Object.fromEntries(fixes.map((f) => [f.id, { as: 'done' as const, at: lock }]))
+  assert.deepEqual(openPoints(fixes, { marks }, { state: 'quiet' }), [])
+  assert.equal(openPoints(fixes, { marks }, { state: 'active' }).length, 1, 'ticks cannot hide a thief who is still in')
+  assert.equal(openPoints(fixes, { marks }, { state: 'not-locked' }).length, 1)
+  const html = closingHtml({ person: '<i>a</i>', leak: '', leakDate: '', causes: [], fixes, file: { marks, closedAt: lock }, after: { state: 'active' }, lock, actions: [], demo: false })
+  assert.ok(!html.includes('<i>')); assert.match(html, /Status: <b>OPEN/); assert.match(html, /cause is not known/)
 })
