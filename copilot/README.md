@@ -35,4 +35,4 @@ Write short, plain sentences. Say first if it is urgent.
 | Lock Alex's login | no tool: it gives the Blast Map link |
 
 ## Cost
-Microsoft charges Copilot Credits for generative answers and agent actions, unless the user has a Microsoft 365 Copilot licence (fair use limits apply). The test chat in Copilot Studio is free of credits. The classic mode cannot use MCP. The Blast Map app and alert flow use no credits.
+Microsoft charges Copilot Credits for generative answers and agent actions, unless the user has a Microsoft 365 Copilot licence (fair use limits apply). Microsoft states that agent flow runs from the test chat are free; it does not clearly say so for every answer, so check your usage page. Choose the standard harness: the licence benefit does not cover agents on the Copilot harness. The classic mode cannot use MCP, and a classic answer still costs 1 credit for users without that licence. The Blast Map app and alert flow use no credits.
