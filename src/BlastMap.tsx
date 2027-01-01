@@ -7,6 +7,7 @@ import { evidenceHtml, groupIps, parseSignIns, sha256 } from './evidence'
 import type { SignIn } from './evidence'
 import { byAddress } from './domain'
 import { BrandGuard, OURS } from './BrandGuard'
+import { AttackRadar } from './AttackRadar'
 import { TraceMap, tracePins } from './TraceMap'
 import { findLeads, mapSvg, verdict } from './trace'
 import type { IpFacts } from './trace'
@@ -464,6 +465,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
         <div className="tw"><table><tbody>{[...log].reverse().slice(0, 30).map((l, i) => <tr key={i}><td>{new Date(l.at).toLocaleString()}</td><td>{l.action}</td><td>{l.target}</td><td><span className={`pill ${l.status === 'failed' ? 'bad' : l.status === 'done' ? 'ok' : 'warn'}`}>{l.status === 'dry' ? 'dry run' : l.status === 'unconfirmed' ? 'sent, not confirmed' : l.status}</span>{l.demo && ' demo'}</td></tr>)}</tbody></table></div>
       </section>}
 
+      <AttackRadar me={me} demo={demo} onPeople={(x) => { setText(x.join('\n')); window.scrollTo({ top: 0, behavior: 'smooth' }); flash('Added at the top. Press "Check for breaches" or "These are known leaks".') }} />
       <BrandGuard me={demo ? null : me} demo={demo} backend={backend} can={!!can.search} />
       <AutoAlerts me={demo ? null : me} appUrl={appUrl} flash={flash} />
     </div>)

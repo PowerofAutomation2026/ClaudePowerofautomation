@@ -1,3 +1,4 @@
+import { blockList, findAttackers, sampleRadarLog } from '../src/radar'
 import { findLeads, impossibleTrips, isPublicIp, keepLogsLetter, mapSvg, readFacts, verdict } from '../src/trace'
 import { simulate } from './flowsim'
 import type { Answer } from './flowsim'
@@ -264,4 +265,15 @@ test('trace: impossible trip, map and letter', () => {
 test('evidence: the JSON download is read too', () => {
   const r = parseSignIns(JSON.stringify([{ id: 'r1', createdDateTime: '2026-05-12T03:00:00Z', userPrincipalName: 'A@x.com', ipAddress: '9.9.9.9', location: { city: 'Oslo', state: 'Oslo', countryOrRegion: 'NO', geoCoordinates: { latitude: 59.9, longitude: 10.7 } }, status: { errorCode: 0 }, sessionId: 's', userAgent: 'U' }, { createdDateTime: '2026-05-12T04:00:00Z', userPrincipalName: 'a@x.com', ipAddress: '9.9.9.9', status: { errorCode: 50126, failureReason: 'Bad password' } }]))
   assert.deepEqual(r.map((x) => [x.ok, x.country, x.lat]), [[true, 'NO', 59.9], [false, '', undefined]]); assert.throws(() => parseSignIns('[]'))
+})
+
+// ---------- attack radar ----------
+test('radar: decoy, spray and guessing, without blocking our own office', () => {
+  const f = (i: number, user: string, ip: string, ok = false, day = 12) => si(`2026-05-${day}T08:${String(i).padStart(2, '0')}:00Z`, ip, 'NO', { user, ok })
+  const log = [f(1, 'trap@x.com', '9.9.9.9'), f(2, 'a@x.com', '9.9.9.9', true), ...[1, 2, 3, 4, 5].map((i) => f(i, `u${i}@x.com`, '8.8.4.4')), ...[1, 2, 3, 4, 5].map((i) => f(i, `u${i}@x.com`, '1.1.1.1')), ...[1, 2, 3].map((i) => f(i + 10, `u${i}@x.com`, '1.1.1.1', true)),
+    ...Array.from({ length: 10 }, (_, i) => f(i, 'b@x.com', '4.4.4.4')), ...[1, 2, 3, 4, 5].map((i) => f(1, `u${i}@x.com`, '5.5.5.5', false, 10 + i * 3)), f(1, 'c@x.com', '6.6.6.6')]
+  const r = findAttackers(log, [' TRAP@x.com ', ''])
+  assert.deepEqual(r.map((a) => [a.ip, a.level]).sort(), [['1.1.1.1', 'possible'], ['4.4.4.4', 'possible'], ['8.8.4.4', 'likely'], ['9.9.9.9', 'certain']])
+  assert.deepEqual(r[0]!.gotIn, ['a@x.com']); assert.equal(blockList(r).split('\n').sort().join(), '8.8.4.4/32,9.9.9.9/32')
+  assert.equal(findAttackers(log, [''])[0]!.level, 'likely'); assert.equal(findAttackers(sampleRadarLog(Date.now()), ['payroll.admin@contoso.com'])[0]!.level, 'certain')
 })

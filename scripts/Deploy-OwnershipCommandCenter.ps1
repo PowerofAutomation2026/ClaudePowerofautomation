@@ -25,6 +25,7 @@
 .PARAMETER DomainSearch    Adds the "Pwned Domain Search" custom connector, to check a whole domain at once.
 .PARAMETER AccountSearch   Adds the "Brand Web Search" custom connector (Brave Search key), to find social media accounts that use your name.
 .PARAMETER IpCheck         Adds the "IP Address Check" custom connector (ipapi.is key), to see if an address is a VPN.
+.PARAMETER Copilot         Adds the "Blast Map MCP" connector for a Copilot Studio agent. See copilot/README.md.
 .PARAMETER SkipAlertFlow   Deploy the app only, without the Power Automate alert flow.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 
@@ -45,6 +46,7 @@ param(
   [switch]$DomainSearch,
   [switch]$AccountSearch,
   [switch]$IpCheck,
+  [switch]$Copilot,
   [switch]$SkipAlertFlow,
   [switch]$SkipPrereqInstall
 )
@@ -368,6 +370,29 @@ function Install-AlertFlow {
 if (-not $SkipAlertFlow) {
   $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   try { Install-AlertFlow } catch { Warn "The alert flow step failed: $($_.Exception.Message). The app itself is published." }
+  $ErrorActionPreference = $prev
+}
+
+# ---------- 8. MCP connector for Copilot Studio (optional, never stops the deployment) ----------
+function Install-Mcp {
+  Step 'Adding the connector "Blast Map MCP" for Copilot Studio'
+  $have = (& pac connector list 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  if ($LASTEXITCODE -ne 0) { Warn 'Custom connectors could not be read (does this environment have Dataverse?). The MCP connector was not added.'; return }
+  if ($have -match '(?i)blast.{0,6}map.{0,6}mcp') { Ok 'It is already in this environment - left as it is.' }
+  else {
+    New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+    $csx = Join-Path $stateDir 'blast-map-mcp.csx'
+    $link = if ($playUrl) { $playUrl } else { '' }
+    [System.IO.File]::WriteAllText($csx, [System.IO.File]::ReadAllText((Join-Path $root 'connector/blast-map-mcp.csx')).Replace('__APP_URL__', $link), $utf8NoBom)
+    $o = (& pac connector create --api-definition-file (Join-Path $root 'connector/blast-map-mcp.swagger.json') --api-properties-file (Join-Path $root 'connector/blast-map-mcp.properties.json') --script-file $csx 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($LASTEXITCODE -ne 0 -or $o -match '(?im)^\s*error') { Warn "The MCP connector could not be added: $o"; return }
+    Ok 'Connector added.'
+  }
+  Ok 'Next: open https://copilotstudio.microsoft.com and follow copilot/README.md (create the agent, add the tool, type your keys).'
+}
+if ($Copilot) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { Install-Mcp } catch { Warn "The MCP step failed: $($_.Exception.Message). The app itself is published." }
   $ErrorActionPreference = $prev
 }
 

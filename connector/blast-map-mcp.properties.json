@@ -1,0 +1,21 @@
+{
+  "properties": {
+    "connectionParameters": {
+      "api_key": {
+        "type": "securestring",
+        "uiDefinition": {
+          "displayName": "Keys, separated by |",
+          "description": "Have I Been Pwned key | ipapi.is key | Brave Search key. Leave a place empty if you do not have that key, for example: abc||xyz",
+          "tooltip": "API key",
+          "constraints": {
+            "tabIndex": 2,
+            "clearText": false,
+            "required": "true"
+          }
+        }
+      }
+    },
+    "iconBrandColor": "#7c5cff",
+    "capabilities": []
+  }
+}

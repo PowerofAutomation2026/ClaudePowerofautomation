@@ -321,3 +321,16 @@ Not tested in a live tenant yet: the custom connector, the HTTP steps and the re
 The flow is refused by some environments when it uses custom connectors. The script then adds it without them.
 Only the police can ask a network owner who used an address. Do not contact, track or hack back.
 The map data is Natural Earth (public domain). `tests/flowsim.ts` runs the whole flow with pretend answers.
+
+## v1.17.0 - Blast Map MCP for Copilot Studio, attack radar
+
+**MCP connector** (`connector/blast-map-mcp.*`, `-Copilot`): eight read-only tools for a Copilot Studio agent, inside the connector, so nothing is hosted. Setup, instructions and cost: `copilot/README.md`.
+- Tools: check email, domain, dark web, address, fake websites, fake accounts, suspicious message, and an action plan with fixed steps.
+- It cannot lock, pause or quarantine. That stays in the app, because a pasted scam message could try to give the AI orders.
+- A failed check is returned as "not checked", never as clean. Links in a suspicious message are not opened.
+- Needs generative orchestration, which uses Copilot Credits unless the user has a Microsoft 365 Copilot licence.
+- Microsoft's pages disagree on how long connector code may run (5 seconds or 2 minutes). With 5 seconds, slow checks can fail; they are then reported as not checked.
+
+**Attack radar**: reads a sign-in log of all users and lists addresses that used a decoy account, tried 5 or more accounts in a day, or guessed 10 or more times on one account. Offers a block list for Entra named locations. Addresses where several of your people sign in normally are never on that list. Slow attacks from many addresses can stay hidden.
+
+Tests: `npm test`, and `pwsh tests/mcp.test.ps1` for the MCP script.
