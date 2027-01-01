@@ -1,12 +1,13 @@
 {
   "name": "ownership-command-center",
   "private": true,
-  "version": "1.11.0",
+  "version": "1.12.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "esbuild tests/blast.test.ts --bundle --platform=node --format=esm --outfile=node_modules/.tmp/blast.test.mjs --log-level=warning && node node_modules/.tmp/blast.test.mjs"
   },
   "dependencies": {
     "@microsoft/power-apps": "^1.5.0",

@@ -1,6 +1,6 @@
 export type AssetKind = 'app' | 'flow' | 'agent'
 /** What an inventory "agent" row really is. Only 'agent' (a real Copilot Studio agent) is shown by default. */
-export type AgentCategory = 'agent' | 'agentbuilder' | 'tool' | 'mcp' | 'cli' | 'other'
+export type AgentCategory = 'agent' | 'agentbuilder' | 'tool' | 'mcp' | 'cli' | 'bedrock' | 'other'
 
 export interface Env {
   id: string
@@ -98,6 +98,23 @@ export interface Backend {
   sendMail?(msg: MailMessage): Promise<void>
   /** Which solutions contain the given items (apps, flows, agents). Needs the Dataverse connector. */
   listSolutions?(assets: Asset[]): Promise<SolutionGroup[]>
+  // ---- Blast Map (every method is optional: the UI says which connector is missing) ----
+  /** Breaches for one address. Throws if the service could not answer: "no answer" must never look like "no breach". */
+  checkBreaches?(email: string): Promise<LeakHit[]>
+  /** Proves the breach service really answers (known test address) before a clean result is trusted. */
+  testBreachService?(): Promise<void>
+  /** Enabled staff addresses from the directory. */
+  listStaff?(): Promise<{ emails: string[]; truncated: boolean }>
+  listConnections?(user: Person, envs: Env[], onProgress: (env: string) => void): Promise<{ connections: ConnectionInfo[]; notes: string[] }>
+  listBedrockAgents?(user: Person): Promise<{ assets: Asset[]; note: string }>
+  /** Turn a flow on/off as admin. true = read back and confirmed, null = accepted but not confirmed. */
+  setFlowState?(asset: Asset, on: boolean): Promise<boolean | null>
+  revokeSessions?(user: Person): Promise<void>
+  setAccountEnabled?(user: Person, on: boolean): Promise<void>
+  /** Signed-in admin and the link parameters this app was opened with. */
+  whoAmI?(): Promise<{ me: Person | null; params: Record<string, string>; appUrl?: string }>
+  /** Which Blast Map features this build can use. */
+  blastFeatures?(): Record<BlastFeature, boolean>
   diagnostics(): Promise<{ name: string; ok: boolean; detail: string }[]>
 }
 
@@ -119,4 +136,25 @@ export interface MailMessage {
   subject: string
   html: string
   attachments?: { name: string; contentBase64: string }[]
+}
+
+export type BlastFeature = 'breach' | 'staff' | 'connections' | 'pause' | 'revoke' | 'account' | 'bedrock'
+
+/** One breach that contains one person's address. Passwords are never stored. */
+export interface LeakHit {
+  email: string
+  source: string
+  date?: string // YYYY-MM-DD
+  exposed: string[] // data classes, e.g. "Passwords"
+  malware?: boolean // password-stealing malware log
+  manual?: boolean // typed in by the admin
+}
+
+export interface ConnectionInfo {
+  id: string
+  envId: string
+  envName: string
+  connector: string
+  name: string
+  broken: boolean
 }

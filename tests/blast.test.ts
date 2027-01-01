@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { atRisk, changedSince, judge, lockGate, parseLeaks, leaksToText } from '../src/blast'
+import { checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
+import type { AlertSettings } from '../src/alertFlow'
+import { evidenceHtml, groupIps, parseSignIns } from '../src/evidence'
+
+test('leak lists never keep passwords', () => {
+  const p = parseLeaks('Ann@x.com:Secret1\nbob@x.com,hunter2\ncid@x.com, Shop, 2026-02-30\ndee@x.com, Shop, 2026-02-03\nnope\neve@x.com; fay@x.com\nhttps://site/login:gus@x.com:pw')
+  assert.equal(p.stripped, 4); assert.equal(p.badLines, 1)
+  assert.doesNotMatch(leaksToText(p.rows) + JSON.stringify(p), /Secret1|hunter2|:pw/)
+  assert.deepEqual(p.rows.find((r) => r.email === 'dee@x.com'), { email: 'dee@x.com', source: 'Shop', date: '2026-02-03' })
+  assert.deepEqual(p.rows.map((r) => r.email).sort(), ['ann@x.com', 'bob@x.com', 'cid@x.com', 'dee@x.com', 'eve@x.com', 'fay@x.com', 'gus@x.com'])
+})
+test('judging a hit', () => {
+  const now = Date.parse('2026-06-01')
+  const h = { email: 'a@x.com', source: 's', exposed: ['Passwords'] }
+  assert.equal(judge({ ...h, date: '2026-05-01' }, now).level, 'high')
+  assert.equal(judge({ ...h, date: '2020-05-01' }, now).level, 'check')
+  assert.equal(judge({ ...h, exposed: ['Names'], date: '2026-05-01' }, now).level, 'low')
+  assert.equal(judge({ ...h, exposed: [], malware: true }, now).level, 'high')
+})
+test('risk and the lock guard', () => {
+  const f: any = { key: 'f', kind: 'flow', state: 'Started', modifiedTime: '2026-05-02T00:00:00Z' }
+  assert.equal(atRisk([f], {}).length, 1); assert.equal(atRisk([f], { f: { unconfirmed: true } }).length, 1); assert.equal(atRisk([f], { f: { handed: true } }).length, 0)
+  assert.ok(changedSince(f, '2026-05-02')); assert.ok(!changedSince(f, ''))
+  const person = { id: 'U1', name: '', email: '' }, base = { person, me: null, dry: false, emergency: false, risky: 0, handed: 2, reconnected: true, accept: false }
+  assert.ok(lockGate(base).ok)
+  assert.ok(!lockGate({ ...base, reconnected: false }).ok); assert.ok(!lockGate({ ...base, risky: 1 }).ok); assert.ok(!lockGate({ ...base, emergency: true }).ok)
+  assert.ok(lockGate({ ...base, emergency: true, accept: true }).ok)
+  assert.ok(!lockGate({ ...base, accept: true, me: { ...person, id: 'u1' } }).ok, 'never lock yourself')
+})
+
+const S: AlertSettings = { alertTo: ['a@x.com'], domains: ['x.com'], suppliers: ['s.com'], brands: ['@{evil()}', "O'Brand & Co"], extraFeeds: ['https://f.example/rss'], checkPeople: true, notifyEmployee: true, perMinute: 10, appUrl: 'https://apps.powerapps.com/play/1?a=b' }
+test('flow: every reference resolves and names are unique', () => {
+  const def = flowDefinition(S), names = new Set<string>(), exprs: string[] = []
+  const strings = (x: any): void => { if (typeof x === 'string') exprs.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(strings) }
+  const walk = (acts: any) => {
+    for (const [n, a] of Object.entries<any>(acts)) {
+      assert.ok(!names.has(n), `duplicate ${n}`); names.add(n); assert.ok(n.length <= 80)
+      for (const dep of Object.keys(a.runAfter)) assert.ok(dep in acts, `${n} waits for ${dep}, which is not beside it`)
+      assert.ok(!(a.type === 'InitializeVariable' && acts !== def.actions))
+      if (a.actions) walk(a.actions); if (a.else) walk(a.else.actions)
+      const { actions, else: other, ...own } = a; if (n !== 'Settings') strings(own)
+    }
+  }
+  walk(def.actions)
+  for (const e of exprs) {
+    for (const m of e.matchAll(/(?:outputs|body|items|actions)\('([^']+)'\)/g)) assert.ok(names.has(m[1]!), `${m[1]} in ${e}`)
+    for (const m of e.matchAll(/variables\('([^']+)'\)/g)) assert.ok(['People', 'Mentions', 'Problems', 'FeedProblems'].includes(m[1]!))
+    const code = e.replace(/'(?:[^']|'')*'/g, "''"); let d = 0
+    for (const c of code) { if (c === '(') d++; if (c === ')') d--; assert.ok(d >= 0, e) }
+    if (code.includes('@')) assert.equal(d, 0, e)
+  }
+  assert.match(def.actions.Settings.inputs.brandWatch[0].brand, /^@@\{/, 'typed text is not run as an expression')
+  assert.doesNotMatch(exprs.join(), /O'Brand/)
+})
+test('flow: without staff check the directory is still valid and settings are validated', () => {
+  assert.deepEqual(checkSettings(S), [])
+  assert.ok(checkSettings({ ...S, alertTo: ['x'], domains: [] }).length === 2)
+  assert.equal(cleanDomain('https://www.X.com/a?b'), 'x.com')
+  const f = solutionFiles(S); assert.ok(JSON.parse(f[Object.keys(f).find((k) => k.startsWith('Workflows/'))!]!))
+  assert.equal(new DataView(zip(f).buffer).getUint32(0, true), 0x04034b50)
+})
+
+const CSV = '\uFEFF"Date (UTC)",Username,"IP address",Location,Application,Status,Browser,"Operating System","Request ID"\r\n' + [
+  ['2026-05-01T08:00:00Z', 'A@x.com', '1.1.1.1', 'Lyon, Rhone, FR', 'Office', 'Success'], ['2026-05-11T08:00:00Z', 'a@x.com', '1.1.1.1', 'Lyon, Rhone, FR', 'Office', 'Success'],
+  ['2026-05-12 03:00:00', 'a@x.com', '9.9.9.9', 'Oslo, Oslo, NO', '<script>alert(1)</script>', 'Success'], ['2026-05-12T04:00:00Z', 'a@x.com', '2.2.2.2', 'Paris, IdF, FR', 'Office', 'Failure'], ['2026-05-12T04:00:00Z', 'b@x.com', '9.9.9.9', 'Oslo, Oslo, NO', 'Office', 'Success'],
+].map((r) => [...r, 'Edge', 'Windows', 'id'].map((c) => `"${c}"`).join(',')).join('\r\n')
+test('evidence: only the person, only new countries are suggested, output is escaped', () => {
+  const g = groupIps(parseSignIns(CSV), 'a@x.com', '2026-05-10')
+  assert.equal(g.baseline, 1); assert.equal(g.groups.length, 3)
+  assert.deepEqual(g.groups.filter((x) => x.suspect).map((x) => x.ip), ['9.9.9.9'])
+  assert.equal(g.groups[0]!.first, '2026-05-12T03:00:00.000Z')
+  const none = groupIps(parseSignIns(CSV), 'a@x.com', '2026-04-01'); assert.ok(none.groups.every((x) => !x.suspect), 'no baseline, no accusation')
+  const html = evidenceHtml({ company: '<b>', contact: '', person: 'a@x.com', leak: '', leakDate: '', file: 'f', hash: 'h', groups: g.groups, actions: [], what: '', demo: false })
+  assert.doesNotMatch(html, /<script>|<td><b>/)
+  assert.throws(() => parseSignIns('a,b\n1,2'), /Missing column/)
+})

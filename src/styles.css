@@ -169,3 +169,26 @@ tr.sel td { background: rgba(124,92,255,.16); } tr.sel td:first-child { box-shad
 .stats { align-items: start; }
 .seg button em { background: var(--card-b); color: inherit; }
 .seg button.on em { background: rgba(255,255,255,.22); }
+
+/* ================= Blast Map ================= */
+.viewtabs { margin-bottom: 14px; }
+.bm { display: flex; flex-direction: column; gap: 14px; }
+.bm h2 { margin: 0 0 4px; font-size: 20px; } .bm h3 { margin: 0 0 4px; font-size: 15px; } .bm p { margin: 8px 0; max-width: 80ch; }
+.bm textarea, .bm input[type=date], .bm input[type=number] { font: inherit; color: inherit; background: var(--bg2); border: 1px solid var(--card-b); border-radius: 10px; padding: 9px 12px; }
+.bm textarea { width: 100%; resize: vertical; } [data-theme='dark'] .bm input[type=date] { color-scheme: dark; }
+.bm-note { color: var(--muted); font-size: 13px; } .bm-note.warn { color: var(--warn); } .bm-note a { color: inherit; } .bm ol.bm-note, .bm ul.bm-note { padding-left: 20px; }
+[data-theme='light'] .bm-note.warn, [data-theme='light'] .bm .pill.warn { color: #8a5a00; } [data-theme='light'] .bm .pill.bad, [data-theme='light'] .bm .bm-err { color: #b0203c; } [data-theme='light'] .bm .pill.ok { color: #0d6b47; }
+.bm-err { border-color: var(--bad); color: var(--bad); background: rgba(251,113,133,.08); margin: 10px 0 0; overflow-wrap: anywhere; }
+.bm-side { margin-left: auto; display: flex; gap: 8px; align-items: center; flex: none; } .bm .item > div { min-width: 0; overflow-wrap: anywhere; }
+.bm-check { margin: 8px 0; flex-wrap: nowrap; align-items: flex-start; } .bm-check input { margin-top: 3px; flex: none; }
+.bm-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 10px; margin: 14px 0; } .bm-facts > div { border-left: 3px solid var(--card-b); padding-left: 12px; } .bm-facts b { display: block; font-size: 30px; line-height: 1.1; } .bm-facts .bad { border-color: var(--bad); } .bm-facts .bad b { color: var(--bad); }
+.bm-map { width: 100%; max-height: 520px; display: block; } .bm-map .ring { fill: none; stroke: var(--card-b); } .bm-map line { stroke: var(--muted); stroke-opacity: .28; } .bm-map line.hot { stroke: var(--bad); stroke-opacity: .9; stroke-width: 2; } .bm-map line.cut { stroke-dasharray: 3 6; }
+.bm-map text { fill: var(--muted); font-size: 13px; } .bm-map .who { fill: #fff; font-weight: 700; } .bm-map .core { fill: #b3264a; } .bm-map .core.locked { fill: #14704f; }
+.bm-map .dot-app { fill: var(--c-app); } .bm-map .dot-flow { fill: var(--c-flow); } .bm-map .dot-agent { fill: var(--c-agent); } .bm-map .paused { fill: var(--bg2); stroke: var(--muted); stroke-width: 2; } .bm-map .handed { stroke: var(--ok); stroke-width: 3; }
+.bm-map .halo { fill: none; stroke: var(--bad); stroke-width: 2; animation: halo 1.8s ease-out infinite; transform-box: fill-box; transform-origin: center; } @keyframes halo { from { transform: scale(.7); opacity: 1; } to { transform: scale(1.5); opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .bm-map .halo { animation: none; } }
+.bm-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 13px; color: var(--muted); } .bm-legend i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; margin-right: 6px; vertical-align: -1px; } .sw-hot { border: 2px solid var(--bad); } .sw-off { border: 2px solid var(--muted); }
+.bm-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; padding: 0; margin: 12px 0 0; list-style-position: inside; } .bm-steps > li { border: 1px solid var(--card-b); border-radius: 14px; padding: 14px; } .bm-steps > li::marker { color: var(--muted); font-weight: 700; } .bm-steps h3 { display: inline; }
+.bm-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 12px 0; } .bm-form label { font-size: 13px; color: var(--muted); } .bm-form input, .bm-form textarea { width: 100%; margin-top: 4px; color: var(--text); } .bm-form .wide { grid-column: 1 / -1; }
+.bm .btn { min-height: 36px; } .bm-table th { cursor: default; }
+@media (max-width: 600px) { .bm-person { flex-wrap: wrap; } .bm-map text { font-size: 20px; } .bm .seg { flex-direction: column; width: 100%; } }

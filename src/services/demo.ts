@@ -1,4 +1,4 @@
-import type { Asset, Backend, Env, Person } from '../types'
+import type { Asset, Backend, ConnectionInfo, Env, LeakHit, Person } from '../types'
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
@@ -56,6 +56,17 @@ ENVS.forEach((env) => {
   }
 })
 
+// One of Alex's running flows was edited after the sample leak (used by Blast Map).
+store.filter((a) => a.kind === 'flow' && a.ownerId === 'u-1' && a.state === 'Started').slice(0, 1).forEach((a) => { a.modifiedTime = daysAgo(2) })
+const day = (n: number) => daysAgo(n).slice(0, 10)
+const LEAKS: LeakHit[] = [
+  { email: 'alex.morgan@contoso.com', source: 'Sample stealer logs', date: day(6), exposed: ['Email addresses', 'Passwords'], malware: true },
+  { email: 'alex.morgan@contoso.com', source: 'Sample web shop', date: '2023-04-11', exposed: ['Email addresses', 'Passwords'] },
+  { email: 'priya.shah@contoso.com', source: 'Sample travel site', date: '2021-09-02', exposed: ['Email addresses', 'Passwords'] },
+  { email: 'sam.ortega@contoso.com', source: 'Sample newsletter tool', date: '2024-01-20', exposed: ['Email addresses', 'Names'] },
+]
+const CONNECTORS = ['sharepointonline', 'office365', 'sql', 'teams', 'commondataserviceforapps']
+
 export const demoBackend: Backend = {
   label: 'Demo',
   async listEnvironments() {
@@ -104,6 +115,28 @@ export const demoBackend: Backend = {
     real.ownerEmail = to.email
     void opts
   },
+  blastFeatures: () => ({ breach: true, staff: true, connections: true, pause: true, revoke: true, account: true, bedrock: true }),
+  async whoAmI() { return { me: { id: 'demo-admin', name: 'Demo Admin', email: 'admin@contoso.com' }, params: {} } },
+  async testBreachService() { await sleep(200) },
+  async checkBreaches(email) { await sleep(350); return LEAKS.filter((l) => l.email === email.toLowerCase()).map((l) => ({ ...l })) },
+  async listStaff() { await sleep(300); return { emails: people.map((p) => p.email), truncated: false } },
+  async listConnections(user, envs, onProgress) {
+    const connections: ConnectionInfo[] = []
+    for (const [i, e] of envs.entries()) {
+      onProgress(e.name); await sleep(120)
+      if (!store.some((a) => a.envId === e.id && a.ownerId === user.id)) continue
+      for (let k = 0; k <= i % 3; k++) { const c = CONNECTORS[(i + k) % CONNECTORS.length]!; connections.push({ id: `${e.id}-c${k}`, envId: e.id, envName: e.name, connector: c, name: `${user.email} (${c})`, broken: false }) }
+    }
+    return { connections, notes: [] }
+  },
+  async listBedrockAgents(user) {
+    await sleep(200)
+    const assets: Asset[] = user.id !== 'u-1' ? [] : [{ key: 'agent:aws-us-east-1:demo1', id: 'demo1', kind: 'agent', name: 'Claims triage agent', envId: 'aws-us-east-1', envName: 'AWS us-east-1', ownerId: user.id, ownerName: user.name, ownerEmail: user.email, state: 'Unknown', modifiedTime: daysAgo(40), category: 'bedrock', meta: { service: 'Amazon Bedrock Agents', status: 'PREPARED' } }]
+    return { assets, note: `Amazon Bedrock: ${assets.length} sample agent(s)` }
+  },
+  async setFlowState(asset, on) { await sleep(300); const r = store.find((a) => a.key === asset.key); if (!r) throw new Error('Not found'); r.state = on ? 'Started' : 'Stopped'; return true },
+  async revokeSessions() { await sleep(500) },
+  async setAccountEnabled() { await sleep(400) },
   async diagnostics() {
     return [{ name: 'Demo mode', ok: true, detail: 'Using built-in sample tenant. Nothing is changed in Power Platform.' }]
   },

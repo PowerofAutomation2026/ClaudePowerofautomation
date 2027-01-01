@@ -128,7 +128,10 @@ $needed = @(
   @{ Label = 'Power Automate for Admins (optional)'; Apis = @('shared_microsoftflowforadmins'); Link = 'shared_microsoftflowforadmins'; Optional = $true },
   @{ Label = 'Power Platform for Admins V2 (Copilot Studio agents, all environments)'; Apis = @('shared_powerplatformadminv2'); Link = 'shared_powerplatformadminv2' },
   @{ Label = 'Microsoft Dataverse (optional: live-check agents in other environments)'; Apis = @('shared_commondataserviceforapps'); Link = 'shared_commondataserviceforapps'; Optional = $true },
-  @{ Label = 'Office 365 Outlook (optional: email reports and notifications)'; Apis = @('shared_office365'); Link = 'shared_office365'; Optional = $true }
+  @{ Label = 'Office 365 Outlook (optional: email reports and notifications)'; Apis = @('shared_office365'); Link = 'shared_office365'; Optional = $true },
+  @{ Label = 'Microsoft Entra ID (optional: Blast Map - revoke sessions, block sign-in)'; Apis = @('shared_azuread'); Link = 'shared_azuread'; Optional = $true },
+  @{ Label = 'Have I Been Pwned (optional: Blast Map - breach check, needs your API key)'; Apis = @('shared_haveibeenpwnedip'); Link = 'shared_haveibeenpwnedip'; Optional = $true },
+  @{ Label = 'Bedrock Agents custom connector (optional: Blast Map - Amazon Bedrock, see aws/README.md)'; Apis = @('shared_bedrock*agents*'); Optional = $true }
 )
 
 function Get-Connections {
@@ -144,8 +147,8 @@ function Get-Connections {
 
 function Find-Connection($n, $conns) {
   foreach ($a in $n.Apis) {
-    $hit = $conns | Where-Object { $_.Api -eq $a } | Select-Object -First 1
-    if ($hit) { return [pscustomobject]@{ Api = $a; Id = $hit.Id } }
+    $hit = $conns | Where-Object { $_.Api -like $a } | Select-Object -First 1
+    if ($hit) { return [pscustomobject]@{ Api = $hit.Api; Id = $hit.Id } }
   }
   return $null
 }
@@ -179,6 +182,12 @@ while ($true) {
   $ans = Read-Host 'Press Enter when done to re-check (or type S to skip the missing ones)'
   if ($ans -match '^[sS]') { $missing | ForEach-Object { $_.Skipped = $true; Warn "Skipped $($_.Label) - related features will show as 'missing' in Diagnostics." }; $attempt = 0; continue }
   if (++$attempt -ge 10) { throw 'Connections still missing after 10 checks.' }
+}
+
+$blast = @($needed | Where-Object { $_.Label -match 'Blast Map|Power Automate for Admins' -and $_.Link -and -not (Find-Connection $_ (Get-Connections)) })
+if ($blast) {
+  Warn 'Blast Map works without these, but some buttons stay off. To switch them on, create the connection and run this script again:'
+  $blast | ForEach-Object { Warn "   - $($_.Label)  https://make.powerapps.com/environments/$EnvironmentId/connections/available?apiName=$($_.Link)" }
 }
 
 foreach ($n in $needed) {

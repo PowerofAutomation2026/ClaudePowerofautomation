@@ -233,3 +233,37 @@ Based on the connector schemas and Microsoft's inventory docs:
 ## v1.11.0 – agent flows and Copilot Studio "Workflows"
 Copilot Studio's **Workflows** page lists "workflow agent flows" (`microsoft.powerautomate/m365agentflows`); "agent flows" are `microsoft.powerautomate/agentflows`. Both are cloud flows with a Dataverse `workflow` row (`workflowEntityId`). The scan now reads them from the tenant inventory in every environment, shows them in the **Flows** tab with an "Agent flow" / "Workflow" tag and tags matching flows already found by the flow list.
 Transfer: the new owner is added as a CanEdit co-owner through the flow API **and**, for Dataverse-backed flows (solution, agent, workflow), the Dataverse `workflow` owner is set to the new owner through the Microsoft Dataverse connector (update row). The read-back confirms through the flow owner list or the Dataverse owner, whichever shows the new owner. If one route is refused the row says which one worked.
+
+## v1.12.0 – Blast Map: breached staff, safe containment, automatic alerts
+Open the **Blast Map** tab. In Demo mode press *Load all staff*, then *Check for breaches*.
+
+1. **Find**: checks staff addresses in Have I Been Pwned, or takes a list of known leaks. Passwords in a pasted list are deleted and never kept.
+   Before every check the app looks up a known test address; if that fails nobody is reported as clean.
+2. **Map**: every app, flow, agent and connection that runs on that person, with items changed after the leak marked.
+   Agents: Copilot Studio (classic / standard / GitHub Copilot harness), Agent Builder and, optionally, Amazon Bedrock.
+   Old V1 classic chatbots (Power Virtual Agents) are not in Microsoft's inventory; look at them in the admin center.
+3. **Contain**: pause changed flows, hand over to a safe owner, lock the login. *Dry run* is on by default, pauses / hand overs / sign-in blocks have Undo,
+   and the signed-in admin cannot lock their own account. *Thief is active now* puts the lock first.
+4. **Evidence for the police**: open the sign-in log CSV from the Entra admin center; the app lists unknown IP addresses with approximate location and times and
+   writes an evidence pack (HTML, with the SHA-256 of the source file). An IP address shows a network, not a person.
+5. **Automatic alerts**: *Download the flow* creates a Power Automate solution with your settings. Import it, pick the connections, turn it on. It runs at 00:10, 06:10, 12:10 and 18:10 UTC.
+
+### Connections for Blast Map (all optional, a missing one only switches off its buttons)
+| Connector | Id | Used for |
+|---|---|---|
+| Have I Been Pwned (Independent Publisher, premium, own API key) | `shared_haveibeenpwnedip` | breach check |
+| Microsoft Entra ID | `shared_azuread` | revoke sessions, block sign-in |
+| Power Automate for Admins | `shared_microsoftflowforadmins` | pause / resume any flow as admin |
+| Bedrock Agents (custom, see `aws/README.md`) | `shared_bedrock…` | Amazon Bedrock agents |
+
+The alert flow also uses Office 365 Users, Office 365 Outlook, Microsoft Teams and RSS.
+
+### Limits to know
+- The Have I Been Pwned connector checks one address at a time. It has no whole-domain search and no detail of password-stealing malware logs.
+- A hand over does not move connections. The new owner must sign in to their own before the lock, or the flow stops.
+- Revoking sessions stops new tokens; open access can last about 1 hour and some apps keep their own session. Accounts synced from a local Active Directory must also be disabled there.
+- The alert flow reads the first 999 people in the directory and says so when there are more. Brand mentions come from news and Reddit search, can be false alarms, and items a feed publishes late can be missed. Fake social media accounts are not detected directly.
+- Breach data and staff emails are personal data: agree the use with your privacy contact first.
+- **Not yet tested in a live tenant**: the connector calls, the import of the flow and the AWS template. Try one test account first and read 🩺 Diagnostics.
+
+`npm test` checks the leak parser, lock guard, alert flow structure and evidence pack.

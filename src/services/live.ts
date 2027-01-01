@@ -16,7 +16,7 @@
 import { log } from '../oplog'
 import { getClient } from '@microsoft/power-apps/data'
 import { getContext } from '@microsoft/power-apps/app'
-import type { AgentCategory, Asset, Backend, Env, ScanNote, SolutionGroup } from '../types'
+import type { AgentCategory, Asset, Backend, ConnectionInfo, Env, LeakHit, ScanNote, SolutionGroup } from '../types'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const infoModules = import.meta.glob('../../.power/schemas/appschemas/dataSourcesInfo.ts', { eager: true }) as Record<string, any>
@@ -134,10 +134,26 @@ const OPS = {
   user: () => { const o = allOps(); return pick(
     o.find((x) => /office365users/i.test(x.ds) && x.norm === 'userprofilev2'),
     o.find((x) => /office365users/i.test(x.ds) && x.method === 'GET' && /\/users\/\{[^}/]+\}$/i.test(bare(x.path)))) },
+  // ---- Blast Map ----
+  /** Have I Been Pwned (Independent Publisher): breaches for one address. */
+  breaches: () => allOps().find((x) => /pwned/i.test(x.ds) && x.norm === 'allbreachesaccount') ?? null,
+  staff: () => allOps().find((x) => /office365users/i.test(x.ds) && x.norm === 'searchuserv2') ?? null,
+  connections: () => { const o = allOps(); return pick(
+    o.find((x) => /powerappsforadmins/i.test(x.ds) && x.norm === 'getadminconnections'),
+    o.find((x) => x.method === 'GET' && /admin\/environments\/\{[^}/]+\}\/connections$/i.test(bare(x.path)))) },
+  /** Power Automate for Admins only: the "Turn off flow" action of Power Automate Management is not an admin action. */
+  flowOff: () => allOps().find((x) => x.norm === 'disableadminflow') ?? null,
+  flowOn: () => allOps().find((x) => x.norm === 'enableadminflow') ?? null,
+  flowGet: () => { const o = allOps(); return pick(o.find((x) => x.norm === 'admingetflow'), o.find((x) => x.norm === 'getadminflow')) },
+  /** Microsoft Entra ID: "Refresh tokens" = invalidate all refresh tokens for a user. */
+  revoke: () => allOps().find((x) => /azuread|entra/i.test(x.ds) && x.norm === 'refreshtokens') ?? null,
+  account: () => allOps().find((x) => /azuread|entra/i.test(x.ds) && x.norm === 'updateuser') ?? null,
+  /** Custom connector from aws/ in this repo. */
+  bedrock: () => allOps().find((x) => x.norm === 'listbedrockagents') ?? null,
 } as const
 type OpKey = keyof typeof OPS
 const REQUIRED: OpKey[] = ['apps', 'appOwner', 'user']
-const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', syncUser: 'add new owner to an environment (membership, no roles)' }
+const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', breaches: 'Blast Map - breach check (Have I Been Pwned connector)', staff: 'Blast Map - load staff', connections: 'Blast Map - connections of a user', flowOff: 'Blast Map - pause flows (Power Automate for Admins connector)', flowOn: 'Blast Map - resume flows', flowGet: 'Blast Map - confirm a flow is paused', revoke: 'Blast Map - revoke sessions (Microsoft Entra ID connector)', account: 'Blast Map - block sign-in (Microsoft Entra ID connector)', bedrock: 'Blast Map - Amazon Bedrock agents (custom connector, see aws/README.md)', syncUser: 'add new owner to an environment (membership, no roles)' }
 
 const need = (k: OpKey): Op => {
   const o = OPS[k]()
@@ -985,6 +1001,94 @@ export const liveBackend: Backend = {
     }
     return dvNote || undefined
   },
+
+  // ---------------- Blast Map ----------------
+  blastFeatures() {
+    const on = (k: OpKey) => !!OPS[k]()
+    return { breach: on('breaches'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
+  },
+
+  async whoAmI() {
+    const c = await getContext()
+    const u = c.user
+    return { me: u?.objectId ? { id: u.objectId, name: u.fullName ?? '', email: u.userPrincipalName ?? '' } : null, params: c.app.queryParams ?? {}, appUrl: c.app.appUrl }
+  },
+
+  async checkBreaches(email) {
+    const op = need('breaches')
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const d = await callRaw(op, [email], undefined, { truncateResponse: false, includeUnverified: true })
+        const list = Array.isArray(d) ? d : Array.isArray(d?.value) ? d.value : null
+        if (!list) throw new Error('The breach service sent an answer this app cannot read.')
+        return list.map((b: any): LeakHit => ({ email, source: String(b.Title ?? b.Name ?? 'unknown breach'), date: /^\d{4}-\d{2}-\d{2}/.exec(String(b.BreachDate ?? ''))?.[0], exposed: Array.isArray(b.DataClasses) ? b.DataClasses.map(String) : [], malware: !!b.IsMalware || !!b.IsStealerLog }))
+      } catch (e) {
+        const m = (e as Error).message
+        if (/\b404\b/.test(m)) return []      // the service answers 404 for "in no breach"; testBreachService proves the route works first
+        if (/HTTP 429|rate limit|too many requests/i.test(m) && attempt < 5) {
+          await new Promise((r) => setTimeout(r, (Number(/(\d+) second/i.exec(m)?.[1] ?? 7) + 1) * 1000))
+          continue
+        }
+        throw e
+      }
+    }
+  },
+
+  async testBreachService() {
+    // Public test address of Have I Been Pwned that is always in a breach.
+    const hits = await liveBackend.checkBreaches!('account-exists@hibp-integration-tests.com')
+    if (!hits.length) throw new Error('The breach service did not find its own test address, so a "clean" answer cannot be trusted. Check the Have I Been Pwned connection and its API key.')
+  },
+
+  async listStaff() {
+    const d = await callRaw(need('staff'), [], undefined, { searchTerm: '', top: 999, isSearchTermRequired: false })
+    const emails = asList(d).filter((u) => (u.AccountEnabled ?? u.accountEnabled) !== false).map((u) => String(u.Mail ?? u.mail ?? '').toLowerCase()).filter((m) => m.includes('@') && !m.includes('#ext#'))
+    return { emails: [...new Set(emails)], truncated: !!d?.['@odata.nextLink'] || !!d?.SkipToken }
+  },
+
+  async listConnections(user, envs, onProgress) {
+    const op = need('connections')
+    const connections: ConnectionInfo[] = []
+    const notes: string[] = []
+    for (const env of envs) {
+      onProgress(env.name)
+      try {
+        const { items, truncated } = await callAll(op, [env.id])
+        if (truncated) notes.push(`${env.name}: the connection list was cut off, some may be missing`)
+        for (const c of items) {
+          const p = c?.properties ?? {}
+          if (String(p.createdBy?.id ?? '').toLowerCase() !== user.id.toLowerCase()) continue
+          connections.push({ id: String(c.name), envId: env.id, envName: env.name, connector: String(p.apiId ?? '').split('/').pop()!.replace(/^shared_/, '') || 'unknown', name: p.displayName ?? c.name, broken: asList(p.statuses).some((s) => /error/i.test(String(s?.status ?? ''))) })
+        }
+      } catch (e) { notes.push(`${env.name}: connections could not be read (${(e as Error).message.slice(0, 160)})`) }
+      await tick()
+    }
+    return { connections, notes }
+  },
+
+  async listBedrockAgents(user) {
+    const d = await callRaw(need('bedrock'), [], undefined, { owner: user.email })
+    const errors: string[] = Array.isArray(d?.errors) ? d.errors.map(String) : []
+    const assets = (Array.isArray(d?.agents) ? d.agents : []).map((a: any): Asset => ({
+      key: `agent:aws-${a.region}:${a.id}`, id: String(a.id), kind: 'agent', name: a.name ?? a.id, envId: `aws-${a.region}`, envName: `AWS ${a.region}`,
+      ownerId: user.id, ownerName: user.name, ownerEmail: user.email, state: 'Unknown', modifiedTime: a.updatedAt, category: 'bedrock', meta: { service: String(a.service ?? 'Amazon Bedrock'), status: String(a.status ?? '') },
+    }))
+    return { assets, note: [`Amazon Bedrock: ${assets.length} agent(s) tagged with this owner, ${Number(d?.untagged ?? 0)} agent(s) have no owner tag`, ...errors].join('; ') }
+  },
+
+  async setFlowState(asset, on) {
+    await callRaw(need(on ? 'flowOn' : 'flowOff'), [asset.envId, asset.id])
+    const get = OPS.flowGet()
+    if (!get) return null
+    try {
+      const f = await call(get, [asset.envId, asset.id])
+      const s = stateOf(f?.properties?.state)
+      return s === 'Unknown' ? null : (s === 'Started') === on ? true : null
+    } catch { return null }
+  },
+
+  async revokeSessions(user) { await callRaw(need('revoke'), [user.id]) },
+  async setAccountEnabled(user, on) { await callRaw(need('account'), [user.id], { accountEnabled: on }) },
 
   async diagnostics() {
     const rows: { name: string; ok: boolean; detail: string }[] = (Object.keys(OPS) as OpKey[]).map((k) => {
