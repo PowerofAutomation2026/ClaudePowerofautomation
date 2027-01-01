@@ -5,6 +5,8 @@ import { brandFeeds, checkSettings, cleanDomain, solutionFiles, splitList, zip }
 import type { AlertSettings } from './alertFlow'
 import { evidenceHtml, groupIps, parseSignIns, sha256 } from './evidence'
 import type { SignIn } from './evidence'
+import { FireDrill } from './FireDrill'
+import { briefHtml, sampleSignIns, thiefChanges } from './insight'
 import { saveBlob } from './report'
 import { runTransfer } from './transferPlan'
 import type { Asset, AuditEntry, Backend, BlastFeature, ConnectionInfo, Env, LeakHit, Person } from './types'
@@ -91,6 +93,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
   const [accept, setAccept] = useState(false)
   const [block, setBlock] = useState(false)
   const [locked, setLocked] = useState(false)
+  const [ownerCheck, setOwnerCheck] = useState<string | null>(null)
   const [log, setLog] = useState<ContainEntry[]>(() => store.get('occ.blastlog', []))
   const undoKey = `occ.blastundo.${demo ? 'demo' : 'live'}`
   const [undo, setUndo] = useState<Undo[]>(() => (demo ? [] : store.get(undoKey, [])))
@@ -178,7 +181,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
       const date = latestDate(r.hits)
       setPerson(p); setHits(r.hits); setAssets(all); setConns(c); setNotes(warn); setLeakDate(date)
       setSt(Object.fromEntries(all.filter(startsQuarantined).map((a) => [a.key, { paused: true }]))); setSel(new Set(all.filter((a) => a.kind === 'flow' && a.state === 'Started' && !changedSince(a, date)).map((a) => a.key)))
-      setReconnected(false); setAccept(false); setBlock(false); setLocked(false); setEmergency(false); setDry(true)
+      setReconnected(false); setAccept(false); setBlock(false); setLocked(false); setOwnerCheck(null); setEmergency(false); setDry(true)
     } catch (e) { setError(errText(e)) }
     setBusy(null)
   }
@@ -226,11 +229,18 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
 
   const handOver = async () => {
     const p = person!
-    setError(null); setBusy('Looking up the new owner…')
+    setError(null); setOwnerCheck(null); setBusy('Looking up the new owner…')
     try {
       const to = await backend.resolveUser(toEmail.trim())
       if (to.id === p.id) throw new Error('The safe owner must be a different person.')
       if (rows.some((r) => r.email === to.email.toLowerCase() && r.hits.length && worst(r.hits) === 'high')) throw new Error(`${to.email} is in this leak list too. Choose another safe owner.`)
+      if (can.breach) {
+        setBusy(`Checking that ${to.email} is safe…`)
+        let found: LeakHit[] | null = null
+        try { await backend.testBreachService!(); found = await backend.checkBreaches!(to.email) } catch (e) { setOwnerCheck(`${to.email} could not be checked for leaks: ${errText(e).slice(0, 160)}`) }
+        if (found?.length && worst(found) === 'high') throw new Error(`Stopped. ${to.email} has an urgent leak too (${found.filter((h) => judge(h).level === 'high').map((h) => h.source).join(', ')}). Nothing was moved. Choose another safe owner.`)
+        if (found) setOwnerCheck(found.length && worst(found) === 'check' ? `${to.email} is in an older breach with passwords. Ask them to change their password first.` : `${to.email} has no urgent leak that we know of.`)
+      }
       const out = await runTransfer({
         backend, items: chosen, to, opts: { mode: 'replace', removeOldOwner: true }, dry, prepare: true, batch: `blast ${new Date().toISOString()}`,
         hooks: { status: (key, s, err, note) => { if (s === 'failed') mark(key, { err: [err, note].filter(Boolean).join(' ').slice(0, 300) }) }, message: (m) => setBusy(m.split('\n')[0]!) },
@@ -312,8 +322,9 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
         <p className="bm-note">{chosen.length} item(s) ticked in the list. Running flows are ticked for you.</p>
         <div className="row"><input aria-label="Safe owner email" type="email" placeholder="safe.owner@company.com" value={toEmail} disabled={!!busy} onChange={(e) => setToEmail(e.target.value)} style={{ flex: 1, minWidth: 200 }} />
           <button className="btn primary" disabled={!!busy || !chosen.length || !toEmail.includes('@')} onClick={handOver}>{dry ? 'Test hand over' : `Hand over ${chosen.length}`}</button></div>
+        {ownerCheck && <p className="bm-note" role="status"><b>New owner check:</b> {ownerCheck}</p>}
         {handed.length > 0 && <label className="row bm-check"><input type="checkbox" checked={reconnected} onChange={(e) => setReconnected(e.target.checked)} /> The new owner opened the {handed.length} moved item(s) and signed in to their connections</label>}
-        <p className="bm-note">A new owner is not enough: a moved flow keeps using the old person's connections until the new owner signs in to their own.</p>
+        <p className="bm-note">A new owner is not enough: a moved flow keeps using the old person's connections until the new owner signs in to their own.{can.breach && ' The new owner is checked for leaks first, so you do not hand the keys to another stolen login.'}</p>
       </>),
     lock: (
       <>
@@ -354,9 +365,12 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
             <div className="bm-side">{r.hits.length > 0 && <><span className={`pill ${LEVEL[worst(r.hits)].pill}`}>{LEVEL[worst(r.hits)].text}</span><button className="btn sm" disabled={!!busy || !envs.length} onClick={() => openPerson(r)}>Show blast map</button></>}</div></div>))}</div>}
       </section>
 
+      <FireDrill backend={backend} demo={demo} envs={envs} text={text} busy={busy} setBusy={setBusy} canConns={!!can.connections} />
+
       {person && (<>
         <section className="card">
           <div className="row"><div><h2>What runs on {person.name}</h2><div className="bm-note">{person.email} · {hits.length} breach(es)</div></div><div className="spacer" />
+            <button className="btn sm" disabled={!!busy} onClick={() => { saveBlob('manager-brief.html', briefHtml({ person, hits, leakDate, assets, st, locked, blocked: undo.some((u) => u.kind === 'block' && u.person.id === person.id), reconnected, notes: notes.length, demo }), 'text/html'); flash('Manager brief downloaded') }}>Download manager brief</button>
             <label className="bm-note">Leak date <input type="date" value={leakDate} disabled={!!busy} onChange={(e) => setLeakDate(e.target.value)} /></label></div>
           <div className="bm-facts"><div><b>{risky.length}</b> running flows may stop if you lock now</div><div className={suspicious.length ? 'bad' : ''}><b>{suspicious.length}</b> items changed after the leak</div><div><b>{assets.filter((a) => a.kind === 'agent').length}</b> AI agents</div><div><b>{can.connections ? conns.length : '?'}</b> connections{conns.length > 0 && <span className="bm-note"> ({connectorCounts(conns).slice(0, 3).map(([n, c]) => `${n} ${c}`).join(', ')})</span>}</div></div>
           {assets.length ? <BlastChart person={person} assets={assets} st={st} leakDate={leakDate} locked={locked} /> : <div className="empty">This person owns nothing in the scanned environments. You can still lock the login.</div>}
@@ -392,7 +406,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
               <td>{a.kind === 'agent' ? agentLabel(a) : a.kind}</td><td>{a.envName}</td><td>{ago(a.modifiedTime)}{changedSince(a, leakDate) && <div><span className="pill bad">after the leak</span></div>}</td>
               <td>{aws ? 'handle in AWS' : s.paused && s.handed ? `handed over, ${a.kind === 'agent' ? 'quarantined' : 'paused'}` : s.paused ? (a.kind === 'agent' ? 'quarantined' : 'paused') : s.handed ? 'handed over' : s.unconfirmed ? 'not confirmed' : a.state}</td></tr>) })}</tbody></table></section>
 
-        <Evidence key={person.id} person={person} hits={hits} leakDate={leakDate} demo={demo} log={log} flash={flash} />
+        <Evidence key={person.id} person={person} assets={assets} hits={hits} leakDate={leakDate} demo={demo} log={log} flash={flash} />
       </>)}
 
       {(undo.length > 0 || log.length > 0) && <section className="card">
@@ -407,20 +421,21 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
 }
 
 /** Evidence for a police report, from the company's own sign-in logs. */
-function Evidence({ person, hits, leakDate, demo, log, flash }: { person: Person; hits: LeakHit[]; leakDate: string; demo: boolean; log: ContainEntry[]; flash: (m: string) => void }) {
+function Evidence({ person, assets, hits, leakDate, demo, log, flash }: { person: Person; assets: Asset[]; hits: LeakHit[]; leakDate: string; demo: boolean; log: ContainEntry[]; flash: (m: string) => void }) {
   const [file, setFile] = useState<{ name: string; hash: string; rows: SignIn[] } | null>(null)
   const [pick, setPick] = useState<Set<string>>(new Set())
   const [f, setF] = useState({ company: '', contact: '', what: '' })
   const [error, setError] = useState<string | null>(null)
   const res = useMemo(() => (file ? groupIps(file.rows, person.email, leakDate || '0000') : null), [file, person, leakDate])
   useEffect(() => { setPick(new Set(res?.groups.filter((g) => g.suspect).map((g) => g.ip))) }, [res])
+  const changes = useMemo(() => thiefChanges(assets, res?.groups.filter((g) => pick.has(g.ip)).flatMap((g) => g.rows) ?? []), [assets, res, pick])
   const load = async (x: File | undefined) => {
     if (!x) return
     setError(null); setFile(null)
     try { const buf = await x.arrayBuffer(); setFile({ name: x.name, hash: await sha256(buf), rows: parseSignIns(new TextDecoder().decode(buf)) }) } catch (e) { setError(errText(e)) }
   }
   const save = () => {
-    const html = evidenceHtml({ ...f, person: person.email, leak: [...new Set(hits.map((h) => h.source))].join(', '), leakDate, file: file!.name, hash: file!.hash, groups: res!.groups.filter((g) => pick.has(g.ip)), demo, actions: log.filter((l) => l.person === person.email && !l.dryRun && l.demo === demo) })
+    const html = evidenceHtml({ ...f, person: person.email, leak: [...new Set(hits.map((h) => h.source))].join(', '), leakDate, file: file!.name, hash: file!.hash, groups: res!.groups.filter((g) => pick.has(g.ip)), demo, changes: changes.map((c) => ({ at: c.at, name: c.asset.name, kind: c.asset.kind, env: c.asset.envName, ip: c.signIn.ip, signIn: c.signIn.at, minutes: c.minutes })), actions: log.filter((l) => l.person === person.email && !l.dryRun && l.demo === demo) })
     saveBlob('police-evidence-pack.html', html, 'text/html'); flash('Evidence pack downloaded')
   }
   return (
@@ -430,12 +445,17 @@ function Evidence({ person, hits, leakDate, demo, log, flash }: { person: Person
       <p className="bm-note">An IP address shows a network, often a VPN. It does not show who or where the person is. The police can ask the network owner. Do not contact, track or hack back.</p>
       <ol className="bm-note"><li>Open <a href="https://entra.microsoft.com" target="_blank" rel="noreferrer">Microsoft Entra admin center</a>, go to Sign-in logs, filter on {person.email} and the last month. Microsoft deletes them after 30 days at most (7 days on the free plan), so do this today.</li><li>Choose Download, CSV. Keep that file unchanged.</li><li>Open it here. The file stays in this browser.</li></ol>
       <input type="file" accept=".csv,text/csv" aria-label="Sign-in log CSV" onChange={(e) => void load(e.target.files?.[0])} />
+      {demo && <button className="btn sm" onClick={() => void load(new File([sampleSignIns(person, assets, leakDate)], 'sample-sign-ins.csv'))}>Use sample log</button>}
       {error && <div className="banner bm-err" role="alert">{error}</div>}
       {res && (<>
         <p><b>{res.groups.length} address(es) used {leakDate ? `since ${leakDate}` : 'in this file'}.</b> {res.total === 0 ? `This file has no sign-ins for ${person.email}.` : res.baseline ? `Compared with ${res.baseline} earlier sign-in(s).` : 'There are no earlier sign-ins to compare with, so nothing is ticked for you.'} Ask the person before you tick an address as unknown.</p>
         <div className="col">{res.groups.slice(0, 100).map((g) => (
           <div key={g.ip} className="item"><input type="checkbox" aria-label={`${g.ip} is not ours`} checked={pick.has(g.ip)} onChange={() => setPick((p) => { const n = new Set(p); n.has(g.ip) ? n.delete(g.ip) : n.add(g.ip); return n })} />
             <div><div className="name">{g.ip} · {g.locations.join(' / ')}</div><div className="bm-note">{g.reason} {g.ok} worked, {g.failed} failed. {new Date(g.first).toLocaleString()} to {new Date(g.last).toLocaleString()}. <a href={`https://rdap.org/ip/${encodeURIComponent(g.ip)}`} target="_blank" rel="noreferrer">Network owner</a></div></div></div>))}</div>
+        <h3>Thief timeline</h3>
+        {!pick.size ? <p className="bm-note">Tick an unknown address to see what changed right after it signed in.</p> : changes.length ? <><p><b>{changes.length} item(s) changed within 2 hours after an unknown sign-in.</b> Check these first.</p>
+          <ol className="bm-time">{changes.slice(0, 50).map((c) => <li key={c.asset.key}><div className="bm-note">{new Date(c.signIn.at).toLocaleString()}: sign-in from {c.signIn.ip} ({c.signIn.location})</div><div><b>{c.minutes} min later:</b> {c.asset.kind} <a href={portalUrl(c.asset)} target="_blank" rel="noreferrer">{c.asset.name}</a> changed in {c.asset.envName}</div></li>)}</ol></> : <p>No item has its last change within 2 hours after the ticked sign-ins.</p>}
+        <p className="bm-note">The timing is a lead, not proof. Only the last change of each item is known, so a later edit can hide an earlier one.</p>
         <div className="bm-form"><label>Company<input value={f.company} onChange={(e) => setF({ ...f, company: e.target.value })} /></label><label>Contact person and phone<input value={f.contact} onChange={(e) => setF({ ...f, contact: e.target.value })} /></label>
           <label className="wide">What happened, and what was lost<textarea rows={3} value={f.what} onChange={(e) => setF({ ...f, what: e.target.value })} /></label></div>
         <button className="btn primary" disabled={!pick.size} onClick={save}>Download evidence pack ({pick.size} address{pick.size === 1 ? '' : 'es'})</button>

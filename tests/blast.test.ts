@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { briefHtml, drillRow, drillTrend, rankDrill, rememberDrill, thiefChanges } from '../src/insight'
 import { test } from 'node:test'
 import { agentLabel, atRisk, changedSince, isClassic, judge, startsQuarantined, lockGate, parseLeaks, leaksToText } from '../src/blast'
 import { checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
@@ -83,4 +84,30 @@ test('evidence: only the person, only new countries are suggested, output is esc
   const html = evidenceHtml({ company: '<b>', contact: '', person: 'a@x.com', leak: '', leakDate: '', file: 'f', hash: 'h', groups: g.groups, actions: [], what: '', demo: false })
   assert.doesNotMatch(html, /<script>|<td><b>/)
   assert.throws(() => parseSignIns('a,b\n1,2'), /Missing column/)
+})
+
+test('fire drill ranks by running flows and never hides a failed check', () => {
+  const p = (n: string): any => ({ id: n, name: n, email: `${n}@X.com` }), flow = (name: string, state = 'Started'): any => ({ key: name, name, kind: 'flow', state })
+  const a = drillRow(p('a'), [flow('f1', 'Stopped')], 9, false), b = drillRow(p('b'), [flow('f2'), flow('f3')], null, false), bad = { ...drillRow(p('c'), [], null, true), error: 'HTTP 403' }
+  assert.deepEqual(rankDrill([bad, a, b]).map((r) => r.name), ['b', 'a', 'c'])
+  const mem = rememberDrill({}, [a, b, bad], '2026-12-01T00:00:00Z')
+  assert.deepEqual(Object.keys(mem).sort(), ['a@x.com', 'b@x.com'])
+  assert.match(drillTrend(drillRow(p('b'), [flow('f2')], null, false), mem), /^1 fewer than/); assert.equal(drillTrend(bad, mem), '')
+})
+
+test('thief timeline: only successful sign-ins, only shortly before a change', () => {
+  const s = (at: string, ok = true): any => ({ at, ok, ip: '1.1.1.1', location: 'x' }), item = (key: string, modifiedTime?: string): any => ({ key, name: key, kind: 'flow', modifiedTime })
+  const signs = [s('2026-12-01T10:00:00.000Z'), s('2026-12-01T10:30:00.000Z'), s('2026-12-01T20:00:00.000Z', false)]
+  const r = thiefChanges([item('hit', '2026-12-01T10:45:00Z'), item('before', '2026-12-01T09:59:00Z'), item('late', '2026-12-01T12:31:00Z'), item('failed', '2026-12-01T20:05:00Z'), item('none')], signs)
+  assert.deepEqual(r.map((x) => [x.asset.key, x.minutes]), [['hit', 15]])
+})
+
+test('manager brief is escaped and does not overclaim', () => {
+  const person: any = { id: '1', name: '<b>A</b>', email: 'a@x.com' }, flow: any = { key: 'f', name: '<script>x</script>', kind: 'flow', state: 'Started', envName: 'E' }
+  const base = { person, hits: [], leakDate: '', assets: [flow], st: {}, locked: false, blocked: false, reconnected: false, notes: 0, demo: false }
+  const h = briefHtml(base)
+  assert.ok(!h.includes('<script>') && !h.includes('<b>A</b>')); assert.match(h, /does not prove that someone used it/); assert.match(h, /Nothing has been changed yet/); assert.match(h, /leak date is not known/)
+  const moved = { ...base, st: { f: { handed: true } }, locked: true }
+  assert.match(briefHtml(moved), /still use the old connections/); assert.ok(!/No running process/.test(briefHtml(moved)))
+  assert.match(briefHtml({ ...moved, reconnected: true }), /No running process/)
 })

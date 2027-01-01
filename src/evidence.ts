@@ -68,8 +68,8 @@ export async function sha256(data: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(await crypto.subtle.digest('SHA-256', data))].map((b) => b.toString(16).padStart(2, '0')).join('')
 }
 
-const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-export interface PackInput { company: string; contact: string; person: string; leak: string; leakDate: string; file: string; hash: string; groups: IpGroup[]; actions: { at: string; action: string; target: string; status: string }[]; what: string; demo: boolean }
+export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+export interface PackInput { company: string; contact: string; person: string; leak: string; leakDate: string; file: string; hash: string; groups: IpGroup[]; actions: { at: string; action: string; target: string; status: string }[]; what: string; demo: boolean; changes?: { at: string; name: string; kind: string; env: string; ip: string; signIn: string; minutes: number }[] }
 export function evidenceHtml(p: PackInput): string {
   const rows = p.groups.flatMap((g) => g.rows).sort((a, b) => a.at.localeCompare(b.at))
   const table = (head: string[], body: string[][]) => `<table><tr>${head.map((x) => `<th>${esc(x)}</th>`).join('')}</tr>${body.map((r) => `<tr>${r.map((x) => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</table>`
@@ -82,6 +82,7 @@ ${table(['Item', 'Detail'], [['Company', p.company || 'NOT FILLED IN'], ['Contac
 ${p.groups.length ? table(['IP address', 'Approximate location', 'First seen', 'Last seen', 'Worked', 'Failed', 'Why listed'], p.groups.map((g) => [g.ip, g.locations.join(' / '), g.first, g.last, String(g.ok), String(g.failed), g.reason])) : '<p>None selected.</p>'}
 <h2>Sign-in timeline from those addresses</h2>
 ${rows.length ? table(['Time', 'IP address', 'Location', 'Application', 'Result', 'Device', 'Request ID'], rows.map((r) => [r.at, r.ip, r.location, r.app, r.status, r.agent, r.requestId])) : '<p>None.</p>'}
+${p.changes?.length ? `<h2>Items changed within 2 hours after those sign-ins</h2><p>The timing is a lead, not proof. Only the last change of each item is known.</p>${table(['Changed', 'Item', 'Type', 'Environment', 'Sign-in before it', 'IP address', 'Minutes between'], p.changes.map((c) => [c.at, c.name, c.kind, c.env, c.signIn, c.ip, String(c.minutes)]))}` : ''}
 <h2>Actions the company took</h2>
 ${p.actions.length ? table(['Time', 'Action', 'Target', 'Result'], p.actions.map((a) => [a.at, a.action, a.target, a.status])) : '<p>None recorded.</p>'}
 <h2>Source file</h2>${table(['File', 'SHA-256'], [[p.file, p.hash]])}

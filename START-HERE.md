@@ -48,4 +48,4 @@ No app registration, no Dataverse tables, no security roles, no Azure or AWS res
 ## Remove it
 Delete the app in make.powerapps.com → Apps. Delete the flow and the solution under Solutions. Delete connections you no longer need.
 
-More detail and limits: `README.md`, section v1.12.0.
+More detail and limits: `README.md`, sections v1.12.0 and v1.13.0.

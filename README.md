@@ -269,3 +269,11 @@ The alert flow also uses Office 365 Users, Office 365 Outlook, Microsoft Teams a
 - **Not yet tested in a live tenant**: the connector calls, agent quarantine and the import of the flow. Try one test account first and read 🩺 Diagnostics.
 
 `npm test` checks the leak parser, lock guard, alert flow structure and evidence pack.
+
+## v1.13.0 - Blast Map: fire drill, thief timeline, safe new owner, manager brief
+- **Fire drill**: pretend up to 10 logins leak today and rank people by the running flows that may stop. Reads only. The next drill shows if it got better.
+- **Thief timeline**: joins the Entra sign-in log with your apps, flows and agents and lists what changed within 2 hours after an unknown sign-in. Also goes into the police pack. Only the last change of each item is known; timing is a lead, not proof.
+- **Safe new owner**: before a hand over (also in dry run) the new owner is checked for leaks. An urgent leak stops the hand over. This sends the new owner's address to Have I Been Pwned.
+- **Manager brief**: one plain page with what happened, what could stop, what was done and what is unknown. Made in the browser, no AI and no credits.
+
+No new connector is needed. In Demo mode press *Use sample log* to see the timeline.
