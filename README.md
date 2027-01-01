@@ -343,3 +343,21 @@ Tests: `npm test`, and `pwsh tests/mcp.test.ps1` for the MCP script.
 - `-ReplaceAlertFlow` replaces an alert flow that is already installed, so the old solution need not be deleted by hand.
 - The list names staff: use a private site and share the agent only with security people.
 - Not tested in a real tenant. The topic was checked against Microsoft's published topic schema, the flows with a simulator.
+
+## v1.19.0 - Dashboard: staff, dark web, fakes, and Azure, AWS and AI breaches
+A third tab, **Dashboard**, shows what the alert flow saved in the SharePoint list "Blast Map Results" (30 days): breached people, own and supplier sites, dark web findings, fake websites and social accounts, brand mentions. "Open in Blast Map" fills in the person.
+It also shows, for **Azure and Microsoft**, **AWS** and **AI**:
+- known holes: the CISA list of holes that attackers use (last 180 days, with the official action) and the US vulnerability database NVD (last 30 days, with score);
+- breach news of the last 7 days from Google News;
+- general advice by fixed rules, not AI.
+And for everybody: the biggest services newly listed at Have I Been Pwned (90 days) and the newest names on ransomware leak sites. Leak sites do not say which cloud a company used.
+
+Everything is refreshed in every run of the flow, four times a day. No Copilot Credits.
+
+### Connect it
+1. Deploy with `-ResultsSite "https://company.sharepoint.com/sites/Security" -ReplaceAlertFlow`.
+2. Turn on **Blast Map - Breach watch** and run it once. It makes the list.
+3. Run the same command again **without** `-ReplaceAlertFlow`. This connects the list, because a list can only be connected after it exists.
+
+Everybody who opens the Dashboard needs their own read access to the SharePoint list.
+Checked with the real answers of CISA, NVD and Google News. Not tested: the SharePoint connection in a real tenant.

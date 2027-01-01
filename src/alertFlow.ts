@@ -97,6 +97,64 @@ const sharepoint = (site: string, method: 'GET' | 'POST', uri: string, body?: st
 const sendMail = (to: string, subject: string, body: string, runAfter: A = {}, importance = 'High') =>
   call('mail', 'SendEmailV2', { 'emailMessage/To': to, 'emailMessage/Subject': subject, 'emailMessage/Body': body, 'emailMessage/Importance': importance }, runAfter)
 
+// ---------- Azure, AWS and AI: news and known holes, a fresh list in every run ----------
+/** One pattern per word. " entra" keeps its space: without it "central" would match. */
+export const TOPICS = [
+  { kind: 'azure', name: 'Azure and Microsoft', news: '("Azure" OR "Microsoft 365" OR "Entra ID") (breach OR leaked OR hacked OR vulnerability)', nvd: ['Azure'], words: ['azure', ' entra ', 'microsoft 365', 'exchange server', 'sharepoint', 'power platform', 'copilot studio'] },
+  { kind: 'aws', name: 'AWS', news: '("AWS" OR "Amazon S3" OR "Amazon Web Services") (breach OR leaked OR hacked OR vulnerability)', nvd: ['AWS', 'Amazon'], words: ['amazon', ' aws '] },
+  { kind: 'ai', name: 'AI', news: '("ChatGPT" OR "OpenAI" OR "Copilot" OR "AI agent" OR "LLM") (breach OR leaked OR hacked OR vulnerability OR "prompt injection")', nvd: ['LLM', 'Copilot', 'OpenAI'], words: ['langflow', 'litellm', 'ollama', 'langchain', 'openai', 'copilot', ' llm', 'n8n', 'comfyui', 'ai platform', 'ai agent', 'artificial intelligence', 'machine learning', 'model context protocol'] },
+]
+const NEWS_WORDS = ['breach', 'leak', 'hack', 'vulnerab', 'stolen', 'steal', 'exploit', 'attack', 'expos', 'injection', 'malware', 'flaw', 'ransom', 'phish']
+/** GitHub copy that CISA keeps itself. */
+const KEV = 'https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json'
+function cloudNews(): A {
+  const any = { Succeeded: 1, Failed: 1, TimedOut: 1, Skipped: 1 }, after = (x: string): A => ({ [x]: Object.keys(any) })
+  const list = (x: string) => `coalesce(${x}, createArray())`, NL = `decodeUriComponent('%0A')`, missed = (Problem: string): A => append('CloudProblems', { Problem })
+  /** Short, on one line, and without the sign that separates the columns. */
+  const t = (x: string, n: number) => { const c = `replace(replace(replace(string(coalesce(${x}, '')), '|', '/'), decodeUriComponent('%0D'), ' '), ${NL}, ' ')`; return `take(${c}, min(length(${c}), ${n}))` }
+  const good = (n: string, field?: string): A => ({ and: [{ equals: [`@actions('${n}')?['status']`, 'Succeeded'] }, ...(field ? [{ contains: [`@string(body('${n}'))`, `"${field}"`] }] : [])] })
+  const a: A = {
+    Ask_known_attacked: { type: 'Http', runAfter: {}, inputs: { method: 'GET', uri: KEV } },
+    Known_attacked_read: when(good('Ask_known_attacked', 'cveID'), {
+      // GitHub answers as plain text. Half a year, newest first.
+      Attacked_recent: filter(`@${list(`json(string(body('Ask_known_attacked')))?['vulnerabilities']`)}`, `@greaterOrEquals(ticks(coalesce(item()?['dateAdded'], '2000-01-01')), ticks(addDays(utcNow(), -180)))`),
+    }, { Known_attacked_missed: missed('CISA list of holes used by attackers') }, after('Ask_known_attacked')),
+  }
+  let last = 'Known_attacked_read'
+  for (const k of TOPICS) {
+    const id = k.kind, kevText = `toLower(concat(' ', item()?['vendorProject'], ' ', item()?['product'], ' ', item()?['vulnerabilityName'], ' ', item()?['shortDescription'], ' '))`
+    a[`News_${id}`] = call('rss', 'ListFeedItems', { feedUrl: `https://news.google.com/rss/search?q=${encodeURIComponent(`${k.news} when:7d`)}&hl=en-US&gl=US&ceid=US:en` }, after(last))
+    a[`News_${id}_read`] = when(good(`News_${id}`), {
+      // The search also returns general news, so the headline itself must be about security.
+      [`News_${id}_about`]: filter(`@${list(`body('News_${id}')`)}`, `@or(${NEWS_WORDS.map((w) => `contains(toLower(coalesce(item()?['title'], '')), '${w}')`).join(', ')})`),
+      [`News_${id}_lines`]: { type: 'Select', runAfter: ok(`News_${id}_about`), inputs: { from: `@take(body('News_${id}_about'), 10)`, select: `- news | @{formatDateTime(coalesce(item()?['publishDate'], utcNow()), 'yyyy-MM-dd')} | @{${t(`item()?['title']`, 200)}} |  |  | @{${t(`item()?['primaryLink']`, 1500)}}` } },
+    }, { [`News_${id}_missed`]: missed(`${k.name} news`) }, after(`News_${id}`))
+    last = `News_${id}_read`
+    k.nvd.forEach((w, i) => {
+      const n = `Holes_${id}_${i + 1}`, metric = (m: string) => `first(${list(`item()?['cve']?['metrics']?['${m}']`)})?['cvssData']?['baseScore']`
+      a[n] = { type: 'Http', runAfter: after(last), inputs: { method: 'GET', uri: `https://services.nvd.nist.gov/rest/json/cves/2.0?keywordSearch=${encodeURIComponent(w)}&keywordExactMatch&noRejected&resultsPerPage=200&pubStartDate=@{formatDateTime(addDays(utcNow(), -30), 'yyyy-MM-dd')}T00:00:00.000&pubEndDate=@{formatDateTime(utcNow(), 'yyyy-MM-dd')}T23:59:59.000` } }
+      // Without a key the database allows 5 questions in 30 seconds.
+      a[`${n}_wait`] = { type: 'Wait', runAfter: after(n), inputs: { interval: { count: 7, unit: 'Second' } } }
+      a[`${n}_read`] = when(good(n, 'vulnerabilities'), {
+        // "LLM" and "OpenAI" also find Linux kernel notes and OpenAirInterface.
+        [`${n}_about`]: filter(`@${list(`body('${n}')?['vulnerabilities']`)}`, `@not(or(contains(toLower(string(item()?['cve']?['descriptions'])), 'in the linux kernel'), contains(toLower(string(item()?['cve']?['descriptions'])), 'openairinterface')))`),
+        [`${n}_list`]: { type: 'Select', runAfter: ok(`${n}_about`), inputs: { from: `@body('${n}_about')`, select: { Score: `@coalesce(${metric('cvssMetricV31')}, ${metric('cvssMetricV40')}, 0)`, Line: `- vuln | @{coalesce(${metric('cvssMetricV31')}, ${metric('cvssMetricV40')}, 0)} | @{item()?['cve']?['id']} | @{${t(`first(${list(`item()?['cve']?['descriptions']`)})?['value']`, 400)}} |  | ` } } },
+      }, { [`${n}_missed`]: missed(`${k.name} holes (${w}) in the NVD database`) }, after(`${n}_wait`))
+      last = `${n}_read`
+    })
+    a[`Attacked_${id}`] = filter(`@${list(`body('Attacked_recent')`)}`, `@or(${k.words.map((w) => `contains(${kevText}, '${w}')`).join(', ')})`, after(last))
+    a[`Attacked_${id}_lines`] = { type: 'Select', runAfter: ok(`Attacked_${id}`), inputs: { from: `@take(reverse(sort(body('Attacked_${id}'), 'dateAdded')), 12)`, select: `- kev | @{item()?['dateAdded']} | @{item()?['cveID']} @{${t(`item()?['product']`, 80)}}: @{${t(`item()?['vulnerabilityName']`, 160)}} | @{${t(`item()?['shortDescription']`, 500)}} | @{${t(`item()?['requiredAction']`, 500)}} | ` } }
+    const holes = k.nvd.map((_, i) => list(`body('Holes_${id}_${i + 1}_list')`))
+    a[`Top_${id}`] = { type: 'Select', runAfter: after(`Attacked_${id}_lines`), inputs: { from: `@take(reverse(sort(${holes.length > 1 ? `union(${holes.join(', ')})` : holes[0]}, 'Score')), 15)`, select: `@item()?['Line']` } }
+    last = `Top_${id}`
+  }
+  a.Services_read = when(good('All_breaches'), {
+    Services_recent: filter(`@body('All_breaches')`, `@greaterOrEquals(ticks(coalesce(item()?['AddedDate'], '2000-01-01')), ticks(addDays(utcNow(), -90)))`),
+    Services_lines: { type: 'Select', runAfter: ok('Services_recent'), inputs: { from: `@take(reverse(sort(body('Services_recent'), 'PwnCount')), 12)`, select: `- service | @{formatDateTime(item()?['AddedDate'], 'yyyy-MM-dd')} | @{${t(`item()?['Title']`, 100)}} | @{item()?['PwnCount']} accounts: @{${t(`join(${list(`item()?['DataClasses']`)}, ', ')`, 300)}} |  | ` } },
+  }, null, after(last))
+  return a
+}
+
 export function flowDefinition(s: AlertSettings): A {
   const brandWatch = s.brands.flatMap((brand) => [...brandFeeds(brand), ...s.extraFeeds].map((url) => ({ brand, url })))
   // Text typed by the admin must stay text: a leading @ or an @{...} would otherwise be run as an expression.
@@ -326,13 +384,17 @@ export function flowDefinition(s: AlertSettings): A {
     Site_lines: pick(`@${v('FakeSites')}`, `- Website (do not open) @{replace(item()?['Site'], '.', '[.]')}: registered @{item()?['Registered']}. @{item()?['Sign']}`, ok('Dark_lines')),
     Account_lines: pick(`@${v('Accounts')}`, `- @{item()?['Network']}: @{item()?['Link']}`, ok('Site_lines')),
     Mention_lines: pick(`@${v('Mentions')}`, `- Mention of @{item()?['Brand']}: @{item()?['Title']}`, ok('Account_lines')),
-    Problem_lines: pick(`@union(${v('Problems')}, ${v('FeedProblems')})`, `- @{item()?['Problem']}`, ok('Mention_lines')),
+    Saved_problems: compose(`@union(${v('Problems')}, ${v('FeedProblems')}, ${v('CloudProblems')}, if(equals(actions('Cloud_news')?['status'], 'Succeeded'), createArray(), createArray(json('{"Problem":"Azure, AWS and AI news (stopped with an error)"}'))))`, ok('Mention_lines')),
+    Problem_lines: pick(`@outputs('Saved_problems')`, `- @{item()?['Problem']}`, ok('Saved_problems')),
     Rows: compose([
       { Kind: 'leaks', Count: `@${total(v('People'), sites('Own_sites'), sites('Supplier_sites'))}`, Title: `@{${total(v('People'), sites('Own_sites'), sites('Supplier_sites'))}} new leak finding(s)`, Detail: `@{concat(${lines('Own_lines')}, ${NL}, ${lines('People_lines')}, ${NL}, ${lines('Supplier_lines')})}` },
       { Kind: 'darkweb', Count: `@${COUNT(v('DarkWeb'))}`, Title: `@{${COUNT(v('DarkWeb'))}} dark web finding(s). Check first that it is really your company`, Detail: `@{${lines('Dark_lines')}}` },
       { Kind: 'fakes', Count: `@${total(v('FakeSites'), v('Accounts'), v('Mentions'))}`, Title: `@{${total(v('FakeSites'), v('Accounts'), v('Mentions'))}} possible fake(s) or mention(s). They can be your own or false alarms`, Detail: `@{concat(${lines('Site_lines')}, ${NL}, ${lines('Account_lines')}, ${NL}, ${lines('Mention_lines')})}` },
+      ...TOPICS.map((k) => { const all = `union(coalesce(body('Attacked_${k.kind}_lines'), createArray()), coalesce(body('Top_${k.kind}'), createArray()), coalesce(body('News_${k.kind}_lines'), createArray()))`; return { Kind: k.kind, Count: `@${COUNT(all)}`, Title: `${k.name}: @{${COUNT(all)}} news and known holes`, Detail: `@{join(${all}, ${NL})}` } }),
+      { Kind: 'services', Count: `@${COUNT(sites('Services_lines'))}`, Title: 'Biggest newly listed breaches', Detail: `@{join(${sites('Services_lines')}, ${NL})}` },
+      ...(gangWatch.length ? [{ Kind: 'leaksites', Count: `@${COUNT(sites('Gang_lines'))}`, Title: 'Newest on ransomware leak sites', Detail: `@{join(${sites('Gang_lines')}, ${NL})}` }] : []),
       // Last, so a "check" row only exists when everything before it was saved.
-      { Kind: 'check', Count: 1, Title: `@{if(equals(add(${COUNT(v('Problems'))}, ${COUNT(v('FeedProblems'))}), 0), 'All checks finished', concat(string(add(${COUNT(v('Problems'))}, ${COUNT(v('FeedProblems'))})), ' part(s) could NOT be checked'))}`, Detail: `@{${lines('Problem_lines')}}` },
+      { Kind: 'check', Count: 1, Title: `@{if(equals(${COUNT(`outputs('Saved_problems')`)}, 0), 'All checks finished', concat(string(${COUNT(`outputs('Saved_problems')`)}), ' part(s) could NOT be checked'))}`, Detail: `@{${lines('Problem_lines')}}` },
     ], ok('Problem_lines')),
     Each_row: each(`@outputs('Rows')`, {
       Row_has_content: when({ greater: [`@items('Each_row')?['Count']`, 0] }, {
@@ -359,10 +421,16 @@ export function flowDefinition(s: AlertSettings): A {
     Init_site_sign: variable('SiteSign', 'string', '', ok('Init_site_text')),
     Init_dark_web: variable('DarkWeb', 'array', [], ok('Init_site_sign')),
     Init_accounts: variable('Accounts', 'array', [], ok('Init_dark_web')),
-    Watch: { type: 'Scope', runAfter: ok('Init_accounts'), actions: watch },
+    ...(s.resultsSite ? { Init_cloud_problems: variable('CloudProblems', 'array', [], ok('Init_accounts')) } : {}),
+    Watch: { type: 'Scope', runAfter: ok(s.resultsSite ? 'Init_cloud_problems' : 'Init_accounts'), actions: watch },
     Anything_to_report: when({ or: [...any, weekly] }, report, null, ok('Watch')),
     ...(s.resultsSite ? {
-      Save_results: { type: 'Scope', runAfter: ok('Watch'), actions: saveResults },
+      Cloud_news: { type: 'Scope', runAfter: ok('Watch'), actions: { ...cloudNews(), ...(gangWatch.length ? {
+        Gangs_read: when({ and: [{ equals: [`@actions('Ask_gang_tracker')?['status']`, 'Succeeded'] }, { contains: [`@string(body('Ask_gang_tracker'))`, '"discovered"'] }] }, {
+          Gang_lines: { type: 'Select', runAfter: {}, inputs: { from: `@take(reverse(sort(body('Ask_gang_tracker'), 'discovered')), 12)`, select: `- leaksite | @{first(split(string(coalesce(item()?['discovered'], '-')), ' '))} | @{replace(string(coalesce(item()?['victim'], '?')), '|', '/')} | Claimed by the gang "@{replace(string(coalesce(item()?['group'], '?')), '|', '/')}" |  | ` } },
+        }, null, { Services_read: ['Succeeded', 'Failed', 'Skipped', 'TimedOut'] }),
+      } : {}) } },
+      Save_results: { type: 'Scope', runAfter: { Cloud_news: ['Succeeded', 'Failed', 'TimedOut'] }, actions: saveResults },
       Save_failed: sendMail(`@{join(${S('alertTo')}, ';')}`, 'Breach watch: results were not saved', `<p>The checks ran, but the SharePoint list "${LIST_NAME}" could not be written, so the list and the Teams agent are out of date. Check the SharePoint connection and its rights on the site.</p>`, { Save_results: ['Failed', 'TimedOut'] }, 'Normal'),
     } : {}),
     Alert_failed: sendMail(`@{join(${S('alertTo')}, ';')}`, 'Breach watch did NOT finish', `<p>The breach watch stopped with an error, so this period was <b>not</b> fully checked. Open the flow run in Power Automate to see the failed step. After the fix, set hoursToLookBack in the Settings step to cover the gap, run the flow once, then set it back to 6.</p>`, { Watch: ['Failed', 'TimedOut'] }),

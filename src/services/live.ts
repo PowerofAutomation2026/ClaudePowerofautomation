@@ -17,6 +17,7 @@ import { domainHits } from '../domain'
 import { readFacts } from '../trace'
 import { log } from '../oplog'
 import { getClient } from '@microsoft/power-apps/data'
+import { FINDING_KINDS, SNAPSHOT_KINDS } from '../results'
 import { getContext } from '@microsoft/power-apps/app'
 import type { AgentCategory, Asset, Backend, ConnectionInfo, Env, LeakHit, ScanNote, SolutionGroup } from '../types'
 
@@ -383,6 +384,7 @@ function nativeKey(t: keyof typeof DV_TABLES): string | null {
   return hit?.[0] ?? null
 }
 const nativeTable = (re: RegExp): string | null => (re.test('bot') ? nativeKey('bot') : nativeKey('systemuser'))
+const resultsTable = (): string | null => Object.keys(dataSourcesInfo).find((k) => /blast.{0,7}map.{0,7}results/i.test(k)) ?? null
 let currentEnvId: string | null | undefined
 async function getCurrentEnvId(): Promise<string | null> {
   if (currentEnvId !== undefined) return currentEnvId
@@ -1016,6 +1018,18 @@ export const liveBackend: Backend = {
   },
 
   // ---------------- Blast Map ----------------
+  resultsReady: () => !!resultsTable(),
+  async readResults() {
+    const t = resultsTable()
+    if (!t) throw new Error('The list "Blast Map Results" is not connected.')
+    const read = async (kind: string, top: number) => {
+      const r: any = await sdk().retrieveMultipleRecordsAsync<any>(t, { filter: `Kind eq '${kind}'`, orderBy: ['ID desc'], top })
+      if (!r?.success) throw new Error(`${kind}: ${r?.error?.message ?? 'the SharePoint list could not be read'}`)
+      return ((r.data ?? []) as any[]).map((x) => ({ kind, title: String(x.Title ?? ''), detail: String(x.Detail ?? ''), created: String(x.Created ?? '') }))
+    }
+    // 30 days with 4 runs a day.
+    return (await Promise.all([...FINDING_KINDS.map((k) => read(k, 120)), ...SNAPSHOT_KINDS.map((k) => read(k, 1))])).flat()
+  },
   blastFeatures() {
     const on = (k: OpKey) => !!OPS[k]()
     return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), ip: on('ipLookup'), search: on('webSearch'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
@@ -1149,6 +1163,7 @@ export const liveBackend: Backend = {
       return { name: k + (optional ? ` (optional${NEEDS[k] ? ': ' + NEEDS[k] : ''})` : ''), ok: !!o, detail: o ? `${o.ds} → ${o.op}  [${o.method} ${o.path}]` : 'not found' }
     })
     rows.push({ name: 'native Dataverse tables (agents in this app\'s own environment)', ok: !!nativeTable(/^bots?$/i) && !!nativeTable(/^systemusers?$/i), detail: `bot table → data source "${nativeKey('bot') ?? 'missing'}", systemuser table → "${nativeKey('systemuser') ?? 'missing'}"; all data sources: ${Object.keys(dataSourcesInfo).join(', ')}` })
+    rows.push({ name: 'dashboard: SharePoint list "Blast Map Results" (optional)', ok: !!resultsTable(), detail: resultsTable() ?? 'not connected: deploy with -ResultsSite, run the alert flow once, then deploy again' })
     rows.push({ name: 'flow list candidates', ok: flowLists().length > 0, detail: flowLists().map((o) => `${o.ds} → ${o.op} [${o.method} ${o.path}]`).join('\n') || 'none' })
     // Real test of the live Dataverse source per environment (this is what makes brand-new agents visible immediately)
     const tested: string[] = []

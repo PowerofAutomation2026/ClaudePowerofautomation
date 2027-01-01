@@ -260,6 +260,24 @@ foreach ($tbl in @('bot','systemuser')) {
   else { Warn "Could not add Dataverse table '$tbl' (agents will be skipped): $($o.Trim())" }
 }
 
+# The list with the saved results feeds the Dashboard tab. The alert flow makes the list in its first run.
+$dashboardLater = $false
+if ($ResultsSite) {
+  Step 'Connecting the results list for the Dashboard'
+  $sp = @(Get-Connections) | Where-Object { $_.Api -eq 'shared_sharepointonline' } | Select-Object -First 1
+  if (-not $sp) { $dashboardLater = $true; Warn "Create a SharePoint connection, then run this script again: https://make.powerapps.com/environments/$EnvironmentId/connections/available?apiName=shared_sharepointonline" }
+  else {
+    $dashboardLater = $true
+    foreach ($list in @('Blast%20Map%20Results', 'Blast Map Results')) {
+      $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+      $o = (& pac code add-data-source -a shared_sharepointonline -c $sp.Id -d $ResultsSite.TrimEnd('/') -t $list 2>&1) | Out-String
+      $ErrorActionPreference = $prev
+      if (($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') -or $o -match '(?i)already') { $dashboardLater = $false; Ok 'Results list connected'; break }
+    }
+    if ($dashboardLater) { Warn "The list is not there yet or could not be read: $($o.Trim())" }
+  }
+}
+
 # ---------- 6. build + publish ----------
 Step 'Building'
 # pac sometimes generates TypeScript that does not compile (e.g. parameters named api-version). The app does not
@@ -402,6 +420,8 @@ if ($ResultsSite) {
   try { Install-AnswerFlow } catch { Warn "The answer flow step failed: $($_.Exception.Message). The app itself is published." }
   $ErrorActionPreference = $prev
 }
+
+if ($dashboardLater) { Warn 'DASHBOARD: turn on the flow "Blast Map - Breach watch", run it once, then run this same command again without -ReplaceAlertFlow. That connects the Dashboard tab.' }
 
 # ---------- 8. MCP connector for Copilot Studio (optional, never stops the deployment) ----------
 function Install-Mcp {

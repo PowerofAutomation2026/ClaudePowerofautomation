@@ -11,6 +11,7 @@ import { briefHtml, drillRow, drillTrend, rankDrill, rememberDrill, thiefChanges
 import { test } from 'node:test'
 import { agentLabel, atRisk, changedSince, isClassic, judge, startsQuarantined, lockGate, parseLeaks, leaksToText } from '../src/blast'
 import { readFileSync } from 'node:fs'
+import { advice, buildDash, safeLink } from '../src/results'
 import { ANSWER_ID, answerDefinition, answerFiles, checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
 import type { AlertSettings } from '../src/alertFlow'
 import { evidenceHtml, groupIps, parseSignIns } from '../src/evidence'
@@ -64,7 +65,7 @@ for (const askToLock of [false, true]) test(`flow: every reference resolves and 
   walk(def.actions)
   for (const e of exprs) {
     for (const m of e.matchAll(/(?:outputs|body|items|actions)\('([^']+)'\)/g)) assert.ok(names.has(m[1]!), `${m[1]} in ${e}`)
-    for (const m of e.matchAll(/variables\('([^']+)'\)/g)) assert.ok(['People', 'Mentions', 'Problems', 'FeedProblems', 'FakeSites', 'SiteDate', 'SiteText', 'SiteSign', 'DarkWeb', 'Accounts'].includes(m[1]!))
+    for (const m of e.matchAll(/variables\('([^']+)'\)/g)) assert.ok(['People', 'Mentions', 'Problems', 'FeedProblems', 'FakeSites', 'SiteDate', 'SiteText', 'SiteSign', 'DarkWeb', 'Accounts', 'CloudProblems'].includes(m[1]!))
     const code = e.replace(/'(?:[^']|'')*'/g, "''"); let d = 0
     for (const c of code) { if (c === '(') d++; if (c === ')') d--; assert.ok(d >= 0, e) }
     if (code.includes('@')) assert.equal(d, 0, e)
@@ -187,6 +188,8 @@ const world = (over: Record<string, Answer | ((p: any) => Answer)> = {}) => (op:
   if (op === 'StartAndWaitForAnApproval') return { body: { outcome: 'Approve' } }
   if (['SendEmailV2', 'PostMessageToConversation', 'UpdateUser', 'RefreshTokens'].includes(op)) return { body: {} }
   if (op === 'GET') {
+    if (p.includes('cisagov')) return { body: JSON.stringify({ vulnerabilities: [kev('CVE-2026-2', 'N-able', 'N-central', '2026-12-20'), kev('CVE-2026-1', 'Microsoft', 'Azure APIM', '2026-12-04'), kev('CVE-2026-3', 'BerriAI', 'LiteLLM', '2026-11-18'), kev('CVE-2020-9', 'Microsoft', 'Azure Old', '2022-01-01')] }) }
+    if (p.includes('nvd.nist.gov')) return { body: { vulnerabilities: p.includes('=Azure') ? [nvd('CVE-2026-1', 9.8), nvd('CVE-2026-7', 5), { cve: { id: 'CVE-2026-66', descriptions: [{ value: 'In the Linux kernel, x' }] } }, { cve: { id: 'CVE-2026-8', descriptions: [], metrics: {} } }] : [] } }
     if (p.includes('dns.google')) return { body: p.includes('name=contoso.net&') || p.includes('name=contoso.org&') ? { Status: 0, Answer: [{ type: 2 }] } : { Status: 3 } }
     if (p.includes('/domain/contoso.net')) return { body: b64({ events: [{ eventAction: 'last changed', eventDate: '2026-12-29T01:00:00Z' }, { eventAction: 'registration', eventDate: '2026-12-29T09:00:00Z' }] }) }
     if (p.includes('/domain/contoso.org')) return { body: b64({ events: [{ eventAction: 'registration', eventDate: '2011-01-01T09:00:00Z' }] }) }
@@ -196,6 +199,8 @@ const world = (over: Record<string, Answer | ((p: any) => Answer)> = {}) => (op:
   }
   throw new Error(`no pretend answer for ${op} ${p}`)
 }
+const kev = (cveID: string, vendorProject: string, product: string, dateAdded: string) => ({ cveID, vendorProject, product, vulnerabilityName: `${product} hole`, dateAdded, shortDescription: 'Bad | thing\nhappens', requiredAction: 'Update it' })
+const nvd = (id: string, baseScore: number) => ({ cve: { id, descriptions: [{ lang: 'en', value: `About ${id}` }], metrics: { cvssMetricV31: [{ cvssData: { baseScore } }] } } })
 const ops = (r: ReturnType<typeof simulate>, op: string) => r.sent.filter((x) => x.op === op).map((x) => x.params)
 
 test('flow run: every kind of finding arrives in one alert', () => {
@@ -287,8 +292,8 @@ test('results list: made once, one row per kind, "check" last, and a failure nev
   assert.deepEqual(r.errors, []); const h = ops(r, 'HttpRequest'); assert.equal(h[0].dataset, SITE)
   assert.equal(h.filter((x) => x['parameters/uri'].endsWith('createfieldasxml')).length, 2)
   const rows = h.filter((x) => x['parameters/uri'].endsWith('/items')).map((x) => JSON.parse(x['parameters/body']))
-  assert.deepEqual(rows.map((x) => x.Kind), ['leaks', 'darkweb', 'fakes', 'check']); assert.match(rows[0].Detail, /ann\.lee@contoso\.com/); assert.match(rows[2].Detail, /contoso\[\.\]net/); assert.equal(rows[3].Title, 'All checks finished')
-  const again = simulate(flowDefinition({ ...FULL, askToLock: false, resultsSite: SITE }), NOW, world({ HttpRequest: { body: { Id: 1 } } })); assert.equal(ops(again, 'HttpRequest').length, 5)
+  assert.deepEqual(rows.map((x) => x.Kind), ['leaks', 'darkweb', 'fakes', 'azure', 'ai', 'services', 'leaksites', 'check']); assert.match(rows[0].Detail, /ann\.lee@contoso\.com/); assert.match(rows[2].Detail, /contoso\[\.\]net/); assert.equal(rows.at(-1).Title, 'All checks finished')
+  const again = simulate(flowDefinition({ ...FULL, askToLock: false, resultsSite: SITE }), NOW, world({ HttpRequest: { body: { Id: 1 } } })); assert.equal(ops(again, 'HttpRequest').length, 9)
   const broken = simulate(flowDefinition({ ...FULL, askToLock: false, resultsSite: SITE }), NOW, world({ HttpRequest: { status: 403 } })); assert.deepEqual(ops(broken, 'SendEmailV2').map((m) => /not saved/.test(m['emailMessage/Subject'])).sort(), [false, true])
   assert.ok(checkSettings({ ...FULL, resultsSite: 'https://evil.com/x' }).length)
 })
@@ -300,4 +305,18 @@ test('answer flow: fresh, old, empty and broken results', () => {
   assert.match(ask('leaks', { status: 404 }, row).text, /could not be read/); assert.match(ask('leaks', good, { status: 500 }).text, /does NOT mean/)
   assert.ok(ask("x' or 1 eq 1", good, row).r.sent[1]!.params['parameters/uri'].includes("Kind eq 'leaks' and"))
   const topic = readFileSync('copilot/classic-menu.topic.yaml', 'utf8'); assert.ok(topic.includes(`flowId: ${ANSWER_ID}`)); assert.ok(answerFiles(SITE, '')['solution.xml']!.includes('BlastMapAnswers'))
+})
+
+test('dashboard: flow rows become people, holes and news, and trouble stays visible', () => {
+  const feed = (p: any) => ({ body: /AWS/.test(p.feedUrl) ? [{ title: 'AWS opens an office', primaryLink: 'https://n.example/b', publishDate: null }, { title: 'Keys | leaked', primaryLink: 'https://n.example/a', publishDate: '2026-12-28 10:00:00Z' }, { title: 'x breach', primaryLink: 'javascript:alert(1)', publishDate: null }] : [] })
+  const go = (over: any) => { const r = simulate(flowDefinition({ ...FULL, askToLock: false, resultsSite: SITE }), NOW, world({ HttpRequest: { body: { Id: 1 } }, ListFeedItems: feed, ...over })); return { r, d: buildDash(ops(r, 'HttpRequest').filter((x) => x['parameters/body']).map((x) => JSON.parse(x['parameters/body'])).map((x) => ({ kind: x.Kind, title: x.Title, detail: x.Detail, created: NOW })), Date.parse(NOW) + 36e5) } }
+  const { r, d } = go({}); assert.deepEqual(r.errors, []); assert.ok(!r.failed); assert.ok(!d.old); assert.deepEqual(d.unchecked, [])
+  assert.deepEqual(d.people.map((x) => x.email), ['ann.lee@contoso.com', 'boss@contoso.com']); assert.equal(d.dark.length > 0 && d.fakes.length > 0, true)
+  const [az, aws, ai] = d.topics; assert.deepEqual(az!.vulns.map((v) => [v.id, v.type, v.score]), [['CVE-2026-1', 'kev', 9.8], ['CVE-2026-7', 'vuln', 5], ['CVE-2026-8', 'vuln', null]], 'N-central is not Entra, old entries are gone')
+  assert.equal(az!.vulns[0]!.text, 'Bad / thing happens'); assert.equal(az!.vulns[0]!.fix, 'Update it'); assert.deepEqual(ai!.vulns.map((v) => v.id), ['CVE-2026-3'])
+  assert.deepEqual(aws!.news.map((n) => [n.title, n.link]), [['Keys / leaked', 'https://n.example/a'], ['x breach', '']]); assert.equal(d.services.length, 2); assert.ok(d.gangs.length > 0)
+  const bad = go({ cisagov: { status: 500 }, 'nvd.nist.gov': { body: '<html>busy</html>' }, ListFeedItems: { status: 429 }, 'ransomware.live': { status: 500 } })
+  assert.ok(!bad.r.failed); assert.deepEqual(bad.r.errors, []); assert.ok(bad.d.unchecked.some((x) => /CISA/.test(x)) && bad.d.unchecked.some((x) => /NVD/.test(x)) && bad.d.unchecked.some((x) => /AWS news/.test(x))); assert.equal(bad.d.topics[0]!.updated, null)
+  const none = buildDash([]); assert.ok(none.old && none.lastCheck === null)
+  assert.equal(safeLink('http://a.b'), ''); assert.match(advice('S3 bucket open'), /public access/); assert.match(advice('LiteLLM code execution'), /AI tool/)
 })

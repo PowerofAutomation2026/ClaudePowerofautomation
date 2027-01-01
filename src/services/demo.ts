@@ -115,6 +115,23 @@ export const demoBackend: Backend = {
     real.ownerEmail = to.email
     void opts
   },
+  resultsReady: () => true,
+  async readResults() {
+    await sleep(250)
+    const at = (h: number) => new Date(Date.now() - h * 36e5).toISOString(), row = (kind: string, h: number, ...l: string[]) => ({ kind, title: '', detail: l.map((x) => `- ${x}`).join('\n'), created: at(h) })
+    return [
+      row('check', 2, 'Sample: a news feed did not answer'),
+      row('leaks', 2, 'alex.morgan@contoso.com: Sample stealer logs. Password-stealing malware on a device. Clean the device first, then change the password.', 'priya.shah@contoso.com: Sample travel site. Password stolen from another website. Change it if it was also used at work.'),
+      row('leaks', 50, 'Supplier payroll.example: Sample payroll breach'),
+      row('darkweb', 8, 'YOUR COMPANY: Malware logs: 1 staff computer(s) with stolen logins for contoso.com (Latest: sample)'),
+      row('fakes', 8, 'Website (do not open) cont0so[.]com: registered 2026-01-02. DANGER: shows your name and asks for a password', 'Instagram: https://www.instagram.com/contoso_support/', 'Mention of Contoso: Sample post about a fake Contoso refund mail'),
+      row('azure', 2, 'kev | 2026-12-04 | CVE-2026-139934 Azure API Management (APIM): Microsoft Azure API Management Incorrect Authorization Vulnerability | Sample entry. Open the link for the real description. | Follow the instructions of the supplier. | ', 'news | 2026-01-02 | Sample: storage account left publicly accessible | | | https://example.com/azure'),
+      row('aws', 2, 'news | 2026-01-02 | Sample: leaked AWS access keys used to copy S3 buckets | | | https://example.com/aws'),
+      row('ai', 2, 'kev | 2026-11-18 | CVE-2026-40217 LiteLLM: BerriAI LiteLLM Unprotected Alternate Channel Vulnerability | Sample entry. Open the link for the real description. | Follow the instructions of the supplier. | ', 'news | 2026-01-02 | Sample: prompt injection made an AI assistant leak mail | | | https://example.com/ai'),
+      row('services', 2, 'service | 2026-01-01 | Sample Shop | 1200000 accounts: Email addresses, Passwords | | '),
+      row('leaksites', 2, 'leaksite | 2026-01-02 | Sample Company Ltd | Claimed by the gang "sample" | | '),
+    ]
+  },
   blastFeatures: () => ({ breach: true, domain: true, ip: true, search: true, staff: true, connections: true, pause: true, quarantine: true, revoke: true, account: true, bedrock: false }),
   async whoAmI() { return { me: { id: 'demo-admin', name: 'Demo Admin', email: 'admin@contoso.com' }, params: {} } },
   async testBreachService() { await sleep(200) },

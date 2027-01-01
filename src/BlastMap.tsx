@@ -70,8 +70,8 @@ function BlastChart({ person, assets, st, leakDate, locked }: { person: Person; 
     </div>)
 }
 
-export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit, flash }: {
-  backend: Backend; demo: boolean; envs: Env[]; hidden: boolean; onBusy: (b: boolean) => void; onAudit: (e: AuditEntry[]) => void; flash: (m: string) => void
+export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, onAudit, flash }: {
+  backend: Backend; demo: boolean; envs: Env[]; hidden: boolean; focus?: { email: string } | null; onBusy: (b: boolean) => void; onAudit: (e: AuditEntry[]) => void; flash: (m: string) => void
 }) {
   const can = useMemo(() => backend.blastFeatures?.() ?? ({} as Record<BlastFeature, boolean>), [backend])
   const [me, setMe] = useState<Person | null>(null)
@@ -122,6 +122,8 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
       if (parsed?.rows[0]) { setText(parsed.rows[0].email); setInfo('Opened from a breach alert. Press "Check for breaches" to load the details.') }
     }).catch(() => { /* not inside Power Apps */ })
   }, [backend, demo])
+
+  useEffect(() => { if (focus) { setText(focus.email); setInfo('Opened from the dashboard. Press "Check for breaches" to load the details.') } }, [focus])
 
   const readText = (): ParsedLeaks => {
     const p = parseLeaks(text)

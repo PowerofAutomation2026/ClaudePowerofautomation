@@ -122,6 +122,10 @@ export interface Backend {
   /** Signed-in admin and the link parameters this app was opened with. */
   whoAmI?(): Promise<{ me: Person | null; params: Record<string, string>; appUrl?: string }>
   /** Which Blast Map features this build can use. */
+  /** false = the results list is not connected to this build. */
+  resultsReady?(): boolean
+  /** Rows that the alert flow saved (staff, dark web, fakes, Azure / AWS / AI news). */
+  readResults?(): Promise<import('./results').ResultRow[]>
   blastFeatures?(): Record<BlastFeature, boolean>
   diagnostics(): Promise<{ name: string; ok: boolean; detail: string }[]>
 }

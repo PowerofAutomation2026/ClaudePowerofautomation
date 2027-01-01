@@ -199,3 +199,8 @@ tr.sel td { background: rgba(124,92,255,.16); } tr.sel td:first-child { box-shad
 .bm-stop{border:1px solid #f0616d;border-radius:12px;padding:4px 14px 14px;margin:12px 0}
 .bm-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;font-size:12.5px}.bm-legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 .bm-trace{justify-content:space-between}.bm-trace .btn{flex:none}
+.ds{display:grid;gap:14px}.ds h2{margin-top:0}.ds .tw>h2,.ds .tw>p{margin:16px 16px 10px}.ds-head{display:flex;gap:12px;justify-content:space-between;align-items:flex-start}.ds-head .btn{flex:none}
+.ds-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:14px 0}.ds-tile{padding:12px;display:grid;gap:2px}.ds-tile b{font-size:28px;line-height:1.1}.ds-tile span{font-size:12.5px;color:var(--muted)}.ds-tile.bad{border-color:var(--bad)}
+.ds-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px}.ds-list{padding-left:18px;display:grid;gap:8px;margin:8px 0}.ds-list li{overflow-wrap:anywhere}.ds a{color:inherit}
+.ds-cards{display:grid;gap:8px}.ds-v{border:1px solid var(--card-b);border-radius:10px;padding:8px 12px;overflow-wrap:anywhere}.ds-v summary{cursor:pointer}.ds-v summary>span{float:right;margin-left:8px}
+@media (max-width:600px){.ds .seg{flex-direction:column;width:100%}.ds-v summary>span{float:none;display:block;margin:4px 0 0}}
