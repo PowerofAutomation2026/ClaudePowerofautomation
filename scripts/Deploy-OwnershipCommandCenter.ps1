@@ -17,6 +17,11 @@
 
 .PARAMETER EnvironmentId   Target environment GUID (the part after /environments/ in the maker portal URL). Prompted if omitted.
 .PARAMETER DisplayName     App display name.
+.PARAMETER AlertTo         Who gets breach alerts (comma separated). Default: the signed-in account.
+.PARAMETER CompanyDomains  Your mail domains (comma separated). Default: the domain of the first AlertTo address.
+.PARAMETER Suppliers       Supplier domains to watch (comma separated, optional).
+.PARAMETER Brands          Brand names to watch in news and Reddit (comma separated, optional).
+.PARAMETER SkipAlertFlow   Deploy the app only, without the Power Automate alert flow.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 
 .EXAMPLE
@@ -28,6 +33,11 @@
 param(
   [string]$EnvironmentId,
   [string]$DisplayName = 'Ownership Command Center',
+  [string]$AlertTo,
+  [string]$CompanyDomains,
+  [string]$Suppliers,
+  [string]$Brands,
+  [switch]$SkipAlertFlow,
   [switch]$SkipPrereqInstall
 )
 
@@ -270,6 +280,52 @@ if ($out -notmatch '(?i)pushed successfully') {
 
 Save-ConfigBackup
 $playUrl = if ($out -match '(https://apps\.powerapps\.com/play/\S+)') { $Matches[1] } else { $null }
+
+# ---------- 7. Power Automate alert flow (optional, never stops the deployment) ----------
+function Install-AlertFlow {
+  Step 'Adding the Power Automate flow "Blast Map - Breach watch" (arrives turned OFF)'
+  $manual = 'The app is published. You can add the flow later: Blast Map tab, "Download the flow".'
+  $sol = (& pac solution list 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  if ($LASTEXITCODE -ne 0) { Warn "Solutions could not be read (does this environment have Dataverse?). $manual"; return }
+  if ($sol -match 'BlastMapBreachWatch') { Ok 'The flow is already in this environment - left as it is, so your settings stay.'; return }
+
+  $mail = $AlertTo
+  if (-not $mail) {
+    $me = (& pac auth who 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($me -match "[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}") { $mail = $Matches[0] }
+  }
+  if (-not $mail) { Warn "No alert address known. Run again with -AlertTo you@company.com. $manual"; return }
+  $domains = if ($CompanyDomains) { $CompanyDomains } else { (($mail -split '[,;]')[0].Trim() -split '@')[-1] }
+
+  New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+  $zip = Join-Path $stateDir 'BlastMapBreachWatch.zip'
+  $settings = Join-Path $stateDir 'BlastMapBreachWatch.settings.json'
+  $link = if ($playUrl) { $playUrl } else { '' }
+  $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  if ($LASTEXITCODE -ne 0) { Warn "The flow could not be built: $o. $manual"; return }
+
+  $refs = @(); $missing = @(); $conns = @(Get-Connections)
+  foreach ($r in @(@('occ_haveibeenpwned','shared_haveibeenpwnedip'), @('occ_office365users','shared_office365users'), @('occ_office365','shared_office365'), @('occ_teams','shared_teams'), @('occ_rss','shared_rss'))) {
+    $hit = $conns | Where-Object { $_.Api -eq $r[1] } | Select-Object -First 1
+    if ($hit) { $refs += [ordered]@{ LogicalName = $r[0]; ConnectionId = $hit.Id; ConnectorId = "/providers/Microsoft.PowerApps/apis/$($r[1])" } } else { $missing += $r[1] }
+  }
+  if ($missing) {
+    Warn 'The flow was NOT added because these connections do not exist yet. Create them, then run this script again:'
+    $missing | ForEach-Object { Warn "   https://make.powerapps.com/environments/$EnvironmentId/connections/available?apiName=$_" }
+    return
+  }
+  [System.IO.File]::WriteAllText($settings, (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ EnvironmentVariables = @(); ConnectionReferences = @($refs) })), $utf8NoBom)
+  $o = (& pac solution import --path $zip --settings-file $settings 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  if ($LASTEXITCODE -ne 0 -or $o -match '(?im)^\s*error') { Warn "The flow import failed:`n$o`n$manual"; return }
+  Ok "Flow added. Alerts go to $mail, company domain $domains."
+  Ok "Turn it on: https://make.powerautomate.com/environments/$EnvironmentId/solutions -> Blast Map - Breach watch"
+}
+if (-not $SkipAlertFlow) {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { Install-AlertFlow } catch { Warn "The alert flow step failed: $($_.Exception.Message). The app itself is published." }
+  $ErrorActionPreference = $prev
+}
+
 Write-Host "`nDone. App published." -ForegroundColor Green
 if ($playUrl) { Write-Host "Open it: $playUrl" -ForegroundColor Green }
 Write-Host "Or from https://make.powerapps.com/environments/$EnvironmentId/apps  (look for '$DisplayName')." -ForegroundColor Green
