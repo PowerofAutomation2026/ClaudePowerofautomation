@@ -115,7 +115,7 @@ export const demoBackend: Backend = {
     real.ownerEmail = to.email
     void opts
   },
-  blastFeatures: () => ({ breach: true, staff: true, connections: true, pause: true, revoke: true, account: true, bedrock: true }),
+  blastFeatures: () => ({ breach: true, staff: true, connections: true, pause: true, quarantine: true, revoke: true, account: true, bedrock: false }),
   async whoAmI() { return { me: { id: 'demo-admin', name: 'Demo Admin', email: 'admin@contoso.com' }, params: {} } },
   async testBreachService() { await sleep(200) },
   async checkBreaches(email) { await sleep(350); return LEAKS.filter((l) => l.email === email.toLowerCase()).map((l) => ({ ...l })) },
@@ -129,12 +129,8 @@ export const demoBackend: Backend = {
     }
     return { connections, notes: [] }
   },
-  async listBedrockAgents(user) {
-    await sleep(200)
-    const assets: Asset[] = user.id !== 'u-1' ? [] : [{ key: 'agent:aws-us-east-1:demo1', id: 'demo1', kind: 'agent', name: 'Claims triage agent', envId: 'aws-us-east-1', envName: 'AWS us-east-1', ownerId: user.id, ownerName: user.name, ownerEmail: user.email, state: 'Unknown', modifiedTime: daysAgo(40), category: 'bedrock', meta: { service: 'Amazon Bedrock Agents', status: 'PREPARED' } }]
-    return { assets, note: `Amazon Bedrock: ${assets.length} sample agent(s)` }
-  },
   async setFlowState(asset, on) { await sleep(300); const r = store.find((a) => a.key === asset.key); if (!r) throw new Error('Not found'); r.state = on ? 'Started' : 'Stopped'; return true },
+  async setAgentQuarantine(asset) { await sleep(300); if (!store.some((a) => a.key === asset.key)) throw new Error('Not found'); return true },
   async revokeSessions() { await sleep(500) },
   async setAccountEnabled() { await sleep(400) },
   async diagnostics() {

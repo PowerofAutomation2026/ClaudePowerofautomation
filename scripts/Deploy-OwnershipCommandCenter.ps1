@@ -130,8 +130,7 @@ $needed = @(
   @{ Label = 'Microsoft Dataverse (optional: live-check agents in other environments)'; Apis = @('shared_commondataserviceforapps'); Link = 'shared_commondataserviceforapps'; Optional = $true },
   @{ Label = 'Office 365 Outlook (optional: email reports and notifications)'; Apis = @('shared_office365'); Link = 'shared_office365'; Optional = $true },
   @{ Label = 'Microsoft Entra ID (optional: Blast Map - revoke sessions, block sign-in)'; Apis = @('shared_azuread'); Link = 'shared_azuread'; Optional = $true },
-  @{ Label = 'Have I Been Pwned (optional: Blast Map - breach check, needs your API key)'; Apis = @('shared_haveibeenpwnedip'); Link = 'shared_haveibeenpwnedip'; Optional = $true },
-  @{ Label = 'Bedrock Agents custom connector (optional: Blast Map - Amazon Bedrock, see aws/README.md)'; Apis = @('shared_bedrock*agents*'); Optional = $true }
+  @{ Label = 'Have I Been Pwned (optional: Blast Map - breach check, needs your API key)'; Apis = @('shared_haveibeenpwnedip'); Link = 'shared_haveibeenpwnedip'; Optional = $true }
 )
 
 function Get-Connections {

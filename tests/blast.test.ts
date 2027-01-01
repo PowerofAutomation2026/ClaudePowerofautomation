@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { atRisk, changedSince, judge, lockGate, parseLeaks, leaksToText } from '../src/blast'
+import { agentLabel, atRisk, changedSince, isClassic, judge, startsQuarantined, lockGate, parseLeaks, leaksToText } from '../src/blast'
 import { checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
 import type { AlertSettings } from '../src/alertFlow'
 import { evidenceHtml, groupIps, parseSignIns } from '../src/evidence'
@@ -29,6 +29,13 @@ test('risk and the lock guard', () => {
   assert.ok(!lockGate({ ...base, reconnected: false }).ok); assert.ok(!lockGate({ ...base, risky: 1 }).ok); assert.ok(!lockGate({ ...base, emergency: true }).ok)
   assert.ok(lockGate({ ...base, emergency: true, accept: true }).ok)
   assert.ok(!lockGate({ ...base, accept: true, me: { ...person, id: 'u1' } }).ok, 'never lock yourself')
+})
+
+test('only classic Copilot Studio agents get quarantine', () => {
+  const a = (meta: any, category: any = 'agent'): any => ({ kind: 'agent', category, meta })
+  assert.ok(isClassic(a({ harness: 'Standard' }))); assert.ok(isClassic(a({}))); assert.ok(isClassic(a({ orchestration: 'Generative' })))
+  for (const x of [a({ flavor: 'GitHub Copilot' }), a({ harness: 'Microsoft Copilot' }), a({}, 'agentbuilder'), a({}, 'bedrock')]) assert.ok(!isClassic(x), agentLabel(x))
+  assert.ok(startsQuarantined(a({ isQuarantined: 'true' }))); assert.ok(!startsQuarantined(a({ isQuarantined: 'false' })))
 })
 
 const S: AlertSettings = { alertTo: ['a@x.com'], domains: ['x.com'], suppliers: ['s.com'], brands: ['@{evil()}', "O'Brand & Co"], extraFeeds: ['https://f.example/rss'], checkPeople: true, notifyEmployee: true, perMinute: 10, appUrl: 'https://apps.powerapps.com/play/1?a=b' }

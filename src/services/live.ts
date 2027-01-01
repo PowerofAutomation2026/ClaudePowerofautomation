@@ -145,6 +145,10 @@ const OPS = {
   flowOff: () => allOps().find((x) => x.norm === 'disableadminflow') ?? null,
   flowOn: () => allOps().find((x) => x.norm === 'enableadminflow') ?? null,
   flowGet: () => { const o = allOps(); return pick(o.find((x) => x.norm === 'admingetflow'), o.find((x) => x.norm === 'getadminflow')) },
+  /** Power Platform for Admins V2: Copilot Studio agent quarantine. */
+  botBlock: () => allOps().find((x) => x.norm === 'setbotasquarantined' || (x.method === 'POST' && /botQuarantine\/SetAsQuarantined$/i.test(bare(x.path)))) ?? null,
+  botUnblock: () => allOps().find((x) => x.norm === 'setbotasunquarantined' || (x.method === 'POST' && /botQuarantine\/SetAsUnquarantined$/i.test(bare(x.path)))) ?? null,
+  botStatus: () => allOps().find((x) => x.norm === 'getbotquarantinestatus' || (x.method === 'GET' && /\/botQuarantine$/i.test(bare(x.path)))) ?? null,
   /** Microsoft Entra ID: "Refresh tokens" = invalidate all refresh tokens for a user. */
   revoke: () => allOps().find((x) => /azuread|entra/i.test(x.ds) && x.norm === 'refreshtokens') ?? null,
   account: () => allOps().find((x) => /azuread|entra/i.test(x.ds) && x.norm === 'updateuser') ?? null,
@@ -153,7 +157,7 @@ const OPS = {
 } as const
 type OpKey = keyof typeof OPS
 const REQUIRED: OpKey[] = ['apps', 'appOwner', 'user']
-const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', breaches: 'Blast Map - breach check (Have I Been Pwned connector)', staff: 'Blast Map - load staff', connections: 'Blast Map - connections of a user', flowOff: 'Blast Map - pause flows (Power Automate for Admins connector)', flowOn: 'Blast Map - resume flows', flowGet: 'Blast Map - confirm a flow is paused', revoke: 'Blast Map - revoke sessions (Microsoft Entra ID connector)', account: 'Blast Map - block sign-in (Microsoft Entra ID connector)', bedrock: 'Blast Map - Amazon Bedrock agents (custom connector, see aws/README.md)', syncUser: 'add new owner to an environment (membership, no roles)' }
+const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', breaches: 'Blast Map - breach check (Have I Been Pwned connector)', staff: 'Blast Map - load staff', connections: 'Blast Map - connections of a user', flowOff: 'Blast Map - pause flows (Power Automate for Admins connector)', flowOn: 'Blast Map - resume flows', flowGet: 'Blast Map - confirm a flow is paused', botBlock: 'Blast Map - quarantine an agent', botUnblock: 'Blast Map - release an agent', botStatus: 'Blast Map - confirm a quarantine', revoke: 'Blast Map - revoke sessions (Microsoft Entra ID connector)', account: 'Blast Map - block sign-in (Microsoft Entra ID connector)', bedrock: 'planned for later - Amazon Bedrock agents', syncUser: 'add new owner to an environment (membership, no roles)' }
 
 const need = (k: OpKey): Op => {
   const o = OPS[k]()
@@ -164,7 +168,7 @@ const need = (k: OpKey): Op => {
 /** The connectors mark api-version as "optional", but the Power Platform services reject calls without one. */
 const API_VERSION: Record<string, string> = { powerapps: '2017-08-01', flow: '2016-11-01', platform: '2020-10-01' }
 const defaultApiVersion = (o: Op) =>
-  /botAdminOperations/i.test(o.path) ? '1'                                  // Copilot Studio admin API
+  /botAdminOperations|botQuarantine/i.test(o.path) ? '1'                                  // Copilot Studio admin API
   : /resourcequery/i.test(o.path) ? '2024-10-01'                            // Power Platform inventory API
   : /adminv2/i.test(o.ds) ? '2024-10-01'
   : /powerplatform/i.test(o.ds) ? API_VERSION.platform : /flow/i.test(o.ds) ? API_VERSION.flow : API_VERSION.powerapps
@@ -1005,7 +1009,7 @@ export const liveBackend: Backend = {
   // ---------------- Blast Map ----------------
   blastFeatures() {
     const on = (k: OpKey) => !!OPS[k]()
-    return { breach: on('breaches'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
+    return { breach: on('breaches'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
   },
 
   async whoAmI() {
@@ -1085,6 +1089,14 @@ export const liveBackend: Backend = {
       const s = stateOf(f?.properties?.state)
       return s === 'Unknown' ? null : (s === 'Started') === on ? true : null
     } catch { return null }
+  },
+
+  async setAgentQuarantine(asset, on) {
+    try { await callRaw(need(on ? 'botBlock' : 'botUnblock'), [asset.envId, asset.id]) }
+    catch (e) { const m = (e as Error).message; throw new Error(/\b405\b/.test(m) ? 'Microsoft does not support quarantine for old V1 chatbots (Power Virtual Agents). Turn it off in Copilot Studio.' : m) }
+    const get = OPS.botStatus()
+    if (!get) return null
+    try { return (await callRaw(get, [asset.envId, asset.id]))?.isBotQuarantined === on ? true : null } catch { return null }
   },
 
   async revokeSessions(user) { await callRaw(need('revoke'), [user.id]) },

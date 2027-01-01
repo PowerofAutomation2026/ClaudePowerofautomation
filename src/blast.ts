@@ -79,8 +79,11 @@ export function agentLabel(a: Asset): string {
   const m = a.meta ?? {}
   const g = (k: string) => m[k] ?? Object.entries(m).find(([x]) => x.toLowerCase() === k.toLowerCase())?.[1] ?? ''
   if (m.flavor === 'GitHub Copilot' || /github|cli|copilot/i.test(g('harness'))) return `Copilot Studio (${m.flavor ?? g('harness')} harness)`
-  return /classic/i.test(g('orchestration')) ? 'Copilot Studio (classic)' : 'Copilot Studio (standard)'
+  return 'Copilot Studio (classic)'
 }
+/** Classic = built in Copilot Studio on the standard harness. These are the agents Microsoft documents quarantine for. */
+export const isClassic = (a: Asset) => a.kind === 'agent' && agentLabel(a) === 'Copilot Studio (classic)'
+export const startsQuarantined = (a: Asset) => isClassic(a) && Object.entries(a.meta ?? {}).some(([k, v]) => k.toLowerCase() === 'isquarantined' && v.toLowerCase() === 'true')
 
 export interface ContainEntry { at: string; demo: boolean; dryRun: boolean; person: string; action: string; target: string; status: 'done' | 'unconfirmed' | 'failed' | 'dry'; detail: string }
 export const logRows = (l: ContainEntry[]) => l.map((x) => ({ When: x.at, Data: x.demo ? 'demo' : 'live', DryRun: x.dryRun, Person: x.person, Action: x.action, Target: x.target, Status: x.status, Detail: x.detail }))

@@ -240,7 +240,9 @@ Open the **Blast Map** tab. In Demo mode press *Load all staff*, then *Check for
 1. **Find**: checks staff addresses in Have I Been Pwned, or takes a list of known leaks. Passwords in a pasted list are deleted and never kept.
    Before every check the app looks up a known test address; if that fails nobody is reported as clean.
 2. **Map**: every app, flow, agent and connection that runs on that person, with items changed after the leak marked.
-   Agents: Copilot Studio (classic / standard / GitHub Copilot harness), Agent Builder and, optionally, Amazon Bedrock.
+   **Classic Copilot Studio agents** come first: each can be **quarantined** (blocked for users, not deleted, with Undo) or handed over.
+   Blast Map never chats with an agent. Copilot Credits are charged for agent use (answers, actions); Microsoft's billing page does not list these admin calls.
+   GitHub Copilot harness and Agent Builder agents are listed and can be handed over, without quarantine. Amazon Bedrock is parked for later (`aws/`).
    Old V1 classic chatbots (Power Virtual Agents) are not in Microsoft's inventory; look at them in the admin center.
 3. **Contain**: pause changed flows, hand over to a safe owner, lock the login. *Dry run* is on by default, pauses / hand overs / sign-in blocks have Undo,
    and the signed-in admin cannot lock their own account. *Thief is active now* puts the lock first.
@@ -254,7 +256,7 @@ Open the **Blast Map** tab. In Demo mode press *Load all staff*, then *Check for
 | Have I Been Pwned (Independent Publisher, premium, own API key) | `shared_haveibeenpwnedip` | breach check |
 | Microsoft Entra ID | `shared_azuread` | revoke sessions, block sign-in |
 | Power Automate for Admins | `shared_microsoftflowforadmins` | pause / resume any flow as admin |
-| Bedrock Agents (custom, see `aws/README.md`) | `shared_bedrock…` | Amazon Bedrock agents |
+| Power Platform for Admins V2 (already used) | `shared_powerplatformadminv2` | find, quarantine and hand over agents |
 
 The alert flow also uses Office 365 Users, Office 365 Outlook, Microsoft Teams and RSS.
 
@@ -264,6 +266,6 @@ The alert flow also uses Office 365 Users, Office 365 Outlook, Microsoft Teams a
 - Revoking sessions stops new tokens; open access can last about 1 hour and some apps keep their own session. Accounts synced from a local Active Directory must also be disabled there.
 - The alert flow reads the first 999 people in the directory and says so when there are more. Brand mentions come from news and Reddit search, can be false alarms, and items a feed publishes late can be missed. Fake social media accounts are not detected directly.
 - Breach data and staff emails are personal data: agree the use with your privacy contact first.
-- **Not yet tested in a live tenant**: the connector calls, the import of the flow and the AWS template. Try one test account first and read 🩺 Diagnostics.
+- **Not yet tested in a live tenant**: the connector calls, agent quarantine and the import of the flow. Try one test account first and read 🩺 Diagnostics.
 
 `npm test` checks the leak parser, lock guard, alert flow structure and evidence pack.

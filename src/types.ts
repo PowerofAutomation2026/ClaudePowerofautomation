@@ -109,6 +109,8 @@ export interface Backend {
   listBedrockAgents?(user: Person): Promise<{ assets: Asset[]; note: string }>
   /** Turn a flow on/off as admin. true = read back and confirmed, null = accepted but not confirmed. */
   setFlowState?(asset: Asset, on: boolean): Promise<boolean | null>
+  /** Copilot Studio admin quarantine: users can no longer reach the agent; it is not deleted and no chat is started. Same answer as setFlowState. */
+  setAgentQuarantine?(asset: Asset, on: boolean): Promise<boolean | null>
   revokeSessions?(user: Person): Promise<void>
   setAccountEnabled?(user: Person, on: boolean): Promise<void>
   /** Signed-in admin and the link parameters this app was opened with. */
@@ -138,7 +140,7 @@ export interface MailMessage {
   attachments?: { name: string; contentBase64: string }[]
 }
 
-export type BlastFeature = 'breach' | 'staff' | 'connections' | 'pause' | 'revoke' | 'account' | 'bedrock'
+export type BlastFeature = 'breach' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock'
 
 /** One breach that contains one person's address. Passwords are never stored. */
 export interface LeakHit {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { agentLabel, atRisk, changedSince, connectorCounts, judge, latestDate, leaksToText, lockGate, logRows, parseLeaks, worst } from './blast'
+import { agentLabel, atRisk, changedSince, connectorCounts, isClassic, judge, latestDate, leaksToText, lockGate, logRows, parseLeaks, startsQuarantined, worst } from './blast'
 import type { ContainEntry, ItemState, Level, ParsedLeaks } from './blast'
 import { brandFeeds, checkSettings, cleanDomain, solutionFiles, splitList, zip } from './alertFlow'
 import type { AlertSettings } from './alertFlow'
@@ -18,9 +18,10 @@ const LEVEL: Record<Level, { text: string; pill: string }> = { high: { text: 'ac
 const NEEDS: Record<BlastFeature, string> = {
   breach: 'Breach check: add the "Have I Been Pwned" connector with your API key. You can still paste known leaks.', staff: 'Load staff: needs the Office 365 Users connector.',
   connections: 'Connections: needs the Power Apps for Admins connector.', pause: 'Pause flows: add the "Power Automate for Admins" connector.',
-  revoke: 'Revoke sessions: add the "Microsoft Entra ID" connector.', account: 'Block sign-in: add the "Microsoft Entra ID" connector.', bedrock: 'Amazon Bedrock agents: optional, see aws/README.md.',
+  quarantine: 'Quarantine agents: needs the Power Platform for Admins V2 connector.',
+  revoke: 'Revoke sessions: add the "Microsoft Entra ID" connector.', account: 'Block sign-in: add the "Microsoft Entra ID" connector.', bedrock: 'Amazon Bedrock agents: planned for later.',
 }
-type Undo = { id: string; kind: 'pause' | 'block' | 'handover'; person: Person; asset?: Asset; to?: Person }
+type Undo = { id: string; kind: 'pause' | 'quarantine' | 'block' | 'handover'; person: Person; asset?: Asset; to?: Person }
 type PersonRow = { email: string; hits: LeakHit[]; unchecked?: string }
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -55,7 +56,7 @@ function BlastChart({ person, assets, st, leakDate, locked }: { person: Person; 
         {groups.map((g) => <text key={g.env} x={Math.min(W - 70, Math.max(70, g.lx))} y={Math.min(H - 8, Math.max(14, g.ly))} textAnchor="middle">{g.env.length > 20 ? g.env.slice(0, 19) + '…' : g.env}</text>)}
         <circle cx={cx} cy={cy} r="34" className={`core${locked ? ' locked' : ''}`} /><text x={cx} y={cy + 5} textAnchor="middle" className="who">{locked ? 'locked' : person.name.split(/\s/)[0]!.slice(0, 9)}</text>
       </svg>
-      <div className="bm-legend"><span><i className="sw-app" />app</span><span><i className="sw-flow" />flow</span><span><i className="sw-agent" />agent</span><span><i className="sw-hot" />changed after the leak</span><span><i className="sw-off" />paused</span>{assets.length > MAX && <b>Showing {MAX} of {assets.length}. The list below has all of them.</b>}</div>
+      <div className="bm-legend"><span><i className="sw-app" />app</span><span><i className="sw-flow" />flow</span><span><i className="sw-agent" />agent</span><span><i className="sw-hot" />changed after the leak</span><span><i className="sw-off" />paused or quarantined</span>{assets.length > MAX && <b>Showing {MAX} of {assets.length}. The list below has all of them.</b>}</div>
     </div>)
 }
 
@@ -176,7 +177,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
       if (can.connections) { const x = await backend.listConnections!(p, envs, (n) => setBusy(`Reading connections in ${n}`)); c = x.connections; warn.push(...x.notes) }
       const date = latestDate(r.hits)
       setPerson(p); setHits(r.hits); setAssets(all); setConns(c); setNotes(warn); setLeakDate(date)
-      setSt({}); setSel(new Set(all.filter((a) => a.kind === 'flow' && a.state === 'Started' && !changedSince(a, date)).map((a) => a.key)))
+      setSt(Object.fromEntries(all.filter(startsQuarantined).map((a) => [a.key, { paused: true }]))); setSel(new Set(all.filter((a) => a.kind === 'flow' && a.state === 'Started' && !changedSince(a, date)).map((a) => a.key)))
       setReconnected(false); setAccept(false); setBlock(false); setLocked(false); setEmergency(false); setDry(true)
     } catch (e) { setError(errText(e)) }
     setBusy(null)
@@ -184,6 +185,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
 
   const suspicious = assets.filter((a) => changedSince(a, leakDate))
   const toPause = suspicious.filter((a) => a.kind === 'flow' && a.state === 'Started' && !st[a.key]?.paused)
+  const classic = assets.filter(isClassic), otherAgents = assets.filter((a) => a.kind === 'agent' && !isClassic(a))
   const risky = atRisk(assets, st)
   const handed = assets.filter((a) => st[a.key]?.handed)
   const movable = assets.filter((a) => a.category !== 'bedrock')
@@ -204,6 +206,22 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
       } catch (e) { mark(a.key, { err: errText(e).slice(0, 240) }); write(p, 'Pause flow', a.name, 'failed', errText(e).slice(0, 300)) }
     }
     setBusy(null); flash(dry ? 'Dry run: nothing was changed' : 'Pause step finished')
+  }
+
+  const quarantine = async (list: Asset[]) => {
+    const p = person!
+    setError(null)
+    for (const a of list) {
+      setBusy(`${dry ? 'Simulating' : 'Quarantining'} ${a.name}`)
+      if (dry) { write(p, 'Quarantine agent', a.name, 'dry'); continue }
+      try {
+        const r = await backend.setAgentQuarantine!(a, true)
+        setUndo((u) => [...u, { id: `q:${a.key}:${Date.now()}`, kind: 'quarantine', person: p, asset: a }])
+        if (r === true) mark(a.key, { paused: true, err: undefined }); else mark(a.key, { err: 'Quarantine was accepted but not confirmed. Check the agent in Copilot Studio.' })
+        write(p, 'Quarantine agent', a.name, r === true ? 'done' : 'unconfirmed')
+      } catch (e) { mark(a.key, { err: errText(e).slice(0, 240) }); write(p, 'Quarantine agent', a.name, 'failed', errText(e).slice(0, 300)) }
+    }
+    setBusy(null); flash(dry ? 'Dry run: nothing was changed' : 'Quarantine step finished')
   }
 
   const handOver = async () => {
@@ -262,6 +280,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
     try {
       let confirmed: boolean | null = null
       if (u.kind === 'pause') confirmed = await backend.setFlowState!(u.asset!, true)
+      else if (u.kind === 'quarantine') confirmed = await backend.setAgentQuarantine!(u.asset!, false)
       else if (u.kind === 'block') await backend.setAccountEnabled!(u.person, true)
       else {
         const a: Asset = { ...u.asset!, ownerId: u.to!.id, ownerName: u.to!.name, ownerEmail: u.to!.email }
@@ -270,14 +289,14 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
         onAudit([{ at: new Date().toISOString(), assetKey: a.key, name: a.name, kind: a.kind, envName: a.envName, from: u.to!, to: u.person, mode: 'replace', status: 'done', dryRun: false, batch: 'blast undo' }])
       }
       add(confirmed === true ? 'done' : 'unconfirmed')
-      if (u.asset) mark(u.asset.key, u.kind === 'pause' ? { paused: false } : { handed: false, unconfirmed: false, err: undefined })
+      if (u.asset) mark(u.asset.key, u.kind === 'pause' || u.kind === 'quarantine' ? { paused: false, err: undefined } : { handed: false, unconfirmed: false, err: undefined })
       setUndo((l) => l.filter((x) => x.id !== u.id))
       flash(confirmed === true ? `Undone: ${what}` : `Undo sent for ${what}. Please check it.`)
     } catch (e) { add('failed', errText(e).slice(0, 300)); setError(`Undo failed for ${what}: ${errText(e)}`) }
     setBusy(null)
   }
 
-  const missing = (Object.keys(NEEDS) as BlastFeature[]).filter((k) => !can[k])
+  const missing = (Object.keys(NEEDS) as BlastFeature[]).filter((k) => !can[k] && k !== 'bedrock')
   const order = emergency ? (['lock', 'pause', 'hand'] as const) : (['pause', 'hand', 'lock'] as const)
   const steps = {
     pause: (
@@ -355,19 +374,30 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
             <li><h3>Finish by hand</h3><ul className="bm-note"><li>Reset the password and check the person's sign-in methods for ones they do not know.</li><li>If malware took the login, clean or replace the device before a new password is used on it.</li><li>Change passwords and keys stored in this person's flows.</li><li>Sign out of apps that keep their own session. Microsoft Entra cannot do that.</li></ul></li></ol>
         </section>
 
+        {classic.length + otherAgents.length > 0 && <section className="card">
+          <div className="row"><h2>Classic Copilot Studio agents</h2><div className="spacer" />{classic.some((a) => !st[a.key]?.paused) && <button className="btn" disabled={!!busy || !can.quarantine} onClick={() => quarantine(classic.filter((a) => !st[a.key]?.paused))}>{dry ? 'Test quarantine all' : `Quarantine all ${classic.filter((a) => !st[a.key]?.paused).length}`}</button>}</div>
+          <p className="bm-note">Quarantine blocks the agent for all users until you undo it. Makers can still test it. Blast Map never chats with an agent, so it does not use the agent's Copilot credits.</p>
+          {!can.quarantine && <p className="bm-note warn">{NEEDS.quarantine}</p>}
+          {classic.length === 0 && <p>This person owns no classic agents.</p>}
+          <div className="col">{[...classic].sort((a, b) => Number(changedSince(b, leakDate)) - Number(changedSince(a, leakDate))).map((a) => { const s = st[a.key] ?? {}; return (
+            <div key={a.key} className="item"><div><div className="name">{a.name}</div><div className="bm-note">{a.envName}, changed {ago(a.modifiedTime)}. <a href={portalUrl(a)} target="_blank" rel="noreferrer">Open in Copilot Studio</a></div>{s.err && <div className="bm-note warn">{s.err}</div>}</div>
+              <div className="bm-side">{changedSince(a, leakDate) && <span className="pill bad">after the leak</span>}{s.paused ? <span className="pill ok">quarantined</span> : <button className="btn sm" aria-label={`${dry ? 'Test quarantine' : 'Quarantine'} ${a.name}`} disabled={!!busy || !can.quarantine} onClick={() => quarantine([a])}>{dry ? 'Test quarantine' : 'Quarantine'}</button>}</div></div>) })}</div>
+          {otherAgents.length > 0 && <p className="bm-note">Also owned, but quarantine is not offered here: {otherAgents.map((a) => `${a.name} (${agentLabel(a)})`).join(', ')}. You can hand them over below.</p>}
+        </section>}
+
         <section className="card tw"><table className="bm-table"><thead><tr><th>Hand over</th><th>Name</th><th>Type</th><th>Environment</th><th>Changed</th><th>Status</th></tr></thead>
           <tbody>{assets.map((a) => { const s = st[a.key] ?? {}; const aws = a.category === 'bedrock'; return (
             <tr key={a.key}><td><input type="checkbox" aria-label={`Hand over ${a.name}`} disabled={!!busy || aws || s.handed} checked={sel.has(a.key)} onChange={() => setSel((x) => { const n = new Set(x); n.has(a.key) ? n.delete(a.key) : n.add(a.key); return n })} /></td>
               <td><div className="name">{a.name}</div>{!aws && <a className="bm-note" href={portalUrl(a)} target="_blank" rel="noreferrer">Open</a>}{s.err && <div className="bm-note warn">{s.err}</div>}</td>
               <td>{a.kind === 'agent' ? agentLabel(a) : a.kind}</td><td>{a.envName}</td><td>{ago(a.modifiedTime)}{changedSince(a, leakDate) && <div><span className="pill bad">after the leak</span></div>}</td>
-              <td>{aws ? 'handle in AWS' : s.paused ? 'paused' : s.handed ? 'handed over' : s.unconfirmed ? 'not confirmed' : a.state}</td></tr>) })}</tbody></table></section>
+              <td>{aws ? 'handle in AWS' : s.paused && s.handed ? `handed over, ${a.kind === 'agent' ? 'quarantined' : 'paused'}` : s.paused ? (a.kind === 'agent' ? 'quarantined' : 'paused') : s.handed ? 'handed over' : s.unconfirmed ? 'not confirmed' : a.state}</td></tr>) })}</tbody></table></section>
 
         <Evidence key={person.id} person={person} hits={hits} leakDate={leakDate} demo={demo} log={log} flash={flash} />
       </>)}
 
       {(undo.length > 0 || log.length > 0) && <section className="card">
         <div className="row"><h2>Actions log</h2><div className="spacer" /><button className="btn sm" disabled={!log.length} onClick={() => download('blast-map-log.csv', toCsv(logRows(log)), 'text/csv')}>Download CSV</button></div>
-        {undo.length > 0 && <div className="col" style={{ margin: '10px 0' }}>{undo.map((u) => <div key={u.id} className="item"><div>{u.kind === 'pause' ? `Paused: ${u.asset!.name}` : u.kind === 'block' ? `Sign-in blocked: ${u.person.email}` : `Handed to ${u.to!.email}: ${u.asset!.name}`}</div><button className="btn sm bm-side" disabled={!!busy} onClick={() => undoOne(u)}>Undo</button></div>)}</div>}
+        {undo.length > 0 && <div className="col" style={{ margin: '10px 0' }}>{undo.map((u) => <div key={u.id} className="item"><div>{u.kind === 'pause' ? `Paused: ${u.asset!.name}` : u.kind === 'quarantine' ? `Quarantined: ${u.asset!.name}` : u.kind === 'block' ? `Sign-in blocked: ${u.person.email}` : `Handed to ${u.to!.email}: ${u.asset!.name}`}</div><button className="btn sm bm-side" disabled={!!busy} onClick={() => undoOne(u)}>Undo</button></div>)}</div>}
         <p className="bm-note">Stored in this browser only. A session revoke cannot be undone: the person just signs in again.</p>
         <div className="tw"><table><tbody>{[...log].reverse().slice(0, 30).map((l, i) => <tr key={i}><td>{new Date(l.at).toLocaleString()}</td><td>{l.action}</td><td>{l.target}</td><td><span className={`pill ${l.status === 'failed' ? 'bad' : l.status === 'done' ? 'ok' : 'warn'}`}>{l.status === 'dry' ? 'dry run' : l.status === 'unconfirmed' ? 'sent, not confirmed' : l.status}</span>{l.demo && ' demo'}</td></tr>)}</tbody></table></div>
       </section>}
