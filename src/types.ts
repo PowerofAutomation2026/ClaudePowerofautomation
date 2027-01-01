@@ -103,6 +103,8 @@ export interface Backend {
   checkBreaches?(email: string): Promise<LeakHit[]>
   /** Proves the breach service really answers (known test address) before a clean result is trusted. */
   testBreachService?(): Promise<void>
+  /** Every breached address of a domain that was verified at Have I Been Pwned. Only the domain name is sent. */
+  scanDomain?(domain: string): Promise<{ hits: LeakHit[]; notes: string[] }>
   /** Enabled staff addresses from the directory. */
   listStaff?(): Promise<{ emails: string[]; truncated: boolean }>
   listConnections?(user: Person, envs: Env[], onProgress: (env: string) => void): Promise<{ connections: ConnectionInfo[]; notes: string[] }>
@@ -140,7 +142,7 @@ export interface MailMessage {
   attachments?: { name: string; contentBase64: string }[]
 }
 
-export type BlastFeature = 'breach' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock'
+export type BlastFeature = 'breach' | 'domain' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock'
 
 /** One breach that contains one person's address. Passwords are never stored. */
 export interface LeakHit {

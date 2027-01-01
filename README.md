@@ -285,3 +285,21 @@ No new connector is needed. In Demo mode press *Use sample log* to see the timel
 - **Close it**: a checklist in Microsoft's order plus the fixes for the causes found. The case closes only when the login is locked, every point is done or not needed, and no address you ticked gets in again after the lock. You download the sign-in log a second time for that check. Steps you mark yourself are not verified.
 
 Limits: Microsoft warns that the Entra ID connector may not work as expected with multifactor Conditional Access, so test the lock with a test user. The log columns for client app, device code and second check are optional; without them those rules stay silent. Not tested in a live tenant yet.
+
+## v1.15.0 - Blast Map: whole-domain search, fake websites, fake accounts
+### Check whole domain
+Finds every breached address of your domain at once, also old staff and shared mailboxes, and marks the ones that are not active staff. Only the domain name is sent.
+1. On haveibeenpwned.com, open the dashboard, add your domain under Domain search and prove that you own it. Small domains can be free; the API key needs a paid plan.
+2. Run the deploy script with `-DomainSearch`. It adds the read-only custom connector from `connector/`.
+3. When asked, create a connection for "Pwned Domain Search" and type your API key there.
+
+The websites listed in malware logs need their Pro plan; without it the rest still works. This covers breaches the service knows, not the whole dark web. Have I Been Pwned can also email you by itself when a verified domain is in a new breach. The Power Automate flow still checks staff one by one.
+
+### Fake websites
+Tries up to 60 likely lookalike names of your domain (typing mistakes, other endings, words like "login"). The flow looks once a day at 00:10 UTC, reports names registered the day before, and lists all registered names on Mondays. Country endings often give no registration date, so those appear only on Mondays. It uses Google Public DNS and the domain registries through the built-in HTTP action (premium; your data policy must allow it). Registered does not mean fake. Mark your own names with *This is ours* before you download the flow.
+Inside the app the check works only if an admin adds `https://dns.google` to connect-src in the content security policy.
+
+### Fake social media accounts
+Facebook, Instagram, X, LinkedIn, TikTok and YouTube give apps no open search. The app opens the right search and help page for each and keeps your result. For automatic alerts it prepares a Google Alert whose RSS address you paste into the flow settings. Google sees only part of these networks.
+
+Not tested in a live tenant yet: the custom connector, the HTTP steps and the registry answers.

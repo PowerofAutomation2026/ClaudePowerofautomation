@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "connectionParameters": {
+      "api_key": {
+        "type": "securestring",
+        "uiDefinition": { "displayName": "Have I Been Pwned API key", "description": "The key from your Have I Been Pwned dashboard", "tooltip": "API key", "constraints": { "tabIndex": 2, "clearText": false, "required": "true" } }
+      }
+    },
+    "iconBrandColor": "#7c5cff",
+    "capabilities": [],
+    "policyTemplateInstances": [
+      {
+        "templateId": "setheader",
+        "title": "Name the client (the service refuses calls without it)",
+        "parameters": {
+          "x-ms-apimTemplateParameter.name": "User-Agent",
+          "x-ms-apimTemplateParameter.value": "blast-map-domain-search",
+          "x-ms-apimTemplateParameter.existsAction": "override",
+          "x-ms-apimTemplate-policySection": "Request"
+        }
+      }
+    ]
+  }
+}

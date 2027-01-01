@@ -1,3 +1,5 @@
+import { lookalikes, readDns } from '../src/brand'
+import { byAddress, domainHits } from '../src/domain'
 import assert from 'node:assert/strict'
 import { afterLock, closingHtml, findCauses, fixList, openPoints } from '../src/cause'
 import { briefHtml, drillRow, drillTrend, rankDrill, rememberDrill, thiefChanges } from '../src/insight'
@@ -42,7 +44,7 @@ test('only classic Copilot Studio agents get quarantine', () => {
 
 const S: AlertSettings = { alertTo: ['a@x.com'], domains: ['x.com'], suppliers: ['s.com'], brands: ['@{evil()}', "O'Brand & Co"], extraFeeds: ['https://f.example/rss'], checkPeople: true, notifyEmployee: true, perMinute: 10, appUrl: 'https://apps.powerapps.com/play/1?a=b' }
 for (const askToLock of [false, true]) test(`flow: every reference resolves and names are unique (ask to lock: ${askToLock})`, () => {
-  const def = flowDefinition({ ...S, askToLock }), names = new Set<string>(), exprs: string[] = []
+  const def = flowDefinition({ ...S, askToLock, checkLookalikes: true }), names = new Set<string>(), exprs: string[] = []
   const strings = (x: any): void => { if (typeof x === 'string') exprs.push(x); else if (x && typeof x === 'object') Object.values(x).forEach(strings) }
   const walk = (acts: any) => {
     for (const [n, a] of Object.entries<any>(acts)) {
@@ -56,7 +58,7 @@ for (const askToLock of [false, true]) test(`flow: every reference resolves and 
   walk(def.actions)
   for (const e of exprs) {
     for (const m of e.matchAll(/(?:outputs|body|items|actions)\('([^']+)'\)/g)) assert.ok(names.has(m[1]!), `${m[1]} in ${e}`)
-    for (const m of e.matchAll(/variables\('([^']+)'\)/g)) assert.ok(['People', 'Mentions', 'Problems', 'FeedProblems'].includes(m[1]!))
+    for (const m of e.matchAll(/variables\('([^']+)'\)/g)) assert.ok(['People', 'Mentions', 'Problems', 'FeedProblems', 'FakeSites', 'SiteDate', 'SiteText'].includes(m[1]!))
     const code = e.replace(/'(?:[^']|'')*'/g, "''"); let d = 0
     for (const c of code) { if (c === '(') d++; if (c === ')') d--; assert.ok(d >= 0, e) }
     if (code.includes('@')) assert.equal(d, 0, e)
@@ -140,4 +142,23 @@ test('a case closes only when the thief is out and every hole is handled', () =>
   assert.equal(openPoints(fixes, { marks }, { state: 'not-locked' }).length, 1)
   const html = closingHtml({ person: '<i>a</i>', leak: '', leakDate: '', causes: [], fixes, file: { marks, closedAt: lock }, after: { state: 'active' }, lock, actions: [], demo: false })
   assert.ok(!html.includes('<i>')); assert.match(html, /Status: <b>OPEN/); assert.match(html, /cause is not known/)
+})
+
+test('whole domain: breach details are joined, unknown breaches are kept, malware counts as urgent', () => {
+  const cat = [{ Name: 'Shop', Title: 'The Shop', BreachDate: '2020-01-02', DataClasses: ['Names'] }, { Name: 'Logs', Title: 'Logs', BreachDate: '2026-01-02', DataClasses: ['Passwords'], IsStealerLog: true }]
+  const r = byAddress(domainHits('x.com', { Ann: ['Shop', 'Brand new'], bob: ['Logs'] }, cat, { cid: ['bank.com'], dee: [] }))
+  assert.deepEqual(r.map((x) => x.email), ['ann@x.com', 'bob@x.com', 'cid@x.com'])
+  assert.deepEqual(r[0]!.hits.map((h) => h.source), ['The Shop', 'Brand new']); assert.equal(judge(r[0]!.hits[0]!).level, 'low'); assert.equal(judge(r[0]!.hits[1]!).level, 'check')
+  assert.equal(judge(r[1]!.hits[0]!).level, 'high'); assert.equal(judge(r[2]!.hits[0]!).level, 'high')
+  assert.deepEqual(domainHits('x.com', {}, cat), [])
+})
+
+test('lookalike websites: valid, unique, without our own, and an unclear answer is never "free"', () => {
+  const l = lookalikes('contoso.co.uk', ['contoso.com'])
+  assert.ok(l.length > 30 && l.length <= 60); assert.equal(new Set(l).size, l.length); assert.ok(!l.includes('contoso.co.uk') && !l.includes('contoso.com'))
+  assert.ok(l.includes('contoso.net') && l.includes('contoso-login.co.uk') && l.includes('c0ntoso.co.uk'))
+  l.forEach((x) => assert.match(x, /^[a-z0-9][a-z0-9-]*(\.[a-z0-9]+)+$/)); assert.deepEqual(lookalikes('nodot'), [])
+  assert.equal(readDns('a', { Status: 3 }, null).state, 'free'); assert.equal(readDns('a', null, null).state, 'unknown'); assert.equal(readDns('a', { Status: 2 }, null).state, 'unknown')
+  const ns = { Status: 0, Answer: [{ type: 2, data: 'ns' }] }
+  assert.deepEqual(readDns('a', ns, { Status: 0, Answer: [{ type: 15, data: '0 .' }] }), { name: 'a', state: 'taken', mail: false }); assert.ok(readDns('a', ns, { Status: 0, Answer: [{ type: 15, data: '10 mx.a.' }] }).mail)
 })

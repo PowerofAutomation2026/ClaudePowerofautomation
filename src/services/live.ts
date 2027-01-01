@@ -13,6 +13,7 @@
  *   Power Platform for Admins V2 (shared_powerplatformadminv2)  Copilot Studio agents: tenant-wide inventory query + ReassignCopilotAgent
  *   (fallbacks for agents: this app's own Dataverse, or the legacy Dataverse connector)
  */
+import { domainHits } from '../domain'
 import { log } from '../oplog'
 import { getClient } from '@microsoft/power-apps/data'
 import { getContext } from '@microsoft/power-apps/app'
@@ -135,6 +136,11 @@ const OPS = {
     o.find((x) => /office365users/i.test(x.ds) && x.norm === 'userprofilev2'),
     o.find((x) => /office365users/i.test(x.ds) && x.method === 'GET' && /\/users\/\{[^}/]+\}$/i.test(bare(x.path)))) },
   // ---- Blast Map ----
+  /** Custom connector from connector/ in this repo: whole-domain search. */
+  myDomains: () => allOps().find((x) => x.norm === 'listmydomains') ?? null,
+  domainBreaches: () => allOps().find((x) => x.norm === 'listdomainbreaches') ?? null,
+  domainMalware: () => allOps().find((x) => x.norm === 'listdomainmalwarelogins') ?? null,
+  breachCatalog: () => allOps().find((x) => x.norm === 'listbreachcatalog') ?? null,
   /** Have I Been Pwned (Independent Publisher): breaches for one address. */
   breaches: () => allOps().find((x) => /pwned/i.test(x.ds) && x.norm === 'allbreachesaccount') ?? null,
   staff: () => allOps().find((x) => /office365users/i.test(x.ds) && x.norm === 'searchuserv2') ?? null,
@@ -157,7 +163,7 @@ const OPS = {
 } as const
 type OpKey = keyof typeof OPS
 const REQUIRED: OpKey[] = ['apps', 'appOwner', 'user']
-const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', breaches: 'Blast Map - breach check (Have I Been Pwned connector)', staff: 'Blast Map - load staff', connections: 'Blast Map - connections of a user', flowOff: 'Blast Map - pause flows (Power Automate for Admins connector)', flowOn: 'Blast Map - resume flows', flowGet: 'Blast Map - confirm a flow is paused', botBlock: 'Blast Map - quarantine an agent', botUnblock: 'Blast Map - release an agent', botStatus: 'Blast Map - confirm a quarantine', revoke: 'Blast Map - revoke sessions (Microsoft Entra ID connector)', account: 'Blast Map - block sign-in (Microsoft Entra ID connector)', bedrock: 'planned for later - Amazon Bedrock agents', syncUser: 'add new owner to an environment (membership, no roles)' }
+const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', breaches: 'Blast Map - breach check (Have I Been Pwned connector)', staff: 'Blast Map - load staff', connections: 'Blast Map - connections of a user', flowOff: 'Blast Map - pause flows (Power Automate for Admins connector)', flowOn: 'Blast Map - resume flows', flowGet: 'Blast Map - confirm a flow is paused', myDomains: 'Blast Map - whole-domain search', domainBreaches: 'Blast Map - whole-domain search', domainMalware: 'Blast Map - whole-domain malware logins', breachCatalog: 'Blast Map - whole-domain search', botBlock: 'Blast Map - quarantine an agent', botUnblock: 'Blast Map - release an agent', botStatus: 'Blast Map - confirm a quarantine', revoke: 'Blast Map - revoke sessions (Microsoft Entra ID connector)', account: 'Blast Map - block sign-in (Microsoft Entra ID connector)', bedrock: 'planned for later - Amazon Bedrock agents', syncUser: 'add new owner to an environment (membership, no roles)' }
 
 const need = (k: OpKey): Op => {
   const o = OPS[k]()
@@ -1009,7 +1015,7 @@ export const liveBackend: Backend = {
   // ---------------- Blast Map ----------------
   blastFeatures() {
     const on = (k: OpKey) => !!OPS[k]()
-    return { breach: on('breaches'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
+    return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
   },
 
   async whoAmI() {
@@ -1042,6 +1048,30 @@ export const liveBackend: Backend = {
     // Public test address of Have I Been Pwned that is always in a breach.
     const hits = await liveBackend.checkBreaches!('account-exists@hibp-integration-tests.com')
     if (!hits.length) throw new Error('The breach service did not find its own test address, so a "clean" answer cannot be trusted. Check the Have I Been Pwned connection and its API key.')
+  },
+
+  async scanDomain(domain) {
+    const ask = async (op: Op, path: string[] = []): Promise<any> => {
+      for (let attempt = 0; ; attempt++) {
+        try { return await callRaw(op, path) } catch (e) {
+          if (!/HTTP 429|rate limit|too many requests/i.test((e as Error).message) || attempt >= 5) throw e
+          await new Promise((r) => setTimeout(r, (Number(/(\d+) second/i.exec((e as Error).message)?.[1] ?? 7) + 1) * 1000))
+        }
+      }
+    }
+    const none = (e: unknown) => /\b404\b/.test((e as Error).message)
+    // The list of verified domains comes first: only then does "nothing found" really mean nothing was found.
+    let mine: any[]
+    try { mine = asList(await ask(need('myDomains'))) } catch (e) { if (!none(e)) throw e; mine = [] }
+    if (!mine.some((d) => String(d?.DomainName ?? d?.domainName ?? '').toLowerCase() === domain)) throw new Error(`${domain} is not verified for this key. Add it under Domain search on haveibeenpwned.com and prove that you own it, then try again.`)
+    const catalog = asList(await ask(need('breachCatalog')))
+    if (!catalog.length) throw new Error('The list of breaches came back empty, so the result cannot be trusted.')
+    const map = (d: any) => { if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('The domain search sent an answer this app cannot read.'); return d as Record<string, unknown> }
+    let breached: Record<string, unknown> = {}, malware: Record<string, unknown> = {}
+    try { breached = map(await ask(need('domainBreaches'), [domain])) } catch (e) { if (!none(e)) throw e }
+    const notes: string[] = [], stolen = OPS.domainMalware()
+    if (stolen) try { malware = map(await ask(stolen, [domain])) } catch (e) { if (!none(e)) notes.push(/\b403\b/.test((e as Error).message) ? 'The list of websites in malware logs was not read. It needs a Pro plan at Have I Been Pwned.' : `Malware logs were not read: ${(e as Error).message.slice(0, 160)}`) }
+    return { hits: domainHits(domain, breached, catalog, malware), notes }
   },
 
   async listStaff() {

@@ -22,6 +22,7 @@
 .PARAMETER Suppliers       Supplier domains to watch (comma separated, optional).
 .PARAMETER Brands          Brand names to watch in news and Reddit (comma separated, optional).
 .PARAMETER AskToLock       The flow also asks "Lock this login?" (Approvals). Only Approve blocks sign-in and ends sessions.
+.PARAMETER DomainSearch    Adds the "Pwned Domain Search" custom connector, to check a whole domain at once.
 .PARAMETER SkipAlertFlow   Deploy the app only, without the Power Automate alert flow.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 
@@ -39,6 +40,7 @@ param(
   [string]$Suppliers,
   [string]$Brands,
   [switch]$AskToLock,
+  [switch]$DomainSearch,
   [switch]$SkipAlertFlow,
   [switch]$SkipPrereqInstall
 )
@@ -142,8 +144,23 @@ $needed = @(
   @{ Label = 'Microsoft Dataverse (optional: live-check agents in other environments)'; Apis = @('shared_commondataserviceforapps'); Link = 'shared_commondataserviceforapps'; Optional = $true },
   @{ Label = 'Office 365 Outlook (optional: email reports and notifications)'; Apis = @('shared_office365'); Link = 'shared_office365'; Optional = $true },
   @{ Label = 'Microsoft Entra ID (optional: Blast Map - revoke sessions, block sign-in)'; Apis = @('shared_azuread'); Link = 'shared_azuread'; Optional = $true },
-  @{ Label = 'Have I Been Pwned (optional: Blast Map - breach check, needs your API key)'; Apis = @('shared_haveibeenpwnedip'); Link = 'shared_haveibeenpwnedip'; Optional = $true }
+  @{ Label = 'Have I Been Pwned (optional: Blast Map - breach check, needs your API key)'; Apis = @('shared_haveibeenpwnedip'); Link = 'shared_haveibeenpwnedip'; Optional = $true },
+  @{ Label = 'Pwned Domain Search (Blast Map - whole domain, run with -DomainSearch)'; Apis = @('shared_*pwned*domain*'); Optional = (-not $DomainSearch) }
 )
+
+if ($DomainSearch) {
+  # The ready-made connector has no whole-domain search, so this adds a small read-only one. It holds no key: you type it once in the connection.
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  $have = (& pac connector list 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+  $listed = ($LASTEXITCODE -eq 0)
+  if ($listed -and $have -match '(?i)pwned.{0,6}domain') { Ok 'Custom connector "Pwned Domain Search" exists' }
+  elseif ($listed) {
+    $o = (& pac connector create --api-definition-file (Join-Path $root 'connector/pwned-domain.swagger.json') --api-properties-file (Join-Path $root 'connector/apiProperties.json') 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok 'Custom connector "Pwned Domain Search" created' }
+    else { Warn "The domain connector could not be created, so the whole-domain check stays off: $o"; $needed[-1].Optional = $true }
+  } else { Warn 'Custom connectors could not be read (does this environment have Dataverse?). The whole-domain check stays off.'; $needed[-1].Optional = $true }
+  $ErrorActionPreference = $prev
+}
 
 function Get-Connections {
   $out = (& pac connection list 2>&1) | Out-String

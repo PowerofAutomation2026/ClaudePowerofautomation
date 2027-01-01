@@ -115,10 +115,15 @@ export const demoBackend: Backend = {
     real.ownerEmail = to.email
     void opts
   },
-  blastFeatures: () => ({ breach: true, staff: true, connections: true, pause: true, quarantine: true, revoke: true, account: true, bedrock: false }),
+  blastFeatures: () => ({ breach: true, domain: true, staff: true, connections: true, pause: true, quarantine: true, revoke: true, account: true, bedrock: false }),
   async whoAmI() { return { me: { id: 'demo-admin', name: 'Demo Admin', email: 'admin@contoso.com' }, params: {} } },
   async testBreachService() { await sleep(200) },
   async checkBreaches(email) { await sleep(350); return LEAKS.filter((l) => l.email === email.toLowerCase()).map((l) => ({ ...l })) },
+  async scanDomain(domain) {
+    await sleep(700)
+    if (domain !== 'contoso.com') throw new Error(`${domain} is not verified for this key. In the demo use contoso.com.`)
+    return { hits: [...LEAKS.map((l) => ({ ...l })), { email: 'former.employee@contoso.com', source: 'Sample forum', date: '2025-11-03', exposed: ['Passwords'] }, { email: 'invoices@contoso.com', source: 'Malware logs, login stolen for payroll.example, bank.example', exposed: ['Passwords'], malware: true }], notes: [] }
+  },
   async listStaff() { await sleep(300); return { emails: people.map((p) => p.email), truncated: false } },
   async listConnections(user, envs, onProgress) {
     const connections: ConnectionInfo[] = []
