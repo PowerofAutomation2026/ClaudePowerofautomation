@@ -14,6 +14,7 @@
  *   (fallbacks for agents: this app's own Dataverse, or the legacy Dataverse connector)
  */
 import { domainHits } from '../domain'
+import { readFacts } from '../trace'
 import { log } from '../oplog'
 import { getClient } from '@microsoft/power-apps/data'
 import { getContext } from '@microsoft/power-apps/app'
@@ -141,6 +142,8 @@ const OPS = {
   domainBreaches: () => allOps().find((x) => x.norm === 'listdomainbreaches') ?? null,
   domainMalware: () => allOps().find((x) => x.norm === 'listdomainmalwarelogins') ?? null,
   breachCatalog: () => allOps().find((x) => x.norm === 'listbreachcatalog') ?? null,
+  ipLookup: () => allOps().find((x) => x.norm === 'lookupaddress') ?? null,
+  webSearch: () => allOps().find((x) => x.norm === 'searchweb') ?? null,
   /** Have I Been Pwned (Independent Publisher): breaches for one address. */
   breaches: () => allOps().find((x) => /pwned/i.test(x.ds) && x.norm === 'allbreachesaccount') ?? null,
   staff: () => allOps().find((x) => /office365users/i.test(x.ds) && x.norm === 'searchuserv2') ?? null,
@@ -1015,7 +1018,7 @@ export const liveBackend: Backend = {
   // ---------------- Blast Map ----------------
   blastFeatures() {
     const on = (k: OpKey) => !!OPS[k]()
-    return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
+    return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), ip: on('ipLookup'), search: on('webSearch'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
   },
 
   async whoAmI() {
@@ -1048,6 +1051,13 @@ export const liveBackend: Backend = {
     // Public test address of Have I Been Pwned that is always in a breach.
     const hits = await liveBackend.checkBreaches!('account-exists@hibp-integration-tests.com')
     if (!hits.length) throw new Error('The breach service did not find its own test address, so a "clean" answer cannot be trusted. Check the Have I Been Pwned connection and its API key.')
+  },
+
+  async checkIp(ip) { return readFacts(ip, await callRaw(need('ipLookup'), [], undefined, { q: ip })) },
+  async searchWeb(q) {
+    const d = await callRaw(need('webSearch'), [], undefined, { q, count: 20 })
+    if (!d || typeof d !== 'object') throw new Error('The web search sent an answer this app cannot read.')
+    return Array.isArray(d.web?.results) ? d.web.results : []
   },
 
   async scanDomain(domain) {

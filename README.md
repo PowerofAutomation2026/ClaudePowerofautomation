@@ -303,3 +303,21 @@ Inside the app the check works only if an admin adds `https://dns.google` to con
 Facebook, Instagram, X, LinkedIn, TikTok and YouTube give apps no open search. The app opens the right search and help page for each and keeps your result. For automatic alerts it prepares a Google Alert whose RSS address you paste into the flow settings. Google sees only part of these networks.
 
 Not tested in a live tenant yet: the custom connector, the HTTP steps and the registry answers.
+
+## v1.16.0 - Blast Map: dark web trackers, account search, trace map
+
+**Fixed:** in earlier versions, when Have I Been Pwned refused the key, the alert flow could end without an email. Now it reports "NOT checked". Replace an older flow.
+
+| New | How it works | Limits |
+|---|---|---|
+| Ransomware leak sites | the flow reads the public tracker ransomware.live every 6 hours | names can match another company. Its terms limit republishing the data |
+| Malware logs | the flow asks Hudson Rock once a day how many staff computers are in stolen-login logs (sends your domain) | counts only. The answer format comes from public examples; if it changes, the email says "not checked" |
+| Fake website signs | the flow opens new lookalike sites from Microsoft's servers and marks those that show your name and ask for a password | a site can hide from servers |
+| Social accounts | `-AccountSearch`: Brave Search finds account pages with your name, in the app and once a day in the flow | only what the search engine has seen |
+| Whole domain in the flow | with `-DomainSearch`, one question covers all addresses, also old staff | the domain must be verified |
+| Trace map | places of unknown sign-ins, VPN, Tor, proxy and server check (`-IpCheck`, sends only the address to ipapi.is), network owner, letter to keep logs | a place is the network's, not the person's. Hidden home proxies are often not detected |
+| Slip finder | looks in your own log for the same session or unusual device at an address without VPN | a lead, not proof. It can be an innocent person |
+
+The flow is refused by some environments when it uses custom connectors. The script then adds it without them.
+Only the police can ask a network owner who used an address. Do not contact, track or hack back.
+The map data is Natural Earth (public domain). `tests/flowsim.ts` runs the whole flow with pretend answers.

@@ -1,0 +1,21 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Brand Web Search", "description": "Web search used to find accounts that pretend to be your brand. Uses the Brave Search API. Read only.", "version": "1.0" },
+  "host": "api.search.brave.com",
+  "basePath": "/res/v1",
+  "schemes": ["https"],
+  "consumes": [],
+  "produces": ["application/json"],
+  "paths": {
+    "/web/search": {
+      "get": { "operationId": "SearchWeb", "summary": "Search the web", "description": "Web results for a search text",
+        "parameters": [
+          { "name": "q", "in": "query", "required": true, "type": "string", "description": "Search text", "x-ms-summary": "Search text" },
+          { "name": "count", "in": "query", "required": false, "type": "integer", "description": "Number of results, at most 20", "x-ms-summary": "Count" },
+          { "name": "freshness", "in": "query", "required": false, "type": "string", "description": "pd = past day, pw = past week", "x-ms-summary": "Freshness" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object", "properties": { "web": { "type": "object", "properties": { "results": { "type": "array", "items": { "type": "object", "properties": { "title": { "type": "string" }, "url": { "type": "string" }, "description": { "type": "string" } } } } } } } } } } }
+    }
+  },
+  "securityDefinitions": { "api_key": { "type": "apiKey", "in": "header", "name": "X-Subscription-Token" } },
+  "security": [{ "api_key": [] }]
+}

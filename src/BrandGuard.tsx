@@ -1,16 +1,22 @@
 import { useEffect, useState } from 'react'
-import { checkSite, lookalikes, rdapUrl, SOCIAL, socialAlert } from './brand'
-import type { Site } from './brand'
+import { checkSite, judgeAccounts, lookalikes, rdapUrl, SOCIAL, socialAlert, socialQuery } from './brand'
+import type { Account, Site } from './brand'
 import { cleanDomain } from './alertFlow'
-import type { Person } from './types'
-import { download, toCsv } from './util'
+import type { Backend, Person } from './types'
+import { download, errText, toCsv } from './util'
 
 const get = <T,>(k: string, d: T): T => { try { return JSON.parse(localStorage.getItem(k) ?? 'null') as T ?? d } catch { return d } }
 const put = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* ignore */ } }
 export const OURS = 'occ.brand.ours'
 
 /** Fake websites (checked through DNS) and fake social accounts (opened for a person to judge). */
-export function BrandGuard({ me, demo }: { me: Person | null; demo: boolean }) {
+export function BrandGuard({ me, demo, backend, can }: { me: Person | null; demo: boolean; backend: Backend; can: boolean }) {
+  const [own, setOwn] = useState<string>(() => get('occ.brand.own', demo ? 'https://x.com/contoso' : '')), [acc, setAcc] = useState<Account[] | null>(null), [look, setLook] = useState(false), [accError, setAccError] = useState<string | null>(null)
+  const findAccounts = async () => {
+    setLook(true); setAccError(null); setAcc(null)
+    try { const r = []; for (const n of SOCIAL) r.push(...await backend.searchWeb!(socialQuery(brand.trim(), n.host))); setAcc(judgeAccounts(brand, r, own.split(/[\s,;]+/).filter(Boolean))) } catch (e) { setAccError(errText(e)) }
+    setLook(false)
+  }
   const [domain, setDomain] = useState(demo ? 'contoso.com' : ''), [brand, setBrand] = useState(demo ? 'Contoso' : '')
   const [sites, setSites] = useState<Site[]>([]), [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null), [done, setDone] = useState('')
   const [ours, setOurs] = useState<string[]>(() => get(OURS, []))
@@ -50,7 +56,12 @@ export function BrandGuard({ me, demo }: { me: Person | null; demo: boolean }) {
           <div className="bm-side">{mine ? <span className="pill ok">ours</span> : s.state === 'taken' && <span className={`pill ${s.mail ? 'bad' : 'warn'}`}>{s.mail ? 'check first' : 'check'}</span>}<button className="btn sm" aria-label={`${mine ? 'Not ours' : 'This is ours'}: ${s.name}`} onClick={() => mark(s.name)}>{mine ? 'Not ours' : 'This is ours'}</button></div></div>) })}</div>
       <p className="bm-note">Do not visit a suspicious site on a work computer. To have one removed, send the registrar proof of your brand. This checks up to 60 likely names, not every possible fake.</p>
       <h3>Fake social media accounts</h3>
-      <p className="bm-note">These networks have no open search for apps, so you look and decide. Open each search, note what you find, and report fakes.</p>
+      {can ? <><div className="bm-form"><label className="wide">Your own accounts (links, so they are not listed)<input value={own} placeholder="https://x.com/yourcompany" onChange={(e) => { setOwn(e.target.value); put('occ.brand.own', e.target.value) }} /></label></div>
+        <button className="btn primary" disabled={look || brand.trim().length < 3} onClick={() => void findAccounts()}>{look ? 'Searching…' : 'Find accounts with my name'}</button>
+        {accError && <div className="banner bm-err" role="alert">{accError}</div>}
+        {acc && <p aria-live="polite"><b>{acc.length ? `${acc.length} account(s) use your name.` : 'The web search found no account with your name.'}</b> A web search does not see every account, and a shared name is not always a fake.</p>}
+        <div className="col">{acc?.map((a) => <div key={a.network + a.handle} className="item bm-acc"><div><div className="name">{a.network}: {a.handle}</div><div className="bm-note">{a.why} <a href={a.url} target="_blank" rel="noreferrer">Open</a>, <a href={SOCIAL.find((n) => n.name === a.network)!.report} target="_blank" rel="noreferrer">report a fake</a></div></div><div className="bm-side"><span className={`pill ${a.level === 'likely' ? 'bad' : 'warn'}`}>{a.level === 'likely' ? 'check first' : 'check'}</span></div></div>)}</div></> : <p className="bm-note">To let the app search by itself, run the deploy script with -AccountSearch.</p>}
+      <p className="bm-note">You can also look by hand, which can find more:</p>
       {brand.trim().length > 1 && <div className="col">{SOCIAL.map((n) => (
         <div key={n.name} className="item"><div><div className="name">{n.name}</div><div className="bm-note"><a href={n.search(q)} target="_blank" rel="noreferrer">Search for {brand.trim()}</a>, <a href={n.report} target="_blank" rel="noreferrer">report a fake</a></div></div>
           <div className="bm-side"><select aria-label={`Result on ${n.name}`} value={found[n.name] ?? ''} onChange={(e) => { const f = { ...found, [n.name]: e.target.value }; setFound(f); put('occ.brand.social', f) }}><option value="">Not checked</option><option value="ok">No fake seen</option><option value="fake">Fake found</option><option value="sent">Reported</option></select></div></div>))}</div>}

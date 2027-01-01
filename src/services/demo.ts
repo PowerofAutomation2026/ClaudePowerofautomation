@@ -115,10 +115,11 @@ export const demoBackend: Backend = {
     real.ownerEmail = to.email
     void opts
   },
-  blastFeatures: () => ({ breach: true, domain: true, staff: true, connections: true, pause: true, quarantine: true, revoke: true, account: true, bedrock: false }),
+  blastFeatures: () => ({ breach: true, domain: true, ip: true, search: true, staff: true, connections: true, pause: true, quarantine: true, revoke: true, account: true, bedrock: false }),
   async whoAmI() { return { me: { id: 'demo-admin', name: 'Demo Admin', email: 'admin@contoso.com' }, params: {} } },
   async testBreachService() { await sleep(200) },
   async checkBreaches(email) { await sleep(350); return LEAKS.filter((l) => l.email === email.toLowerCase()).map((l) => ({ ...l })) },
+  async searchWeb(q) { await sleep(150); return q.includes('instagram.com') ? [{ title: 'Contoso Support', url: 'https://www.instagram.com/contoso_support/' }] : q.includes('x.com') ? [{ title: 'Contoso', url: 'https://x.com/contoso' }, { title: 'A post', url: 'https://x.com/someone/status/1' }] : q.includes('facebook.com') ? [{ title: 'Contoso Fans', url: 'https://www.facebook.com/contosofans' }] : [] },
   async scanDomain(domain) {
     await sleep(700)
     if (domain !== 'contoso.com') throw new Error(`${domain} is not verified for this key. In the demo use contoso.com.`)

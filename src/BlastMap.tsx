@@ -7,6 +7,9 @@ import { evidenceHtml, groupIps, parseSignIns, sha256 } from './evidence'
 import type { SignIn } from './evidence'
 import { byAddress } from './domain'
 import { BrandGuard, OURS } from './BrandGuard'
+import { TraceMap, tracePins } from './TraceMap'
+import { findLeads, mapSvg, verdict } from './trace'
+import type { IpFacts } from './trace'
 import { FireDrill } from './FireDrill'
 import { CloseCase } from './CloseCase'
 import { lockedAt } from './cause'
@@ -14,7 +17,7 @@ import { briefHtml, sampleSignIns, thiefChanges } from './insight'
 import { saveBlob } from './report'
 import { runTransfer } from './transferPlan'
 import type { Asset, AuditEntry, Backend, BlastFeature, ConnectionInfo, Env, LeakHit, Person } from './types'
-import { ago, download, portalUrl, toCsv } from './util'
+import { ago, download, portalUrl, toCsv, errText } from './util'
 
 const store = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem(k); return v ? (JSON.parse(v) as T) : d } catch { return d } },
@@ -22,7 +25,7 @@ const store = {
 }
 const LEVEL: Record<Level, { text: string; pill: string }> = { high: { text: 'act now', pill: 'bad' }, check: { text: 'check', pill: 'warn' }, low: { text: 'low', pill: 'mut' } }
 const NEEDS: Record<BlastFeature, string> = {
-  breach: 'Breach check: add the "Have I Been Pwned" connector with your API key. You can still paste known leaks.', domain: 'Whole-domain check: run the deploy script with -DomainSearch. It needs a domain verified at Have I Been Pwned.', staff: 'Load staff: needs the Office 365 Users connector.',
+  breach: 'Breach check: add the "Have I Been Pwned" connector with your API key. You can still paste known leaks.', domain: 'Whole-domain check: run the deploy script with -DomainSearch. It needs a domain verified at Have I Been Pwned.', ip: 'VPN check: run the deploy script with -IpCheck.', search: 'Search for fake accounts: run the deploy script with -AccountSearch.', staff: 'Load staff: needs the Office 365 Users connector.',
   connections: 'Connections: needs the Power Apps for Admins connector.', pause: 'Pause flows: add the "Power Automate for Admins" connector.',
   quarantine: 'Quarantine agents: needs the Power Platform for Admins V2 connector.',
   revoke: 'Revoke sessions: add the "Microsoft Entra ID" connector.', account: 'Block sign-in: add the "Microsoft Entra ID" connector.', bedrock: 'Amazon Bedrock agents: planned for later.',
@@ -30,7 +33,6 @@ const NEEDS: Record<BlastFeature, string> = {
 type Undo = { id: string; kind: 'pause' | 'quarantine' | 'block' | 'handover'; person: Person; asset?: Asset; to?: Person }
 type PersonRow = { email: string; hits: LeakHit[]; unchecked?: string; outside?: boolean }
 const SHOW = 200
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** One dot per item, grouped by environment around the person. The lists below carry the same facts as text. */
 function BlastChart({ person, assets, st, leakDate, locked }: { person: Person; assets: Asset[]; st: Record<string, ItemState>; leakDate: string; locked: boolean }) {
@@ -452,7 +454,7 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
               <td>{a.kind === 'agent' ? agentLabel(a) : a.kind}</td><td>{a.envName}</td><td>{ago(a.modifiedTime)}{changedSince(a, leakDate) && <div><span className="pill bad">after the leak</span></div>}</td>
               <td>{aws ? 'handle in AWS' : s.paused && s.handed ? `handed over, ${a.kind === 'agent' ? 'quarantined' : 'paused'}` : s.paused ? (a.kind === 'agent' ? 'quarantined' : 'paused') : s.handed ? 'handed over' : s.unconfirmed ? 'not confirmed' : a.state}</td></tr>) })}</tbody></table></section>
 
-        <Evidence key={person.id} person={person} assets={assets} hits={hits} leakDate={leakDate} demo={demo} log={log} flash={flash} openItems={suspicious.filter((a) => !st[a.key]?.paused).length} />
+        <Evidence backend={backend} canIp={!!can.ip} key={person.id} person={person} assets={assets} hits={hits} leakDate={leakDate} demo={demo} log={log} flash={flash} openItems={suspicious.filter((a) => !st[a.key]?.paused).length} />
       </>)}
 
       {(undo.length > 0 || log.length > 0) && <section className="card">
@@ -462,16 +464,17 @@ export default function BlastMap({ backend, demo, envs, hidden, onBusy, onAudit,
         <div className="tw"><table><tbody>{[...log].reverse().slice(0, 30).map((l, i) => <tr key={i}><td>{new Date(l.at).toLocaleString()}</td><td>{l.action}</td><td>{l.target}</td><td><span className={`pill ${l.status === 'failed' ? 'bad' : l.status === 'done' ? 'ok' : 'warn'}`}>{l.status === 'dry' ? 'dry run' : l.status === 'unconfirmed' ? 'sent, not confirmed' : l.status}</span>{l.demo && ' demo'}</td></tr>)}</tbody></table></div>
       </section>}
 
-      <BrandGuard me={demo ? null : me} demo={demo} />
+      <BrandGuard me={demo ? null : me} demo={demo} backend={backend} can={!!can.search} />
       <AutoAlerts me={demo ? null : me} appUrl={appUrl} flash={flash} />
     </div>)
 }
 
 /** Evidence for a police report, from the company's own sign-in logs. */
-function Evidence({ person, assets, hits, leakDate, demo, log, flash, openItems }: { openItems: number; person: Person; assets: Asset[]; hits: LeakHit[]; leakDate: string; demo: boolean; log: ContainEntry[]; flash: (m: string) => void }) {
+function Evidence({ backend, canIp, person, assets, hits, leakDate, demo, log, flash, openItems }: { backend: Backend; canIp: boolean; openItems: number; person: Person; assets: Asset[]; hits: LeakHit[]; leakDate: string; demo: boolean; log: ContainEntry[]; flash: (m: string) => void }) {
   const [file, setFile] = useState<{ name: string; hash: string; rows: SignIn[] } | null>(null)
   const [pick, setPick] = useState<Set<string>>(new Set())
   const [f, setF] = useState({ company: '', contact: '', what: '' })
+  const [facts, setFacts] = useState<Record<string, IpFacts>>({})
   const [error, setError] = useState<string | null>(null)
   const res = useMemo(() => (file ? groupIps(file.rows, person.email, leakDate || '0000') : null), [file, person, leakDate])
   useEffect(() => { setPick(new Set(res?.groups.filter((g) => g.suspect).map((g) => g.ip))) }, [res])
@@ -482,7 +485,8 @@ function Evidence({ person, assets, hits, leakDate, demo, log, flash, openItems 
     try { const buf = await x.arrayBuffer(); setFile({ name: x.name, hash: await sha256(buf), rows: parseSignIns(new TextDecoder().decode(buf)) }) } catch (e) { setError(errText(e)) }
   }
   const save = () => {
-    const html = evidenceHtml({ ...f, person: person.email, leak: [...new Set(hits.map((h) => h.source))].join(', '), leakDate, file: file!.name, hash: file!.hash, groups: res!.groups.filter((g) => pick.has(g.ip)), demo, changes: changes.map((c) => ({ at: c.at, name: c.asset.name, kind: c.asset.kind, env: c.asset.envName, ip: c.signIn.ip, signIn: c.signIn.at, minutes: c.minutes })), actions: log.filter((l) => l.person === person.email && !l.dryRun && l.demo === demo) })
+    const chosen = res!.groups.filter((g) => pick.has(g.ip)), leads = findLeads(file!.rows, person.email, pick, leakDate || '0000', facts), pins = tracePins(res!.groups, pick, leads, mine, leakDate || '0000', facts)
+    const html = evidenceHtml({ ...f, person: person.email, leak: [...new Set(hits.map((h) => h.source))].join(', '), leakDate, file: file!.name, hash: file!.hash, groups: chosen, demo, map: pins.length ? mapSvg(pins, false) : undefined, trace: [...chosen, ...leads.filter((l) => !pick.has(l.ip))].map((g) => ({ ip: g.ip, about: verdict(facts[g.ip]), owner: facts[g.ip]?.owner ?? '', abuse: facts[g.ip]?.abuse ?? '' })), leads: leads.map((l) => ({ ip: l.ip, place: facts[l.ip]?.place ?? l.rows[0]!.location, times: l.rows.slice(0, 20).map((r) => r.at).join(', '), why: l.why })), changes: changes.map((c) => ({ at: c.at, name: c.asset.name, kind: c.asset.kind, env: c.asset.envName, ip: c.signIn.ip, signIn: c.signIn.at, minutes: c.minutes })), actions: log.filter((l) => l.person === person.email && !l.dryRun && l.demo === demo) })
     saveBlob('police-evidence-pack.html', html, 'text/html'); flash('Evidence pack downloaded')
   }
   const mine = useMemo(() => file?.rows.filter((r) => r.user === person.email.toLowerCase()) ?? [], [file, person])
@@ -491,8 +495,8 @@ function Evidence({ person, assets, hits, leakDate, demo, log, flash, openItems 
       <h2>Evidence for the police</h2>
       <p>Find where the unknown sign-ins came from, using your own Microsoft logs.</p>
       <p className="bm-note">An IP address shows a network, often a VPN. It does not show who or where the person is. The police can ask the network owner. Do not contact, track or hack back.</p>
-      <ol className="bm-note"><li>Open <a href="https://entra.microsoft.com" target="_blank" rel="noreferrer">Microsoft Entra admin center</a>, go to Sign-in logs, filter on {person.email} and the last month. Microsoft deletes them after 30 days at most (7 days on the free plan), so do this today.</li><li>Choose Download, CSV. Keep that file unchanged.</li><li>Open it here. The file stays in this browser.</li></ol>
-      <input type="file" accept=".csv,text/csv" aria-label="Sign-in log CSV" onChange={(e) => void load(e.target.files?.[0])} />
+      <ol className="bm-note"><li>Open <a href="https://entra.microsoft.com" target="_blank" rel="noreferrer">Microsoft Entra admin center</a>, go to Sign-in logs, last month. Keep all users in it if you can (this helps to find a slip), or filter on {person.email}. Microsoft deletes them after 30 days at most (7 days on the free plan), so do this today.</li><li>Choose Download, JSON (best for the map) or CSV. Keep that file unchanged.</li><li>Open it here. The file stays in this browser.</li></ol>
+      <input type="file" accept=".csv,.json,text/csv,application/json" aria-label="Sign-in log CSV" onChange={(e) => void load(e.target.files?.[0])} />
       {demo && <button className="btn sm" onClick={() => void load(new File([sampleSignIns(person, assets, leakDate, lockedAt(log, person.email, demo))], 'sample-sign-ins.csv'))}>Use sample log</button>}
       {error && <div className="banner bm-err" role="alert">{error}</div>}
       {res && (<>
@@ -500,6 +504,7 @@ function Evidence({ person, assets, hits, leakDate, demo, log, flash, openItems 
         <div className="col">{res.groups.slice(0, 100).map((g) => (
           <div key={g.ip} className="item"><input type="checkbox" aria-label={`${g.ip} is not ours`} checked={pick.has(g.ip)} onChange={() => setPick((p) => { const n = new Set(p); n.has(g.ip) ? n.delete(g.ip) : n.add(g.ip); return n })} />
             <div><div className="name">{g.ip} · {g.locations.join(' / ')}</div><div className="bm-note">{g.reason} {g.ok} worked, {g.failed} failed. {new Date(g.first).toLocaleString()} to {new Date(g.last).toLocaleString()}. <a href={`https://rdap.org/ip/${encodeURIComponent(g.ip)}`} target="_blank" rel="noreferrer">Network owner</a></div></div></div>))}</div>
+        <TraceMap backend={backend} demo={demo} can={canIp} all={file!.rows} mine={mine} person={person.email} groups={res.groups} picked={pick} leakDate={leakDate} facts={facts} setFacts={setFacts} contact={f.contact} company={f.company} />
         <h3>Thief timeline</h3>
         {!pick.size ? <p className="bm-note">Tick an unknown address to see what changed right after it signed in.</p> : changes.length ? <><p><b>{changes.length} item(s) changed within 2 hours after an unknown sign-in.</b> Check these first.</p>
           <ol className="bm-time">{changes.slice(0, 50).map((c) => <li key={c.asset.key}><div className="bm-note">{new Date(c.signIn.at).toLocaleString()}: sign-in from {c.signIn.ip} ({c.signIn.location})</div><div><b>{c.minutes} min later:</b> {c.asset.kind} <a href={portalUrl(c.asset)} target="_blank" rel="noreferrer">{c.asset.name}</a> changed in {c.asset.envName}</div></li>)}</ol></> : <p>No item has its last change within 2 hours after the ticked sign-ins.</p>}
@@ -516,11 +521,11 @@ function Evidence({ person, assets, hits, leakDate, demo, log, flash, openItems 
 
 /** Settings for the Power Automate flow that watches when nobody has this app open. */
 function AutoAlerts({ me, appUrl, flash }: { me: Person | null; appUrl: string; flash: (m: string) => void }) {
-  const [f, setF] = useState(() => store.get('occ.alertflow', { alertTo: '', domains: '', suppliers: '', brands: '', feeds: '', checkPeople: true, notifyEmployee: false, askToLock: false, checkLookalikes: true, perMinute: 10, appUrl: '' }))
+  const [f, setF] = useState(() => store.get('occ.alertflow', { alertTo: '', domains: '', suppliers: '', brands: '', feeds: '', checkPeople: true, notifyEmployee: false, askToLock: false, checkLookalikes: true, checkDarkWeb: true, perMinute: 10, appUrl: '' }))
   const [errors, setErrors] = useState<string[]>([])
   useEffect(() => { store.set('occ.alertflow', f) }, [f])
   useEffect(() => { setF((x) => ({ ...x, alertTo: x.alertTo || me?.email || '', domains: x.domains || me?.email.split('@')[1] || '', appUrl: x.appUrl || appUrl })) }, [me, appUrl])
-  const settings = (): AlertSettings => ({ alertTo: splitList(f.alertTo), domains: splitList(f.domains).map(cleanDomain), suppliers: splitList(f.suppliers).map(cleanDomain), brands: splitList(f.brands), extraFeeds: splitList(f.feeds), checkPeople: f.checkPeople, notifyEmployee: f.checkPeople && f.notifyEmployee, askToLock: f.checkPeople && !!f.askToLock, checkLookalikes: f.checkLookalikes !== false, ownSites: store.get<string[]>(OURS, []), perMinute: f.perMinute, appUrl: f.appUrl.trim() })
+  const settings = (): AlertSettings => ({ alertTo: splitList(f.alertTo), domains: splitList(f.domains).map(cleanDomain), suppliers: splitList(f.suppliers).map(cleanDomain), brands: splitList(f.brands), extraFeeds: splitList(f.feeds), checkPeople: f.checkPeople, notifyEmployee: f.checkPeople && f.notifyEmployee, askToLock: f.checkPeople && !!f.askToLock, checkLookalikes: f.checkLookalikes !== false, checkDarkWeb: f.checkDarkWeb !== false, ownSites: store.get<string[]>(OURS, []), perMinute: f.perMinute, appUrl: f.appUrl.trim() })
   const build = () => {
     const s = settings(), e = checkSettings(s)
     setErrors(e)
@@ -540,12 +545,13 @@ function AutoAlerts({ me, appUrl, flash }: { me: Person | null; appUrl: string; 
       </div>
       <label className="row bm-check"><input type="checkbox" checked={f.checkPeople} onChange={(e) => setF({ ...f, checkPeople: e.target.checked })} /> Check all staff when a new breach appears (needs a paid Have I Been Pwned key, sends staff addresses to it)</label>
       <label className="row bm-check"><input type="checkbox" checked={f.checkLookalikes !== false} onChange={(e) => setF({ ...f, checkLookalikes: e.target.checked })} /> Look once a day for new websites that look like my domain (at 00:10 UTC, and the full list every Monday)</label>
+      <label className="row bm-check"><input type="checkbox" checked={f.checkDarkWeb !== false} onChange={(e) => setF({ ...f, checkDarkWeb: e.target.checked })} /> Watch ransomware leak sites and malware logs for my company and suppliers (through ransomware.live and Hudson Rock; sends my domain to Hudson Rock)</label>
       <label className="row bm-check"><input type="checkbox" disabled={!f.checkPeople} checked={f.checkPeople && f.notifyEmployee} onChange={(e) => setF({ ...f, notifyEmployee: e.target.checked })} /> Also email the affected person</label>
       <label className="row bm-check"><input type="checkbox" disabled={!f.checkPeople} checked={f.checkPeople && !!f.askToLock} onChange={(e) => setF({ ...f, askToLock: e.target.checked })} /> Ask me "Lock this login?" when a password leaked. Approve blocks sign-in and ends sessions, and this person's flows may stop. Nothing happens without an answer.</label>
       {errors.length > 0 && <div className="banner bm-err" role="alert">{errors.join(' ')}</div>}
       <button className="btn primary" onClick={build} style={{ marginTop: 8 }}>Download the flow</button>
       <ol className="bm-note"><li>In <a href="https://make.powerautomate.com" target="_blank" rel="noreferrer">Power Automate</a>, open Solutions, Import solution, and choose the file.</li><li>Pick or create the connections it asks for.</li><li>Open "Blast Map - Breach watch", turn it on, and run it once.</li></ol>
-      <p className="bm-note">Brand mentions come from public news and Reddit search and can be false alarms. Facebook, Instagram, X, LinkedIn and TikTok do not offer an open feed, so they are covered only as far as news or your own alert feeds report on them.</p>
+      <p className="bm-note">Brand mentions come from public news and Reddit search and can be false alarms. The flow that the deploy script adds can do more than this download: whole-domain breach search (-DomainSearch) and a daily search for social accounts (-AccountSearch).</p>
       {splitList(f.brands).length > 0 && <details className="bm-note"><summary>Show the feeds it will read</summary><ul>{splitList(f.brands).flatMap(brandFeeds).map((u) => <li key={u} style={{ overflowWrap: 'anywhere' }}>{u}</li>)}</ul></details>}
     </section>)
 }

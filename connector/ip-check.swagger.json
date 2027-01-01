@@ -1,0 +1,18 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "IP Address Check", "description": "Tells whether an address is a VPN, Tor, a proxy or a rented server, and who runs the network. Uses ipapi.is. Read only.", "version": "1.0" },
+  "host": "api.ipapi.is",
+  "basePath": "/",
+  "schemes": ["https"],
+  "consumes": [],
+  "produces": ["application/json"],
+  "paths": {
+    "/": {
+      "get": { "operationId": "LookupAddress", "summary": "Check an address", "description": "Network owner, approximate place and VPN signs of one IP address",
+        "parameters": [{ "name": "q", "in": "query", "required": true, "type": "string", "description": "IP address", "x-ms-summary": "IP address" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    }
+  },
+  "securityDefinitions": { "api_key": { "type": "apiKey", "in": "query", "name": "key" } },
+  "security": [{ "api_key": [] }]
+}

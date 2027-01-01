@@ -3,10 +3,9 @@ import { parseLeaks } from './blast'
 import { drillRow, drillTrend, rankDrill, rememberDrill } from './insight'
 import type { DrillMemory, DrillRow } from './insight'
 import type { Backend, Env } from './types'
-import { download, toCsv } from './util'
+import { download, toCsv, errText } from './util'
 
 const MAX = 10
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
 /** Practice run before any leak: who would hurt the business most. Reads only. */
 export function FireDrill({ backend, demo, envs, text, busy, setBusy, canConns }: { backend: Backend; demo: boolean; envs: Env[]; text: string; busy: string | null; setBusy: (s: string | null) => void; canConns: boolean }) {

@@ -1,3 +1,7 @@
+import { findLeads, impossibleTrips, isPublicIp, keepLogsLetter, mapSvg, readFacts, verdict } from '../src/trace'
+import { simulate } from './flowsim'
+import type { Answer } from './flowsim'
+import { accountOf, judgeAccounts } from '../src/brand'
 import { lookalikes, readDns } from '../src/brand'
 import { byAddress, domainHits } from '../src/domain'
 import assert from 'node:assert/strict'
@@ -58,7 +62,7 @@ for (const askToLock of [false, true]) test(`flow: every reference resolves and 
   walk(def.actions)
   for (const e of exprs) {
     for (const m of e.matchAll(/(?:outputs|body|items|actions)\('([^']+)'\)/g)) assert.ok(names.has(m[1]!), `${m[1]} in ${e}`)
-    for (const m of e.matchAll(/variables\('([^']+)'\)/g)) assert.ok(['People', 'Mentions', 'Problems', 'FeedProblems', 'FakeSites', 'SiteDate', 'SiteText'].includes(m[1]!))
+    for (const m of e.matchAll(/variables\('([^']+)'\)/g)) assert.ok(['People', 'Mentions', 'Problems', 'FeedProblems', 'FakeSites', 'SiteDate', 'SiteText', 'SiteSign', 'DarkWeb', 'Accounts'].includes(m[1]!))
     const code = e.replace(/'(?:[^']|'')*'/g, "''"); let d = 0
     for (const c of code) { if (c === '(') d++; if (c === ')') d--; assert.ok(d >= 0, e) }
     if (code.includes('@')) assert.equal(d, 0, e)
@@ -161,4 +165,103 @@ test('lookalike websites: valid, unique, without our own, and an unclear answer 
   assert.equal(readDns('a', { Status: 3 }, null).state, 'free'); assert.equal(readDns('a', null, null).state, 'unknown'); assert.equal(readDns('a', { Status: 2 }, null).state, 'unknown')
   const ns = { Status: 0, Answer: [{ type: 2, data: 'ns' }] }
   assert.deepEqual(readDns('a', ns, { Status: 0, Answer: [{ type: 15, data: '0 .' }] }), { name: 'a', state: 'taken', mail: false }); assert.ok(readDns('a', ns, { Status: 0, Answer: [{ type: 15, data: '10 mx.a.' }] }).mail)
+})
+
+// ---------- the flow, run step by step with pretend answers ----------
+const FULL: AlertSettings = { alertTo: ['Boss@x.com'], domains: ['contoso.com'], suppliers: ['payroll.example'], brands: ['Contoso'], extraFeeds: [], checkPeople: true, notifyEmployee: false, askToLock: true, checkLookalikes: true, checkDarkWeb: true, perMinute: 60, appUrl: 'https://apps.powerapps.com/play/e/x', domainApi: 'shared_new-5fpwned', searchApi: 'shared_new-5fbrand' }
+const NOW = '2026-12-30T00:10:05Z', b64 = (x: any) => ({ '$content-type': 'application/rdap+json', $content: Buffer.from(typeof x === 'string' ? x : JSON.stringify(x)).toString('base64') })
+const breach = (Name: string, AddedDate: string, o: any = {}) => ({ Name, Title: `${Name} title`, Domain: 'shop.example', AddedDate, BreachDate: '2026-12-01', PwnCount: 5, DataClasses: ['Email addresses', 'Passwords'], IsStealerLog: false, ...o })
+const world = (over: Record<string, Answer | ((p: any) => Answer)> = {}) => (op: string, p: any): Answer => {
+  const key = op === 'GET' ? Object.keys(over).find((k) => p.includes(k)) : op
+  const o = key ? over[key] : undefined
+  if (o) return typeof o === 'function' ? o(p) : o
+  if (op === 'AllBreaches') return { body: [breach('Shop', '2026-12-29T20:00:00Z'), breach('Old', '2026-12-01T00:00:00Z')] }
+  if (op === 'ListMyDomains') return { body: [{ DomainName: 'Contoso.com' }] }
+  if (op === 'ListDomainBreaches') return { body: { 'Ann.Lee': ['Old', 'Shop'], boss: ['Shop'], cid: ['Old'] } }
+  if (op === 'AllBreachesAccount') return p.account.startsWith('account-exists') || /^ann@/i.test(p.account) ? { body: [breach('Shop', '2026-12-29T20:00:00Z')] } : { status: 404 }
+  if (op === 'SearchUserV2') return { body: { value: [{ Id: '1', Mail: 'Ann@Contoso.com' }, { Id: '2', Mail: 'bob@contoso.com' }, { Id: '3', Mail: null }] } }
+  if (op === 'ListFeedItems') return { body: [] }
+  if (op === 'SearchWeb') return { body: p.q.includes('instagram') ? { web: { results: [{ title: 'Help', url: 'https://www.instagram.com/contoso_support/' }, { title: 'No', url: 'https://www.instagram.com/other/' }] } } : {} }
+  if (op === 'StartAndWaitForAnApproval') return { body: { outcome: 'Approve' } }
+  if (['SendEmailV2', 'PostMessageToConversation', 'UpdateUser', 'RefreshTokens'].includes(op)) return { body: {} }
+  if (op === 'GET') {
+    if (p.includes('dns.google')) return { body: p.includes('name=contoso.net&') || p.includes('name=contoso.org&') ? { Status: 0, Answer: [{ type: 2 }] } : { Status: 3 } }
+    if (p.includes('/domain/contoso.net')) return { body: b64({ events: [{ eventAction: 'last changed', eventDate: '2026-12-29T01:00:00Z' }, { eventAction: 'registration', eventDate: '2026-12-29T09:00:00Z' }] }) }
+    if (p.includes('/domain/contoso.org')) return { body: b64({ events: [{ eventAction: 'registration', eventDate: '2011-01-01T09:00:00Z' }] }) }
+    if (p === 'https://contoso.net') return { body: '<h1>CONTOSO</h1><input type="password">' }
+    if (p.includes('ransomware.live')) return { body: [{ victim: 'Contoso Ltd', group: 'gang', discovered: '2026-12-29 21:00:00.123456', domain: 'contoso.com' }, { victim: 'Contoso Ltd', group: 'gang', discovered: '2026-12-20 21:00:00', domain: '' }, { victim: 'Else', group: 'g', discovered: '2026-12-29 21:00:00', domain: null }] }
+    if (p.includes('hudsonrock')) return { body: { employees: 3, users: 9, last_employee_compromised: '2026-12-29T10:00:00.000Z' } }
+  }
+  throw new Error(`no pretend answer for ${op} ${p}`)
+}
+const ops = (r: ReturnType<typeof simulate>, op: string) => r.sent.filter((x) => x.op === op).map((x) => x.params)
+
+test('flow run: every kind of finding arrives in one alert', () => {
+  const r = simulate(flowDefinition(FULL), NOW, world())
+  assert.deepEqual(r.errors, []); assert.ok(!r.failed)
+  assert.deepEqual(r.vars.People.map((x: any) => x.Person), ['ann.lee@contoso.com', 'boss@contoso.com']); assert.equal(r.vars.People[0].Urgent, true)
+  assert.deepEqual(r.vars.FakeSites.map((x: any) => [x.Site, x.New, x.Sign.slice(0, 6)]), [['contoso.net', 'NEW', 'DANGER']])
+  assert.deepEqual(r.vars.DarkWeb.map((x: any) => x.About), ['YOUR COMPANY', 'YOUR COMPANY', 'YOUR COMPANY']); assert.match(r.vars.DarkWeb[0].What, /Contoso Ltd/)
+  assert.deepEqual(r.vars.Accounts.map((x: any) => x.Link), ['https://www.instagram.com/contoso_support/'])
+  const mail = ops(r, 'SendEmailV2')[0]; for (const x of ['ann.lee@contoso.com', 'contoso.net', 'gang', 'contoso_support', 'blast=ann.lee%40contoso.com']) assert.ok(mail['emailMessage/Body'].includes(x), x)
+  assert.deepEqual(ops(r, 'UpdateUser').map((p) => [p.id, p['body/accountEnabled']]), [['ann.lee@contoso.com', false], ['boss@contoso.com', false]])
+})
+test('flow run: only Approve locks, and people who get the alerts are never offered', () => {
+  for (const a of [{ body: { outcome: 'Reject' } }, { status: 408 }]) { const r = simulate(flowDefinition(FULL), NOW, world({ StartAndWaitForAnApproval: a })); assert.equal(ops(r, 'UpdateUser').length, 0); assert.equal(ops(r, 'RefreshTokens').length, 0); assert.ok(!r.failed) }
+  const r = simulate(flowDefinition({ ...FULL, alertTo: ['Ann.Lee@contoso.com'] }), NOW, world())
+  assert.deepEqual(ops(r, 'RefreshTokens').map((p) => p.id), ['boss@contoso.com'])
+  const b = simulate(flowDefinition(FULL), NOW, world({ UpdateUser: { status: 403 } })); assert.equal(ops(b, 'RefreshTokens').length, 2, 'sessions end even when the block fails'); assert.match(ops(b, 'SendEmailV2')[1]['emailMessage/Body'], /Block sign-in: <b>Failed/)
+})
+test('flow run: without custom connectors staff are checked one by one', () => {
+  const r = simulate(flowDefinition({ ...FULL, domainApi: undefined, searchApi: undefined, brands: [] }), NOW, world())
+  assert.deepEqual(r.errors, []); assert.deepEqual(r.vars.People.map((x: any) => x.Person), ['Ann@Contoso.com']); assert.equal(ops(r, 'SearchWeb').length, 0)
+  const bad = simulate(flowDefinition({ ...FULL, domainApi: undefined }), NOW, world({ AllBreachesAccount: (p: any) => p.account.startsWith('account-exists') ? { body: [breach('Shop', '')] } : { status: 500 } }))
+  assert.equal(bad.vars.Problems.length, 2, 'an unanswered check is reported, not counted as clean')
+})
+test('flow run: quiet when nothing is new, and nothing unclear counts as clean', () => {
+  const calm = { AllBreaches: { body: [breach('Old', '2026-12-01T00:00:00Z')] }, 'dns.google': { body: { Status: 3 } }, 'ransomware.live': { body: [{ victim: 'Else', group: 'g', discovered: '2026-12-29 21:00:00' }] }, hudsonrock: { body: { employees: 0, last_employee_compromised: null } }, SearchWeb: { body: {} } }
+  const r = simulate(flowDefinition(FULL), NOW, world(calm)); assert.deepEqual(r.errors, []); assert.equal(ops(r, 'SendEmailV2').length, 0)
+  const noon = simulate(flowDefinition(FULL), '2026-12-30T12:10:00Z', world(calm)); assert.equal(noon.sent.filter((x) => String(x.params).includes('dns.google')).length, 0)
+  const down = simulate(flowDefinition(FULL), NOW, world({ ...calm, 'ransomware.live': { body: { message: 'moved' } }, hudsonrock: { status: 500 }, SearchWeb: { status: 429 }, 'dns.google': { status: 500 } }))
+  assert.ok(!down.failed); assert.ok(['Ransomware', 'Malware', 'Account', 'Lookalike'].every((w) => down.vars.FeedProblems.some((p: any) => p.Problem.startsWith(w))))
+  const unver = simulate(flowDefinition(FULL), NOW, world({ ListMyDomains: { body: [] } })); assert.match(ops(unver, 'SendEmailV2')[0]['emailMessage/Body'], /NOT checked/)
+  const dead = simulate(flowDefinition(FULL), NOW, world({ AllBreaches: { status: 401 } })); assert.match(ops(dead, 'SendEmailV2')[0]['emailMessage/Body'], /NOT checked. Look at the Have I Been Pwned/); assert.ok(dead.vars.DarkWeb.length, 'the other checks go on')
+})
+test('fake accounts: only real account pages with the brand, without our own', () => {
+  assert.deepEqual(accountOf('https://www.linkedin.com/company/Contoso-Help/'), { network: 'LinkedIn', handle: 'contoso-help' }); assert.equal(accountOf('https://www.instagram.com/p/abc/'), null); assert.equal(accountOf('https://evilx.com/contoso'), null)
+  const r = judgeAccounts('Contoso', ['https://x.com/contoso', 'https://x.com/Contoso_Support/status/1', 'https://www.tiktok.com/@contosofan', 'https://x.com/other'].map((url) => ({ url, title: 'Contoso' })), ['https://x.com/contoso'])
+  assert.deepEqual(r.map((a) => [a.handle, a.level]), [['contoso_support', 'likely'], ['contosofan', 'check']])
+})
+
+// ---------- trace ----------
+const si = (at: string, ip: string, country: string, o: any = {}) => ({ at, user: 'a@x.com', ip, location: country, country, app: '', ok: true, status: '', agent: 'Office laptop browser 100.0', requestId: '', ...o })
+test('trace: a missing VPN flag is "not checked", never "no VPN"', () => {
+  const doc = { is_datacenter: true, is_tor: false, is_proxy: false, is_vpn: true, vpn: { service: 'NordVPN' }, company: { name: 'PacketHub S.A.' }, abuse: { email: 'abuse@packethub.tech' }, location: { country: 'France', city: 'Marseille' } }
+  const f = readFacts('8.8.8.8', doc); assert.equal(f.hidden, 'vpn'); assert.match(verdict(f), /NordVPN/); assert.equal(f.abuse, 'abuse@packethub.tech'); assert.equal(f.lat, undefined)
+  assert.equal(readFacts('8.8.8.8', { company: { name: 'X' } }).hidden, 'unknown'); assert.equal(readFacts('8.8.8.8', { is_vpn: false, is_tor: false, is_proxy: false, is_datacenter: false }).hidden, 'no')
+  assert.throws(() => readFacts('8.8.8.8', { error: 'bad key' })); assert.throws(() => readFacts('8.8.8.8', ''))
+  assert.deepEqual(['10.0.0.1', '172.20.1.1', '100.64.0.1', '8.8.8.8', '2001:db8::1', 'fe80::1', '999.1.1.1', 'x'].map(isPublicIp), [false, false, false, true, true, false, false, false])
+})
+test('trace: finds the slip, and never points at the victim', () => {
+  const odd = { agent: 'Odd browser on old tablet 9.0', session: 's9' }
+  const log = [si('2026-05-01T08:00:00Z', '1.1.1.1', 'FR', { session: 'h' }), si('2026-05-12T08:00:00Z', '9.9.9.9', 'NO', odd), si('2026-05-12T07:00:00Z', '4.4.4.4', 'PT', { ...odd, ok: false }), si('2026-05-12T07:30:00Z', '5.5.5.5', 'PT', { agent: odd.agent, user: 'b@x.com' }), si('2026-05-13T08:00:00Z', '6.6.6.6', 'FR')]
+  const l = findLeads(log, 'A@x.com', new Set(['9.9.9.9']), '2026-05-10')
+  assert.deepEqual(l.map((x) => [x.ip, x.sure]), [['4.4.4.4', 'strong'], ['5.5.5.5', 'possible']])
+  assert.deepEqual(findLeads(log, 'a@x.com', new Set(['9.9.9.9']), '2026-05-10', { '4.4.4.4': { ip: '4.4.4.4', hidden: 'vpn' } }).map((x) => x.ip), ['5.5.5.5'])
+  const both = new Set(['9.9.9.9', '4.4.4.4']), no = { ip: '4.4.4.4', hidden: 'no' as const }, vpn = { ip: '9.9.9.9', hidden: 'vpn' as const }
+  assert.deepEqual(findLeads(log, 'a@x.com', both, '2026-05-10', { '4.4.4.4': no, '9.9.9.9': vpn }).map((x) => x.ip), ['4.4.4.4', '5.5.5.5'], 'also when it is already ticked')
+  assert.deepEqual(findLeads(log, 'a@x.com', both, '2026-05-10', { '4.4.4.4': no }).map((x) => x.ip), ['5.5.5.5'], 'no slip when nothing is known to be hidden')
+  const stolen = [si('2026-05-01T08:00:00Z', '1.1.1.1', 'FR', { session: 'h' }), si('2026-05-12T08:00:00Z', '9.9.9.9', 'NO', { session: 'h' }), si('2026-05-12T09:00:00Z', '7.7.7.7', 'FR', { session: 'h' })]
+  assert.deepEqual(findLeads(stolen, 'a@x.com', new Set(['9.9.9.9']), '2026-05-10'), [], 'a stolen session started at the victim')
+  assert.deepEqual(findLeads(log.slice(1), 'a@x.com', new Set(['9.9.9.9']), '2026-05-10').map((x) => x.ip), ['4.4.4.4'], 'no normal device known, so no device clue')
+})
+test('trace: impossible trip, map and letter', () => {
+  const t = impossibleTrips([si('2026-05-12T08:00:00Z', '1.1.1.1', 'US'), si('2026-05-12T09:00:00Z', '9.9.9.9', 'NO'), si('2026-05-14T09:00:00Z', '1.1.1.1', 'US')])
+  assert.equal(t.length, 1); assert.ok(t[0]!.km > 5000)
+  const svg = mapSvg([{ n: '1', ip: '<x>', lat: 60, lon: 10, exact: true, kind: 'hidden', label: '"' }], true); assert.ok(!svg.includes('<x>')); assert.match(svg, /cx="527/)
+  assert.match(keepLogsLetter({ company: 'X', contact: '', demo: true }, { ip: '9.9.9.9', hidden: 'no', abuse: 'a@b.c' }, [si('2026-05-12T09:00:00Z', '9.9.9.9', 'NO')]), /^DEMO DATA/)
+})
+test('evidence: the JSON download is read too', () => {
+  const r = parseSignIns(JSON.stringify([{ id: 'r1', createdDateTime: '2026-05-12T03:00:00Z', userPrincipalName: 'A@x.com', ipAddress: '9.9.9.9', location: { city: 'Oslo', state: 'Oslo', countryOrRegion: 'NO', geoCoordinates: { latitude: 59.9, longitude: 10.7 } }, status: { errorCode: 0 }, sessionId: 's', userAgent: 'U' }, { createdDateTime: '2026-05-12T04:00:00Z', userPrincipalName: 'a@x.com', ipAddress: '9.9.9.9', status: { errorCode: 50126, failureReason: 'Bad password' } }]))
+  assert.deepEqual(r.map((x) => [x.ok, x.country, x.lat]), [[true, 'NO', 59.9], [false, '', undefined]]); assert.throws(() => parseSignIns('[]'))
 })

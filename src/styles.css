@@ -197,3 +197,5 @@ tr.sel td { background: rgba(124,92,255,.16); } tr.sel td:first-child { box-shad
 .bm h3{margin:18px 0 6px}
 .bm-steps h3{margin-top:0}
 .bm-stop{border:1px solid #f0616d;border-radius:12px;padding:4px 14px 14px;margin:12px 0}
+.bm-legend{display:flex;flex-wrap:wrap;gap:6px 16px;margin-top:8px;font-size:12.5px}.bm-legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.bm-trace{justify-content:space-between}.bm-trace .btn{flex:none}

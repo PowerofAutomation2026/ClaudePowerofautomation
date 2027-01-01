@@ -29,6 +29,8 @@ Running it again updates the app and leaves an existing flow alone.
 | Power Automate for Admins | no flow pause |
 | Office 365 Outlook, Microsoft Teams, RSS | no alert flow |
 | Pwned Domain Search | no whole-domain check. Run with `-DomainSearch` to add it |
+| Brand Web Search (Brave Search key) | no automatic search for fake social accounts. Add it with `-AccountSearch` |
+| IP Address Check (ipapi.is key) | no VPN check on the trace map. Add it with `-IpCheck` |
 | Approvals | only for `-AskToLock`: the "Lock this login?" question |
 | Microsoft Dataverse | new agents can show up later in other environments |
 
@@ -46,11 +48,11 @@ Running it again updates the app and leaves an existing flow alone.
 | Blast Map - Breach watch (`BlastMapBreachWatch`) | unmanaged solution | Solutions |
 | Blast Map - Breach watch | cloud flow, 4 times a day, off at first | inside the solution |
 | Have I Been Pwned, Office 365 Users, Office 365 Outlook, Microsoft Teams, RSS (and Approvals, Microsoft Entra ID with `-AskToLock`) | 5 or 7 connection references | inside the solution |
-| Pwned Domain Search | custom connector, only with `-DomainSearch` | Custom connectors |
+| Pwned Domain Search, Brand Web Search, IP Address Check | custom connectors, only with `-DomainSearch`, `-AccountSearch`, `-IpCheck` | Custom connectors |
 
 No app registration, no Dataverse tables, no security roles, no Azure or AWS resources. Logs and settings of the app stay in the browser of the admin.
 
 ## Remove it
 Delete the app in make.powerapps.com → Apps. Delete the flow and the solution under Solutions. Delete connections you no longer need.
 
-More detail and limits: `README.md`, sections v1.12.0 to v1.15.0.
+More detail and limits: `README.md`, sections v1.12.0 to v1.16.0.

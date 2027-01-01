@@ -2,7 +2,7 @@
  * Police evidence pack. Works ONLY from the company's own Entra sign-in log export: it lists where sign-ins came from.
  * An IP address shows a network, often a VPN or another victim's device - never the identity or home of a person.
  */
-export interface SignIn { at: string; user: string; ip: string; location: string; country: string; app: string; ok: boolean; status: string; agent: string; requestId: string; client?: string; requirement?: string; mfa?: string; protocol?: string }
+export interface SignIn { at: string; user: string; ip: string; location: string; country: string; app: string; ok: boolean; status: string; agent: string; requestId: string; client?: string; requirement?: string; mfa?: string; protocol?: string; session?: string; lat?: number; lon?: number; risk?: string[] }
 export interface IpGroup { ip: string; locations: string[]; countries: string[]; first: string; last: string; ok: number; failed: number; rows: SignIn[]; reason: string; suspect: boolean }
 
 export function parseCsv(text: string): string[][] {
@@ -24,10 +24,24 @@ export function parseCsv(text: string): string[][] {
 const COLS = {
   at: ['date (utc)', 'date', 'createddatetime'], user: ['username', 'userprincipalname', 'user principal name'], ip: ['ip address', 'ipaddress'],
   location: ['location'], app: ['application', 'appdisplayname'], status: ['status'], browser: ['browser'], os: ['operating system'], agent: ['user agent', 'useragent'], requestId: ['request id', 'id'],
-  client: ['client app'], requirement: ['authentication requirement'], mfa: ['multifactor authentication result'], protocol: ['authentication protocol'],
+  client: ['client app'], requirement: ['authentication requirement'], mfa: ['multifactor authentication result'], protocol: ['authentication protocol'], session: ['session id', 'sessionid'],
+}
+/** Reads the JSON download, which also has coordinates and session numbers. Field names follow Microsoft Graph "signIn". */
+function parseJson(text: string): SignIn[] {
+  const d = JSON.parse(text.replace(/^\uFEFF/, '')), list: any[] = Array.isArray(d) ? d : Array.isArray(d?.value) ? d.value : []
+  const rows = list.flatMap((x): SignIn[] => {
+    const r = x?.properties && typeof x.properties === 'object' ? x.properties : x, t = Date.parse(r?.createdDateTime ?? ''), l = r?.location ?? {}, g = l.geoCoordinates ?? {}
+    if (!r?.ipAddress || !r.userPrincipalName || Number.isNaN(t)) return []
+    const code = Number(r.status?.errorCode ?? NaN), n = (v: unknown) => (typeof v === 'number' ? v : undefined)
+    return [{ at: new Date(t).toISOString(), user: String(r.userPrincipalName).toLowerCase(), ip: String(r.ipAddress), location: [l.city, l.state, l.countryOrRegion].filter(Boolean).join(', ') || 'unknown', country: String(l.countryOrRegion ?? '').toUpperCase(), app: String(r.appDisplayName ?? ''), ok: code === 0, status: code === 0 ? 'Success' : `Failure ${Number.isNaN(code) ? '' : code} ${r.status?.failureReason ?? ''}`.trim(),
+      agent: String(r.userAgent || [r.deviceDetail?.browser, r.deviceDetail?.operatingSystem].filter(Boolean).join(' / ')), requestId: String(r.id ?? ''), client: String(r.clientAppUsed ?? ''), requirement: String(r.authenticationRequirement ?? ''), mfa: String(r.status?.additionalDetails ?? ''), protocol: String(r.authenticationProtocol ?? ''), session: String(r.sessionId ?? ''), lat: n(g.latitude), lon: n(g.longitude), risk: Array.isArray(r.riskEventTypes_v2) ? r.riskEventTypes_v2.map(String) : [] }]
+  })
+  if (!rows.length) throw new Error('This JSON file has no sign-ins this app can read. Download it from Sign-in logs in Microsoft Entra.')
+  return rows
 }
 /** Reads the CSV from Entra admin center > Sign-in logs > Download. Dates without a zone are UTC, as the export says. */
 export function parseSignIns(text: string): SignIn[] {
+  if (/^\uFEFF?\s*[[{]/.test(text)) return parseJson(text)
   const [head, ...body] = parseCsv(text)
   const h = (head ?? []).map((x) => x.trim().toLowerCase())
   const at = (names: string[]) => names.map((n) => h.indexOf(n)).find((i) => i >= 0) ?? -1
@@ -41,7 +55,7 @@ export function parseSignIns(text: string): SignIn[] {
     const t = Date.parse(/(z|[+-]\d\d:?\d\d)$/i.test(raw) ? raw : /^\d{4}-\d\d-\d\dT/.test(raw) ? raw + 'Z' : raw + ' UTC')
     if (Number.isNaN(t) || !v('ip')) continue
     const location = v('location')
-    rows.push({ at: new Date(t).toISOString(), user: v('user').toLowerCase(), ip: v('ip'), location: location || 'unknown', country: location.split(',').pop()!.trim().toUpperCase(), app: v('app'), ok: /^success/i.test(v('status')), status: v('status'), agent: v('agent') || [v('browser'), v('os')].filter(Boolean).join(' / '), requestId: v('requestId'), client: v('client'), requirement: v('requirement'), mfa: v('mfa'), protocol: v('protocol') })
+    rows.push({ at: new Date(t).toISOString(), user: v('user').toLowerCase(), ip: v('ip'), location: location || 'unknown', country: location.split(',').pop()!.trim().toUpperCase(), app: v('app'), ok: /^success/i.test(v('status')), status: v('status'), agent: v('agent') || [v('browser'), v('os')].filter(Boolean).join(' / '), requestId: v('requestId'), client: v('client'), requirement: v('requirement'), mfa: v('mfa'), protocol: v('protocol'), session: v('session') })
   }
   return rows
 }
@@ -70,17 +84,20 @@ export async function sha256(data: ArrayBuffer): Promise<string> {
 }
 
 export const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-export interface PackInput { company: string; contact: string; person: string; leak: string; leakDate: string; file: string; hash: string; groups: IpGroup[]; actions: { at: string; action: string; target: string; status: string }[]; what: string; demo: boolean; changes?: { at: string; name: string; kind: string; env: string; ip: string; signIn: string; minutes: number }[] }
+export interface PackInput { company: string; contact: string; person: string; leak: string; leakDate: string; file: string; hash: string; groups: IpGroup[]; actions: { at: string; action: string; target: string; status: string }[]; what: string; demo: boolean; changes?: { at: string; name: string; kind: string; env: string; ip: string; signIn: string; minutes: number }[]; map?: string; trace?: { ip: string; about: string; owner: string; abuse: string }[]; leads?: { ip: string; place: string; times: string; why: string }[] }
 export function evidenceHtml(p: PackInput): string {
   const rows = p.groups.flatMap((g) => g.rows).sort((a, b) => a.at.localeCompare(b.at))
   const table = (head: string[], body: string[][]) => `<table><tr>${head.map((x) => `<th>${esc(x)}</th>`).join('')}</tr>${body.map((r) => `<tr>${r.map((x) => `<td>${esc(x)}</td>`).join('')}</tr>`).join('')}</table>`
-  return `<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Cyber incident evidence pack</title><style>body{font:14px/1.5 Segoe UI,Arial,sans-serif;max-width:1000px;margin:30px auto;padding:0 16px;color:#111;background:#fff}table{border-collapse:collapse;width:100%;margin:8px 0 20px}th,td{border:1px solid #bbb;padding:5px 7px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#eee}.n{border:2px solid #a33;padding:10px}</style>
+  return `<!DOCTYPE html><html lang="en"><meta charset="utf-8"><title>Cyber incident evidence pack</title><style>body{font:14px/1.5 Segoe UI,Arial,sans-serif;max-width:1000px;margin:30px auto;padding:0 16px;color:#111;background:#fff}table{border-collapse:collapse;width:100%;margin:8px 0 20px}th,td{border:1px solid #bbb;padding:5px 7px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{background:#eee}td:first-child,th{overflow-wrap:normal}.n{border:2px solid #a33;padding:10px}</style>
 <h1>Cyber incident evidence pack</h1>${p.demo ? '<p class="n"><b>DEMO DATA. Do not send this to anyone.</b></p>' : ''}
 <p>Prepared ${esc(new Date().toISOString())}. All times are UTC.</p>
 ${table(['Item', 'Detail'], [['Company', p.company || 'NOT FILLED IN'], ['Contact', p.contact || 'NOT FILLED IN'], ['Affected account', p.person], ['Leak', `${p.leak || 'unknown source'}${p.leakDate ? `, ${p.leakDate}` : ''}`], ['What happened', p.what || 'NOT FILLED IN']])}
 <p class="n"><b>Please read:</b> an IP address shows a network, not a person. It may be a VPN, a proxy or another victim's device, and the location is approximate. Only the network owner, through a lawful request by the police, can link it to a subscriber.</p>
 <h2>Addresses the company does not recognise</h2>
 ${p.groups.length ? table(['IP address', 'Approximate location', 'First seen', 'Last seen', 'Worked', 'Failed', 'Why listed'], p.groups.map((g) => [g.ip, g.locations.join(' / '), g.first, g.last, String(g.ok), String(g.failed), g.reason])) : '<p>None selected.</p>'}
+${p.map ? `<h2>Map</h2>${p.map}<p>Places are approximate. N is the normal place of this account.</p>` : ''}
+${p.trace?.length ? `<h2>Who runs the networks, and VPN check</h2>${table(['IP address', 'VPN check', 'Network owner', 'Contact for abuse'], p.trace.map((t) => [t.ip, t.about, t.owner, t.abuse]))}` : ''}
+${p.leads?.length ? `<h2>Possible slips without VPN</h2><p>These addresses share a session or device text with the unknown sign-ins. This is a lead, not proof, and can be an innocent person.</p>${table(['IP address', 'Approximate location', 'Times', 'Link'], p.leads.map((l) => [l.ip, l.place, l.times, l.why]))}` : ''}
 <h2>Sign-in timeline from those addresses</h2>
 ${rows.length ? table(['Time', 'IP address', 'Location', 'Application', 'Result', 'Device', 'Request ID'], rows.map((r) => [r.at, r.ip, r.location, r.app, r.status, r.agent, r.requestId])) : '<p>None.</p>'}
 ${p.changes?.length ? `<h2>Items changed within 2 hours after those sign-ins</h2><p>The timing is a lead, not proof. Only the last change of each item is known.</p>${table(['Changed', 'Item', 'Type', 'Environment', 'Sign-in before it', 'IP address', 'Minutes between'], p.changes.map((c) => [c.at, c.name, c.kind, c.env, c.signIn, c.ip, String(c.minutes)]))}` : ''}

@@ -36,13 +36,43 @@ export async function checkSite(name: string): Promise<Site> {
   return readDns(name, ns, ns.Status === 0 ? await ask('MX') : null)
 }
 
-export const SOCIAL: { name: string; search: (q: string) => string; report: string }[] = [
-  { name: 'Facebook', search: (q) => `https://www.facebook.com/search/pages/?q=${q}`, report: 'https://www.facebook.com/help/174210519303259' },
-  { name: 'Instagram', search: (q) => `https://www.instagram.com/explore/search/keyword/?q=${q}`, report: 'https://help.instagram.com/1291391774792379/' },
-  { name: 'X', search: (q) => `https://x.com/search?q=${q}&f=user`, report: 'https://help.x.com/en/rules-and-policies/x-report-violation' },
-  { name: 'LinkedIn', search: (q) => `https://www.linkedin.com/search/results/companies/?keywords=${q}`, report: 'https://www.linkedin.com/help/linkedin' },
-  { name: 'TikTok', search: (q) => `https://www.tiktok.com/search/user?q=${q}`, report: 'https://support.tiktok.com/en/safety-hc/report-a-problem/report-an-impersonation-account' },
-  { name: 'YouTube', search: (q) => `https://www.youtube.com/results?search_query=${q}`, report: 'https://support.google.com/youtube' },
+export const SOCIAL: { name: string; host: string; search: (q: string) => string; report: string }[] = [
+  { name: 'Facebook', host: 'facebook.com', search: (q) => `https://www.facebook.com/search/pages/?q=${q}`, report: 'https://www.facebook.com/help/174210519303259' },
+  { name: 'Instagram', host: 'instagram.com', search: (q) => `https://www.instagram.com/explore/search/keyword/?q=${q}`, report: 'https://help.instagram.com/1291391774792379/' },
+  { name: 'X', host: 'x.com', search: (q) => `https://x.com/search?q=${q}&f=user`, report: 'https://help.x.com/en/rules-and-policies/x-report-violation' },
+  { name: 'LinkedIn', host: 'linkedin.com', search: (q) => `https://www.linkedin.com/search/results/companies/?keywords=${q}`, report: 'https://www.linkedin.com/help/linkedin' },
+  { name: 'TikTok', host: 'tiktok.com', search: (q) => `https://www.tiktok.com/search/user?q=${q}`, report: 'https://support.tiktok.com/en/safety-hc/report-a-problem/report-an-impersonation-account' },
+  { name: 'YouTube', host: 'youtube.com', search: (q) => `https://www.youtube.com/results?search_query=${q}`, report: 'https://support.google.com/youtube' },
 ]
 /** A Google Alert over the public pages of the social networks. Its RSS address goes into the alert flow. */
 export const socialAlert = (brand: string) => `https://www.google.com/alerts?q=${encodeURIComponent(`"${brand}" (site:facebook.com OR site:instagram.com OR site:x.com OR site:linkedin.com OR site:tiktok.com OR site:youtube.com)`)}`
+
+/** Letters and digits only, the way a brand shows up inside an account address. */
+export const brandWord = (b: string) => b.toLowerCase().replace(/[^a-z0-9]/g, '')
+export const socialQuery = (brand: string, host: string) => `"${brand.replace(/"/g, '')}" site:${host}`
+
+export interface Account { network: string; handle: string; url: string; title: string; level: 'likely' | 'check'; why: string }
+const NOT_ACCOUNT = new Set(['p', 'reel', 'reels', 'explore', 'watch', 'results', 'hashtag', 'search', 'groups', 'events', 'posts', 'photo', 'photos', 'photo.php', 'story.php', 'permalink.php', 'share', 'sharer', 'login', 'i', 'home', 'intent', 'help', 'jobs', 'pulse', 'feed', 'tag', 'music', 'discover', 'marketplace', 'shorts', 'playlist', 'public', 'stories', 'legal', 'about', 'video', 'videos', 'media', 'people', 'directory'])
+/** The account behind a search result, or null when it is not an account page. */
+export function accountOf(url: string): { network: string; handle: string } | null {
+  let u: URL
+  try { u = new URL(url) } catch { return null }
+  const net = SOCIAL.find((s) => u.hostname === s.host || u.hostname.endsWith('.' + s.host))
+  if (!net) return null
+  const part = u.pathname.split('/').filter(Boolean).map((x) => { try { return decodeURIComponent(x) } catch { return x } })
+  const h = ['company', 'in', 'school', 'showcase', 'c', 'user', 'channel', 'pages'].includes(part[0]?.toLowerCase() ?? '') ? part[1] : part[0]
+  return !h || NOT_ACCOUNT.has(h.toLowerCase()) ? null : { network: net.name, handle: h.replace(/^@/, '').toLowerCase() }
+}
+const BAIT = /support|help|care|service|official|verify|verified|login|account|giveaway|prize|promo|refund|claim|bonus|crypto|invest|job|career|hiring/
+/** Only accounts that carry the brand in their address. `official` are the company's own handles or links. */
+export function judgeAccounts(brand: string, results: { title?: string; url?: string }[], official: string[]): Account[] {
+  const word = brandWord(brand), own = new Set(official.map((o) => { const a = accountOf(o); return a ? `${a.network}:${a.handle}` : o.trim().replace(/^@/, '').toLowerCase() }))
+  const out = new Map<string, Account>()
+  for (const r of results) {
+    const a = accountOf(r.url ?? '')
+    if (!a || word.length < 3 || !brandWord(a.handle).includes(word) || own.has(a.handle) || own.has(`${a.network}:${a.handle}`)) continue
+    const bait = BAIT.exec(brandWord(a.handle).replace(word, ''))?.[0]
+    out.set(`${a.network}:${a.handle}`, { ...a, url: r.url!, title: r.title ?? '', level: bait ? 'likely' : 'check', why: bait ? `Your brand plus "${bait}", a common trick.` : 'Uses your brand name.' })
+  }
+  return [...out.values()].sort((a, b) => Number(b.level === 'likely') - Number(a.level === 'likely'))
+}

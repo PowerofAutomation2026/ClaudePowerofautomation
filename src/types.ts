@@ -105,6 +105,10 @@ export interface Backend {
   testBreachService?(): Promise<void>
   /** Every breached address of a domain that was verified at Have I Been Pwned. Only the domain name is sent. */
   scanDomain?(domain: string): Promise<{ hits: LeakHit[]; notes: string[] }>
+  /** Public facts about one IP address. Only the address is sent. */
+  checkIp?(ip: string): Promise<import('./trace').IpFacts>
+  /** Web search results, used to find accounts that use the brand name. */
+  searchWeb?(text: string): Promise<{ title?: string; url?: string }[]>
   /** Enabled staff addresses from the directory. */
   listStaff?(): Promise<{ emails: string[]; truncated: boolean }>
   listConnections?(user: Person, envs: Env[], onProgress: (env: string) => void): Promise<{ connections: ConnectionInfo[]; notes: string[] }>
@@ -142,7 +146,7 @@ export interface MailMessage {
   attachments?: { name: string; contentBase64: string }[]
 }
 
-export type BlastFeature = 'breach' | 'domain' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock'
+export type BlastFeature = 'breach' | 'domain' | 'ip' | 'search' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock'
 
 /** One breach that contains one person's address. Passwords are never stored. */
 export interface LeakHit {

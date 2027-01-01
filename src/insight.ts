@@ -38,10 +38,11 @@ export function thiefChanges(assets: Asset[], signIns: SignIn[], hours = 2): Thi
 /** Demo only: a log in the Entra export layout. A guessed password, one unknown sign-in before an item changed, and quiet after the lock. */
 export function sampleSignIns(person: Person, assets: Asset[], leakDate: string, lock: string): string {
   const hit = assets.filter((a) => a.kind === 'flow' && changedSince(a, leakDate)).map((a) => Date.parse(a.modifiedTime!)).sort()[0] ?? Date.now()
-  const row = (ms: number, home: boolean, ok: boolean) => `"${new Date(ms).toISOString()}",${person.email},${home ? '203.0.113.5,"Seattle, Washington, US"' : '198.51.100.7,"Oslo, Oslo, NO"'},Power Automate,${ok ? 'Success' : 'Failure'},Browser,Single-factor authentication,`
+  const line = (ms: number, place: string, ok: boolean, device: string, session: string) => `"${new Date(ms).toISOString()}",${person.email},${place},Power Automate,${ok ? 'Success' : 'Failure'},Browser,Single-factor authentication,,"${device}",${session}`
+  const row = (ms: number, home: boolean, ok: boolean) => home ? line(ms, '203.0.113.5,"Seattle, Washington, US"', ok, 'Sample Office Browser 1 (work laptop)', 's-home') : line(ms, '198.51.100.7,"Oslo, Oslo, NO"', ok, 'Sample Odd Browser 9 (old tablet)', ok ? 's-odd' : '')
   const before = (Date.parse(leakDate) || hit) - 5 * 864e5
-  return ['"Date (UTC)",Username,"IP address",Location,Application,Status,"Client app","Authentication requirement","Multifactor authentication result"', row(before, true, true),
-    ...Array.from({ length: 12 }, (_, i) => row(hit - (60 - i) * 6e4, false, false)), row(hit - 38 * 6e4, false, true), row(hit + 9 * 36e5, true, true), ...(lock ? [row(Date.parse(lock) + 2 * 36e5, true, true)] : [])].join('\n')
+  return ['"Date (UTC)",Username,"IP address",Location,Application,Status,"Client app","Authentication requirement","Multifactor authentication result","User agent","Session ID"', row(before, true, true),
+    ...Array.from({ length: 12 }, (_, i) => row(hit - (60 - i) * 6e4, false, false)), row(hit - 38 * 6e4, false, true), line(hit - 75 * 6e4, '192.0.2.44,"Porto, Porto, PT"', false, 'Sample Odd Browser 9 (old tablet)', 's-odd'), row(hit + 9 * 36e5, true, true), ...(lock ? [row(Date.parse(lock) + 2 * 36e5, true, true)] : [])].join('\n')
 }
 
 // ---------- manager brief: one page in plain words ----------

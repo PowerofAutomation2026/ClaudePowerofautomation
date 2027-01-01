@@ -23,6 +23,8 @@
 .PARAMETER Brands          Brand names to watch in news and Reddit (comma separated, optional).
 .PARAMETER AskToLock       The flow also asks "Lock this login?" (Approvals). Only Approve blocks sign-in and ends sessions.
 .PARAMETER DomainSearch    Adds the "Pwned Domain Search" custom connector, to check a whole domain at once.
+.PARAMETER AccountSearch   Adds the "Brand Web Search" custom connector (Brave Search key), to find social media accounts that use your name.
+.PARAMETER IpCheck         Adds the "IP Address Check" custom connector (ipapi.is key), to see if an address is a VPN.
 .PARAMETER SkipAlertFlow   Deploy the app only, without the Power Automate alert flow.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 
@@ -41,6 +43,8 @@ param(
   [string]$Brands,
   [switch]$AskToLock,
   [switch]$DomainSearch,
+  [switch]$AccountSearch,
+  [switch]$IpCheck,
   [switch]$SkipAlertFlow,
   [switch]$SkipPrereqInstall
 )
@@ -145,20 +149,28 @@ $needed = @(
   @{ Label = 'Office 365 Outlook (optional: email reports and notifications)'; Apis = @('shared_office365'); Link = 'shared_office365'; Optional = $true },
   @{ Label = 'Microsoft Entra ID (optional: Blast Map - revoke sessions, block sign-in)'; Apis = @('shared_azuread'); Link = 'shared_azuread'; Optional = $true },
   @{ Label = 'Have I Been Pwned (optional: Blast Map - breach check, needs your API key)'; Apis = @('shared_haveibeenpwnedip'); Link = 'shared_haveibeenpwnedip'; Optional = $true },
-  @{ Label = 'Pwned Domain Search (Blast Map - whole domain, run with -DomainSearch)'; Apis = @('shared_*pwned*domain*'); Optional = (-not $DomainSearch) }
+  @{ Label = 'Pwned Domain Search (Blast Map - whole domain, run with -DomainSearch)'; Apis = @('shared_*pwned*domain*'); Optional = (-not $DomainSearch) },
+  @{ Label = 'Brand Web Search (Blast Map - fake accounts, run with -AccountSearch)'; Apis = @('shared_*brand*web*search*'); Optional = (-not $AccountSearch) },
+  @{ Label = 'IP Address Check (Blast Map - VPN check, run with -IpCheck)'; Apis = @('shared_*ip*address*check*'); Optional = (-not $IpCheck) }
 )
 
-if ($DomainSearch) {
-  # The ready-made connector has no whole-domain search, so this adds a small read-only one. It holds no key: you type it once in the connection.
+# Small read-only custom connectors from the connector folder. They hold no key: you type it once in the connection.
+$extra = @()
+if ($DomainSearch)  { $extra += @{ Name = 'Pwned Domain Search'; Match = '(?i)pwned.{0,6}domain'; File = 'pwned-domain' } }
+if ($AccountSearch) { $extra += @{ Name = 'Brand Web Search'; Match = '(?i)brand.{0,6}web.{0,6}search'; File = 'brand-search' } }
+if ($IpCheck)       { $extra += @{ Name = 'IP Address Check'; Match = '(?i)ip.{0,6}address.{0,6}check'; File = 'ip-check' } }
+if ($extra) {
   $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   $have = (& pac connector list 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
   $listed = ($LASTEXITCODE -eq 0)
-  if ($listed -and $have -match '(?i)pwned.{0,6}domain') { Ok 'Custom connector "Pwned Domain Search" exists' }
-  elseif ($listed) {
-    $o = (& pac connector create --api-definition-file (Join-Path $root 'connector/pwned-domain.swagger.json') --api-properties-file (Join-Path $root 'connector/apiProperties.json') 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
-    if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok 'Custom connector "Pwned Domain Search" created' }
-    else { Warn "The domain connector could not be created, so the whole-domain check stays off: $o"; $needed[-1].Optional = $true }
-  } else { Warn 'Custom connectors could not be read (does this environment have Dataverse?). The whole-domain check stays off.'; $needed[-1].Optional = $true }
+  foreach ($x in $extra) {
+    $row = $needed | Where-Object { $_.Label -like "$($x.Name)*" }
+    if (-not $listed) { Warn "Custom connectors could not be read (does this environment have Dataverse?). Off for now: $($x.Name)."; $row.Optional = $true; continue }
+    if ($have -match $x.Match) { Ok "Custom connector `"$($x.Name)`" exists"; continue }
+    $o = (& pac connector create --api-definition-file (Join-Path $root "connector/$($x.File).swagger.json") --api-properties-file (Join-Path $root "connector/$($x.File).properties.json") 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok "Custom connector `"$($x.Name)`" created" }
+    else { Warn "The connector `"$($x.Name)`" could not be created, so that check stays off: $o"; $row.Optional = $true }
+  }
   $ErrorActionPreference = $prev
 }
 
@@ -320,24 +332,36 @@ function Install-AlertFlow {
   $zip = Join-Path $stateDir 'BlastMapBreachWatch.zip'
   $settings = Join-Path $stateDir 'BlastMapBreachWatch.settings.json'
   $link = if ($playUrl) { $playUrl } else { '' }
-  $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" "--askToLock=$("$AskToLock".ToLower())" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
-  if ($LASTEXITCODE -ne 0) { Warn "The flow could not be built: $o. $manual"; return }
+  $conns = @(Get-Connections)
+  $domainApi = ($conns | Where-Object { $_.Api -like 'shared_*pwned*domain*' } | Select-Object -First 1).Api
+  $searchApi = ($conns | Where-Object { $_.Api -like 'shared_*brand*web*search*' } | Select-Object -First 1).Api
+  # A flow with custom connectors can be refused by an environment. Then the same flow is added without them.
+  foreach ($withCustom in @($true, $false)) {
+    if (-not $withCustom) { $domainApi = $null; $searchApi = $null }
+    $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" "--askToLock=$("$AskToLock".ToLower())" "--domainApi=$domainApi" "--searchApi=$searchApi" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    if ($LASTEXITCODE -ne 0) { Warn "The flow could not be built: $o. $manual"; return }
 
-  $refs = @(); $missing = @(); $conns = @(Get-Connections)
-  $wanted = @(@('occ_haveibeenpwned','shared_haveibeenpwnedip'), @('occ_office365users','shared_office365users'), @('occ_office365','shared_office365'), @('occ_teams','shared_teams'), @('occ_rss','shared_rss'))
-  if ($AskToLock) { $wanted += ,@('occ_approvals','shared_approvals'); $wanted += ,@('occ_entra','shared_azuread') }
-  foreach ($r in $wanted) {
-    $hit = $conns | Where-Object { $_.Api -eq $r[1] } | Select-Object -First 1
-    if ($hit) { $refs += [ordered]@{ LogicalName = $r[0]; ConnectionId = $hit.Id; ConnectorId = "/providers/Microsoft.PowerApps/apis/$($r[1])" } } else { $missing += $r[1] }
+    $refs = @(); $missing = @()
+    $wanted = @(@('occ_haveibeenpwned','shared_haveibeenpwnedip'), @('occ_office365','shared_office365'), @('occ_teams','shared_teams'))
+    if (-not $domainApi) { $wanted += ,@('occ_office365users','shared_office365users') } else { $wanted += ,@('occ_domain',$domainApi) }
+    if ($Brands) { $wanted += ,@('occ_rss','shared_rss'); if ($searchApi) { $wanted += ,@('occ_search',$searchApi) } }
+    if ($AskToLock) { $wanted += ,@('occ_approvals','shared_approvals'); $wanted += ,@('occ_entra','shared_azuread') }
+    foreach ($r in $wanted) {
+      $hit = $conns | Where-Object { $_.Api -eq $r[1] } | Select-Object -First 1
+      if ($hit) { $refs += [ordered]@{ LogicalName = $r[0]; ConnectionId = $hit.Id; ConnectorId = "/providers/Microsoft.PowerApps/apis/$($r[1])" } } else { $missing += $r[1] }
+    }
+    if ($missing) {
+      Warn 'The flow was NOT added because these connections do not exist yet. Create them, then run this script again:'
+      $missing | ForEach-Object { Warn "   https://make.powerapps.com/environments/$EnvironmentId/connections/available?apiName=$_" }
+      return
+    }
+    [System.IO.File]::WriteAllText($settings, (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ EnvironmentVariables = @(); ConnectionReferences = @($refs) })), $utf8NoBom)
+    $o = (& pac solution import --path $zip --settings-file $settings 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    $good = ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error')
+    if ($good) { break }
+    if (-not ($withCustom -and ($domainApi -or $searchApi))) { Warn "The flow import failed:`n$o`n$manual"; return }
+    Warn 'The flow with the custom connectors was refused. Trying again without them: staff are then checked one by one, and social accounts are searched in the app only.'
   }
-  if ($missing) {
-    Warn 'The flow was NOT added because these connections do not exist yet. Create them, then run this script again:'
-    $missing | ForEach-Object { Warn "   https://make.powerapps.com/environments/$EnvironmentId/connections/available?apiName=$_" }
-    return
-  }
-  [System.IO.File]::WriteAllText($settings, (ConvertTo-Json -Depth 5 -InputObject ([ordered]@{ EnvironmentVariables = @(); ConnectionReferences = @($refs) })), $utf8NoBom)
-  $o = (& pac solution import --path $zip --settings-file $settings 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
-  if ($LASTEXITCODE -ne 0 -or $o -match '(?im)^\s*error') { Warn "The flow import failed:`n$o`n$manual"; return }
   Ok "Flow added. Alerts go to $mail, company domain $domains."
   Ok "Turn it on: https://make.powerautomate.com/environments/$EnvironmentId/solutions -> Blast Map - Breach watch"
 }
