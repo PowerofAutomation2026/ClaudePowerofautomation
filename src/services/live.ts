@@ -13,10 +13,16 @@
  *   Power Platform for Admins V2 (shared_powerplatformadminv2)  Copilot Studio agents: tenant-wide inventory query + ReassignCopilotAgent
  *   (fallbacks for agents: this app's own Dataverse, or the legacy Dataverse connector)
  */
+import { domainHits } from '../domain'
+import { readFacts } from '../trace'
+import { readFreeBreaches, readFreeDns, readFreeDomain } from '../free'
+import { readAttacked, readHoles, readNews } from '../live-dash'
+import { readBreachList } from '../supplier'
 import { log } from '../oplog'
 import { getClient } from '@microsoft/power-apps/data'
+import { FINDING_KINDS, SNAPSHOT_KINDS } from '../results'
 import { getContext } from '@microsoft/power-apps/app'
-import type { AgentCategory, Asset, Backend, Env, ScanNote, SolutionGroup } from '../types'
+import type { AgentCategory, Asset, Backend, ConnectionInfo, Env, LeakHit, ScanNote, SolutionGroup } from '../types'
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 const infoModules = import.meta.glob('../../.power/schemas/appschemas/dataSourcesInfo.ts', { eager: true }) as Record<string, any>
@@ -134,10 +140,45 @@ const OPS = {
   user: () => { const o = allOps(); return pick(
     o.find((x) => /office365users/i.test(x.ds) && x.norm === 'userprofilev2'),
     o.find((x) => /office365users/i.test(x.ds) && x.method === 'GET' && /\/users\/\{[^}/]+\}$/i.test(bare(x.path)))) },
+  // ---- Blast Map ----
+  /** Custom connector from connector/ in this repo: whole-domain search. */
+  myDomains: () => allOps().find((x) => x.norm === 'listmydomains') ?? null,
+  domainBreaches: () => allOps().find((x) => x.norm === 'listdomainbreaches') ?? null,
+  domainMalware: () => allOps().find((x) => x.norm === 'listdomainmalwarelogins') ?? null,
+  breachCatalog: () => allOps().find((x) => x.norm === 'listbreachcatalog') ?? null,
+  ipLookup: () => allOps().find((x) => x.norm === 'lookupaddress') ?? null,
+  /** Custom connector "Blast Map Free Checks" (connector/free-checks.*): no key. */
+  freeEmail: () => allOps().find((x) => x.norm === 'checkemailbreaches') ?? null,
+  freeDomain: () => allOps().find((x) => x.norm === 'getdomaininfostealers') ?? null,
+  freeDns: () => allOps().find((x) => x.norm === 'lookupdns') ?? null,
+  freeList: () => allOps().find((x) => x.norm === 'listrecentbreaches') ?? null,
+  attacked: () => allOps().find((x) => x.norm === 'listattackedholes') ?? null,
+  holes: () => allOps().find((x) => x.norm === 'listnewholes') ?? null,
+  news: () => allOps().find((x) => x.norm === 'listsecuritynews') ?? null,
+  webSearch: () => allOps().find((x) => x.norm === 'searchweb') ?? null,
+  /** Have I Been Pwned (Independent Publisher): breaches for one address. */
+  breaches: () => allOps().find((x) => /pwned/i.test(x.ds) && x.norm === 'allbreachesaccount') ?? null,
+  staff: () => allOps().find((x) => /office365users/i.test(x.ds) && x.norm === 'searchuserv2') ?? null,
+  connections: () => { const o = allOps(); return pick(
+    o.find((x) => /powerappsforadmins/i.test(x.ds) && x.norm === 'getadminconnections'),
+    o.find((x) => x.method === 'GET' && /admin\/environments\/\{[^}/]+\}\/connections$/i.test(bare(x.path)))) },
+  /** Power Automate for Admins only: the "Turn off flow" action of Power Automate Management is not an admin action. */
+  flowOff: () => allOps().find((x) => x.norm === 'disableadminflow') ?? null,
+  flowOn: () => allOps().find((x) => x.norm === 'enableadminflow') ?? null,
+  flowGet: () => { const o = allOps(); return pick(o.find((x) => x.norm === 'admingetflow'), o.find((x) => x.norm === 'getadminflow')) },
+  /** Power Platform for Admins V2: Copilot Studio agent quarantine. */
+  botBlock: () => allOps().find((x) => x.norm === 'setbotasquarantined' || (x.method === 'POST' && /botQuarantine\/SetAsQuarantined$/i.test(bare(x.path)))) ?? null,
+  botUnblock: () => allOps().find((x) => x.norm === 'setbotasunquarantined' || (x.method === 'POST' && /botQuarantine\/SetAsUnquarantined$/i.test(bare(x.path)))) ?? null,
+  botStatus: () => allOps().find((x) => x.norm === 'getbotquarantinestatus' || (x.method === 'GET' && /\/botQuarantine$/i.test(bare(x.path)))) ?? null,
+  /** Microsoft Entra ID: "Refresh tokens" = invalidate all refresh tokens for a user. */
+  revoke: () => allOps().find((x) => /azuread|entra/i.test(x.ds) && x.norm === 'refreshtokens') ?? null,
+  account: () => allOps().find((x) => /azuread|entra/i.test(x.ds) && x.norm === 'updateuser') ?? null,
+  /** Custom connector from aws/ in this repo. */
+  bedrock: () => allOps().find((x) => x.norm === 'listbedrockagents') ?? null,
 } as const
 type OpKey = keyof typeof OPS
 const REQUIRED: OpKey[] = ['apps', 'appOwner', 'user']
-const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', syncUser: 'add new owner to an environment (membership, no roles)' }
+const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', breaches: 'Blast Map - breach check with your own Have I Been Pwned key (extra)', freeEmail: 'Blast Map - free breach check (Blast Map Free Checks connector, no key)', freeDomain: 'Blast Map - free malware-log count for a domain (no key)', freeList: 'Blast Map - supplier shock: public list of breached companies (Blast Map Free Checks connector, no key)', freeDns: 'Blast Map - lookalike websites (no key)', attacked: 'Dashboard - holes used by attackers (Blast Map Free Checks connector, no key)', holes: 'Dashboard - new holes (no key)', news: 'Dashboard - live security news (no key)', ipLookup: 'Blast Map - VPN check with your own key (extra)', webSearch: 'Blast Map - account search with your own key (extra)', staff: 'Blast Map - load staff', connections: 'Blast Map - connections of a user', flowOff: 'Blast Map - pause flows (Power Automate for Admins connector)', flowOn: 'Blast Map - resume flows', flowGet: 'Blast Map - confirm a flow is paused', myDomains: 'Blast Map - whole-domain search with your own key (extra)', domainBreaches: 'Blast Map - whole-domain search (extra)', domainMalware: 'Blast Map - whole-domain malware logins (extra)', breachCatalog: 'Blast Map - whole-domain search (extra)', botBlock: 'Blast Map - quarantine an agent', botUnblock: 'Blast Map - release an agent', botStatus: 'Blast Map - confirm a quarantine', revoke: 'Blast Map - revoke sessions (Microsoft Entra ID connector)', account: 'Blast Map - block sign-in (Microsoft Entra ID connector)', bedrock: 'planned for later - Amazon Bedrock agents', syncUser: 'add new owner to an environment (membership, no roles)' }
 
 const need = (k: OpKey): Op => {
   const o = OPS[k]()
@@ -148,7 +189,7 @@ const need = (k: OpKey): Op => {
 /** The connectors mark api-version as "optional", but the Power Platform services reject calls without one. */
 const API_VERSION: Record<string, string> = { powerapps: '2017-08-01', flow: '2016-11-01', platform: '2020-10-01' }
 const defaultApiVersion = (o: Op) =>
-  /botAdminOperations/i.test(o.path) ? '1'                                  // Copilot Studio admin API
+  /botAdminOperations|botQuarantine/i.test(o.path) ? '1'                                  // Copilot Studio admin API
   : /resourcequery/i.test(o.path) ? '2024-10-01'                            // Power Platform inventory API
   : /adminv2/i.test(o.ds) ? '2024-10-01'
   : /powerplatform/i.test(o.ds) ? API_VERSION.platform : /flow/i.test(o.ds) ? API_VERSION.flow : API_VERSION.powerapps
@@ -354,6 +395,7 @@ function nativeKey(t: keyof typeof DV_TABLES): string | null {
   return hit?.[0] ?? null
 }
 const nativeTable = (re: RegExp): string | null => (re.test('bot') ? nativeKey('bot') : nativeKey('systemuser'))
+const resultsTable = (): string | null => Object.keys(dataSourcesInfo).find((k) => /blast.{0,7}map.{0,7}results/i.test(k)) ?? null
 let currentEnvId: string | null | undefined
 async function getCurrentEnvId(): Promise<string | null> {
   if (currentEnvId !== undefined) return currentEnvId
@@ -986,6 +1028,155 @@ export const liveBackend: Backend = {
     return dvNote || undefined
   },
 
+  // ---------------- Blast Map ----------------
+  resultsReady: () => !!resultsTable(),
+  async readResults() {
+    const t = resultsTable()
+    if (!t) throw new Error('The list "Blast Map Results" is not connected.')
+    const read = async (kind: string, top: number) => {
+      const r: any = await sdk().retrieveMultipleRecordsAsync<any>(t, { filter: `Kind eq '${kind}'`, orderBy: ['ID desc'], top })
+      if (!r?.success) throw new Error(`${kind}: ${r?.error?.message ?? 'the SharePoint list could not be read'}`)
+      return ((r.data ?? []) as any[]).map((x) => ({ kind, title: String(x.Title ?? ''), detail: String(x.Detail ?? ''), created: String(x.Created ?? '') }))
+    }
+    // 30 days with 4 runs a day.
+    return (await Promise.all([...FINDING_KINDS.map((k) => read(k, 120)), ...SNAPSHOT_KINDS.map((k) => read(k, 1))])).flat()
+  },
+  blastFeatures() {
+    const on = (k: OpKey) => !!OPS[k]()
+    return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), ip: on('ipLookup'), search: on('webSearch'), freeBreach: on('freeEmail'), freeStats: on('freeDomain'), dns: on('freeDns'), breachList: on('freeList'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock'), live: Object.values(liveBackend.liveSources!()).some(Boolean) }
+  },
+  // One by one, so that a connector copy without the newest functions still shows the parts it has.
+  liveSources: () => ({ news: !!OPS.news(), attacked: !!OPS.attacked(), holes: !!OPS.holes(), list: !!OPS.freeList(), malware: !!OPS.freeDomain(), fakes: !!OPS.freeDns() }),
+
+  async whoAmI() {
+    const c = await getContext()
+    const u = c.user
+    return { me: u?.objectId ? { id: u.objectId, name: u.fullName ?? '', email: u.userPrincipalName ?? '' } : null, params: c.app.queryParams ?? {}, appUrl: c.app.appUrl }
+  },
+
+  async checkBreaches(email) {
+    const op = need('breaches')
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const d = await callRaw(op, [email], undefined, { truncateResponse: false, includeUnverified: true })
+        const list = Array.isArray(d) ? d : Array.isArray(d?.value) ? d.value : null
+        if (!list) throw new Error('The breach service sent an answer this app cannot read.')
+        return list.map((b: any): LeakHit => ({ email, source: String(b.Title ?? b.Name ?? 'unknown breach'), date: /^\d{4}-\d{2}-\d{2}/.exec(String(b.BreachDate ?? ''))?.[0], exposed: Array.isArray(b.DataClasses) ? b.DataClasses.map(String) : [], malware: !!b.IsMalware || !!b.IsStealerLog }))
+      } catch (e) {
+        const m = (e as Error).message
+        if (/\b404\b/.test(m)) return []      // the service answers 404 for "in no breach"; testBreachService proves the route works first
+        if (/HTTP 429|rate limit|too many requests/i.test(m) && attempt < 5) {
+          await new Promise((r) => setTimeout(r, (Number(/(\d+) second/i.exec(m)?.[1] ?? 7) + 1) * 1000))
+          continue
+        }
+        throw e
+      }
+    }
+  },
+
+  async testBreachService() {
+    // Public test address of Have I Been Pwned that is always in a breach.
+    const hits = await liveBackend.checkBreaches!('account-exists@hibp-integration-tests.com')
+    if (!hits.length) throw new Error('The breach service did not find its own test address, so a "clean" answer cannot be trusted. Check the Have I Been Pwned connection and its API key.')
+  },
+
+  async freeBreaches(email) { return readFreeBreaches(email, await callRaw(need('freeEmail'), [], undefined, { email })) },
+  async freeDomainStats(domain) { return readFreeDomain(domain, await callRaw(need('freeDomain'), [], undefined, { domain })) },
+  async recentBreaches() { return readBreachList(await callRaw(need('freeList'))) },
+  async lookupSites(names) { return readFreeDns(names, await callRaw(need('freeDns'), [], undefined, { names: names.join(',') })) },
+
+  async attackedHoles() { return readAttacked(await callRaw(need('attacked'))) },
+  async newHoles(word) { return readHoles(await callRaw(need('holes'), [], undefined, { word })) },
+  async securityNews(topic, brand) { return readNews(await callRaw(need('news'), [], undefined, brand ? { topic, brand } : { topic })) },
+  async checkIp(ip) { return readFacts(ip, await callRaw(need('ipLookup'), [], undefined, { q: ip })) },
+  async searchWeb(q) {
+    const d = await callRaw(need('webSearch'), [], undefined, { q, count: 20 })
+    if (!d || typeof d !== 'object') throw new Error('The web search sent an answer this app cannot read.')
+    return Array.isArray(d.web?.results) ? d.web.results : []
+  },
+
+  async scanDomain(domain) {
+    const ask = async (op: Op, path: string[] = []): Promise<any> => {
+      for (let attempt = 0; ; attempt++) {
+        try { return await callRaw(op, path) } catch (e) {
+          if (!/HTTP 429|rate limit|too many requests/i.test((e as Error).message) || attempt >= 5) throw e
+          await new Promise((r) => setTimeout(r, (Number(/(\d+) second/i.exec((e as Error).message)?.[1] ?? 7) + 1) * 1000))
+        }
+      }
+    }
+    const none = (e: unknown) => /\b404\b/.test((e as Error).message)
+    // The list of verified domains comes first: only then does "nothing found" really mean nothing was found.
+    let mine: any[]
+    try { mine = asList(await ask(need('myDomains'))) } catch (e) { if (!none(e)) throw e; mine = [] }
+    if (!mine.some((d) => String(d?.DomainName ?? d?.domainName ?? '').toLowerCase() === domain)) throw new Error(`${domain} is not verified for this key. Add it under Domain search on haveibeenpwned.com and prove that you own it, then try again.`)
+    const catalog = asList(await ask(need('breachCatalog')))
+    if (!catalog.length) throw new Error('The list of breaches came back empty, so the result cannot be trusted.')
+    const map = (d: any) => { if (!d || typeof d !== 'object' || Array.isArray(d)) throw new Error('The domain search sent an answer this app cannot read.'); return d as Record<string, unknown> }
+    let breached: Record<string, unknown> = {}, malware: Record<string, unknown> = {}
+    try { breached = map(await ask(need('domainBreaches'), [domain])) } catch (e) { if (!none(e)) throw e }
+    const notes: string[] = [], stolen = OPS.domainMalware()
+    if (stolen) try { malware = map(await ask(stolen, [domain])) } catch (e) { if (!none(e)) notes.push(/\b403\b/.test((e as Error).message) ? 'The list of websites in malware logs was not read. It needs a Pro plan at Have I Been Pwned.' : `Malware logs were not read: ${(e as Error).message.slice(0, 160)}`) }
+    return { hits: domainHits(domain, breached, catalog, malware), notes }
+  },
+
+  async listStaff() {
+    const d = await callRaw(need('staff'), [], undefined, { searchTerm: '', top: 999, isSearchTermRequired: false })
+    const emails = asList(d).filter((u) => (u.AccountEnabled ?? u.accountEnabled) !== false).map((u) => String(u.Mail ?? u.mail ?? '').toLowerCase()).filter((m) => m.includes('@') && !m.includes('#ext#'))
+    return { emails: [...new Set(emails)], truncated: !!d?.['@odata.nextLink'] || !!d?.SkipToken }
+  },
+
+  async listConnections(user, envs, onProgress) {
+    const op = need('connections')
+    const connections: ConnectionInfo[] = []
+    const notes: string[] = []
+    for (const env of envs) {
+      onProgress(env.name)
+      try {
+        const { items, truncated } = await callAll(op, [env.id])
+        if (truncated) notes.push(`${env.name}: the connection list was cut off, some may be missing`)
+        for (const c of items) {
+          const p = c?.properties ?? {}
+          if (String(p.createdBy?.id ?? '').toLowerCase() !== user.id.toLowerCase()) continue
+          connections.push({ id: String(c.name), envId: env.id, envName: env.name, connector: String(p.apiId ?? '').split('/').pop()!.replace(/^shared_/, '') || 'unknown', name: p.displayName ?? c.name, broken: asList(p.statuses).some((s) => /error/i.test(String(s?.status ?? ''))) })
+        }
+      } catch (e) { notes.push(`${env.name}: connections could not be read (${(e as Error).message.slice(0, 160)})`) }
+      await tick()
+    }
+    return { connections, notes }
+  },
+
+  async listBedrockAgents(user) {
+    const d = await callRaw(need('bedrock'), [], undefined, { owner: user.email })
+    const errors: string[] = Array.isArray(d?.errors) ? d.errors.map(String) : []
+    const assets = (Array.isArray(d?.agents) ? d.agents : []).map((a: any): Asset => ({
+      key: `agent:aws-${a.region}:${a.id}`, id: String(a.id), kind: 'agent', name: a.name ?? a.id, envId: `aws-${a.region}`, envName: `AWS ${a.region}`,
+      ownerId: user.id, ownerName: user.name, ownerEmail: user.email, state: 'Unknown', modifiedTime: a.updatedAt, category: 'bedrock', meta: { service: String(a.service ?? 'Amazon Bedrock'), status: String(a.status ?? '') },
+    }))
+    return { assets, note: [`Amazon Bedrock: ${assets.length} agent(s) tagged with this owner, ${Number(d?.untagged ?? 0)} agent(s) have no owner tag`, ...errors].join('; ') }
+  },
+
+  async setFlowState(asset, on) {
+    await callRaw(need(on ? 'flowOn' : 'flowOff'), [asset.envId, asset.id])
+    const get = OPS.flowGet()
+    if (!get) return null
+    try {
+      const f = await call(get, [asset.envId, asset.id])
+      const s = stateOf(f?.properties?.state)
+      return s === 'Unknown' ? null : (s === 'Started') === on ? true : null
+    } catch { return null }
+  },
+
+  async setAgentQuarantine(asset, on) {
+    try { await callRaw(need(on ? 'botBlock' : 'botUnblock'), [asset.envId, asset.id]) }
+    catch (e) { const m = (e as Error).message; throw new Error(/\b405\b/.test(m) ? 'Microsoft does not support quarantine for old V1 chatbots (Power Virtual Agents). Turn it off in Copilot Studio.' : m) }
+    const get = OPS.botStatus()
+    if (!get) return null
+    try { return (await callRaw(get, [asset.envId, asset.id]))?.isBotQuarantined === on ? true : null } catch { return null }
+  },
+
+  async revokeSessions(user) { await callRaw(need('revoke'), [user.id]) },
+  async setAccountEnabled(user, on) { await callRaw(need('account'), [user.id], { accountEnabled: on }) },
+
   async diagnostics() {
     const rows: { name: string; ok: boolean; detail: string }[] = (Object.keys(OPS) as OpKey[]).map((k) => {
       const o = OPS[k]()
@@ -993,6 +1184,7 @@ export const liveBackend: Backend = {
       return { name: k + (optional ? ` (optional${NEEDS[k] ? ': ' + NEEDS[k] : ''})` : ''), ok: !!o, detail: o ? `${o.ds} → ${o.op}  [${o.method} ${o.path}]` : 'not found' }
     })
     rows.push({ name: 'native Dataverse tables (agents in this app\'s own environment)', ok: !!nativeTable(/^bots?$/i) && !!nativeTable(/^systemusers?$/i), detail: `bot table → data source "${nativeKey('bot') ?? 'missing'}", systemuser table → "${nativeKey('systemuser') ?? 'missing'}"; all data sources: ${Object.keys(dataSourcesInfo).join(', ')}` })
+    rows.push({ name: 'dashboard: SharePoint list "Blast Map Results" (optional)', ok: !!resultsTable(), detail: resultsTable() ?? 'not connected: deploy with -ResultsSite, run the alert flow once, then deploy again' })
     rows.push({ name: 'flow list candidates', ok: flowLists().length > 0, detail: flowLists().map((o) => `${o.ds} → ${o.op} [${o.method} ${o.path}]`).join('\n') || 'none' })
     // Real test of the live Dataverse source per environment (this is what makes brand-new agents visible immediately)
     const tested: string[] = []

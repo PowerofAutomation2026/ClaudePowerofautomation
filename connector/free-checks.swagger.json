@@ -1,0 +1,48 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Blast Map Free Checks", "description": "Free checks without a key for the Blast Map app: is an email address in a known breach (XposedOrNot), how many computers with stolen logins are known for a domain (Hudson Rock), is a website name registered (Google Public DNS), and public lists of breaches, holes and security news. Read only.", "version": "1.1" },
+  "host": "dns.google",
+  "basePath": "/",
+  "schemes": ["https"],
+  "consumes": [],
+  "produces": ["application/json"],
+  "paths": {
+    "/blastmap/email": {
+      "get": { "operationId": "CheckEmailBreaches", "summary": "Check an email address for known breaches", "description": "Sends the address to XposedOrNot. The answer says checked = false when the service gave no clear answer",
+        "parameters": [{ "name": "email", "in": "query", "required": true, "type": "string", "description": "Email address", "x-ms-summary": "Email address" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    },
+    "/blastmap/domain": {
+      "get": { "operationId": "GetDomainInfostealers", "summary": "Count computers with stolen logins for a domain", "description": "Sends the domain name to Hudson Rock. Numbers only, no addresses",
+        "parameters": [{ "name": "domain", "in": "query", "required": true, "type": "string", "description": "Domain like company.com", "x-ms-summary": "Domain" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    },
+    "/blastmap/dns": {
+      "get": { "operationId": "LookupDns", "summary": "See if website names are registered", "description": "Asks Google Public DNS for the name servers and mail servers of up to 6 names",
+        "parameters": [{ "name": "names", "in": "query", "required": true, "type": "string", "description": "Up to 6 names, separated by commas", "x-ms-summary": "Website names" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    },
+    "/blastmap/breaches": {
+      "get": { "operationId": "ListRecentBreaches", "summary": "List companies with a known breach", "description": "Reads the public list of breaches of Have I Been Pwned (last 24 months). Sends nothing about you.",
+        "parameters": [],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    },
+    "/blastmap/attacked": {
+      "get": { "operationId": "ListAttackedHoles", "summary": "List holes that attackers use", "description": "Reads the public CISA list of known exploited vulnerabilities (last 180 days). Sends nothing about you.",
+        "parameters": [],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    },
+    "/blastmap/holes": {
+      "get": { "operationId": "ListNewHoles", "summary": "List new holes in cloud and AI products", "description": "Reads the public NVD database (last 30 days) for one word of a fixed list. Sends nothing about you.",
+        "parameters": [{ "name": "word", "in": "query", "required": true, "type": "string", "enum": ["Azure", "AWS", "Amazon", "LLM", "Copilot", "OpenAI"], "description": "Word of the fixed list", "x-ms-summary": "Word" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    },
+    "/blastmap/news": {
+      "get": { "operationId": "ListSecurityNews", "summary": "Search security news", "description": "Searches Google News for breaches and holes in Azure, AWS or AI products, or for news about a brand name",
+        "parameters": [{ "name": "topic", "in": "query", "required": true, "type": "string", "enum": ["azure", "aws", "ai", "brand"], "description": "What to search for", "x-ms-summary": "Topic" }, { "name": "brand", "in": "query", "required": false, "type": "string", "description": "Brand name, only for the topic brand", "x-ms-summary": "Brand name" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    }
+  },
+  "securityDefinitions": {},
+  "security": []
+}

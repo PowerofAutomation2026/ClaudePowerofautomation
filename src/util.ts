@@ -101,3 +101,5 @@ export function portalUrl(a: Asset): string {
   if (a.kind === 'flow') return `https://make.powerautomate.com/environments/${env}/flows/${encodeURIComponent(a.id)}/details`
   return `https://make.powerapps.com/environments/${env}/apps`
 }
+
+export const errText = (e: unknown) => (e instanceof Error ? e.message : String(e))

@@ -4,6 +4,9 @@ import type { ReportGroup, Schedule } from './report'
 import { clearLog, getLog, log as opLog, subscribeLog } from './oplog'
 import type { AgentCategory, Asset, SolutionGroup, AssetKind, AuditEntry, Backend, Env, ItemStatus, Person, ScanNote, TransferOptions } from './types'
 import { hasConnectors, pickBackend } from './services'
+import Dashboard from './Dashboard'
+import BlastMap from './BlastMap'
+import { OwnershipGuide } from './OwnershipGuide'
 import { runTransfer } from './transferPlan'
 import { ago, assetRows, portalUrl, auditRows, download, explainTransferError, isPartialUpdate, powershellFor, risksFor, toCsv } from './util'
 
@@ -27,7 +30,7 @@ const KIND_UI: Record<AssetKind, { label: string; plural: string; icon: string }
   flow: { label: 'Flow', plural: 'Flows', icon: '⚡' },
   agent: { label: 'Agent', plural: 'Agents', icon: '🤖' },
 }
-const CAT_LABEL: Record<AgentCategory, string> = { agent: 'Copilot Studio agent', agentbuilder: 'Agent Builder', tool: 'Tool', mcp: 'MCP', cli: 'CLI agent', other: 'Other' }
+const CAT_LABEL: Record<AgentCategory, string> = { agent: 'Copilot Studio agent', agentbuilder: 'Agent Builder', tool: 'Tool', mcp: 'MCP', cli: 'CLI agent', bedrock: 'Amazon Bedrock', other: 'Other' }
 
 function useCountUp(target: number) {
   const [v, setV] = useState(0)
@@ -94,6 +97,8 @@ export default function App() {
   const [sel, setSel] = useState<Set<string>>(new Set())
 
   const [panel, setPanel] = useState<Panel>(null)
+  const [view, setView] = useState<'own' | 'blast' | 'dash'>('own')
+  const [focus, setFocus] = useState<{ email: string } | null>(null)
   const [schedules, setSchedules] = useState<Schedule[]>(() => ls.get<Schedule[]>('occ.schedules', []))
   useEffect(() => { ls.set('occ.schedules', schedules) }, [schedules])
   const [runningSched, setRunningSched] = useState<string | null>(null)
@@ -215,8 +220,13 @@ export default function App() {
     return () => window.removeEventListener('keydown', h)
   }, [])
   const busyRef = useRef(false)
+  const setBusyFlag = useCallback((b: boolean) => { busyRef.current = b }, [])
+  // Opened from a breach alert (Power Automate mail): go straight to Blast Map.
+  useEffect(() => { backend.whoAmI?.().then(({ params }) => { if (Object.keys(params).some((k) => k.toLowerCase() === 'blast')) setView('blast') }).catch(() => {}) }, [backend])
 
   const commands = [
+    { label: 'Dashboard: breaches, dark web, fakes, Azure, AWS and AI news', run: () => setView('dash') },
+    { label: 'Blast Map: breached staff and containment', run: () => setView('blast') },
     { label: 'Toggle dark / light theme', run: () => setTheme((t) => (t === 'dark' ? 'light' : 'dark')) },
     { label: demo ? 'Switch to Live mode' : 'Switch to Demo mode', run: () => setDemo((d) => !d) },
     { label: 'Select all visible', run: selectVisible },
@@ -261,6 +271,11 @@ export default function App() {
       {demo && <div className="banner" style={{ borderColor: 'var(--accent)', color: 'var(--accent2)', background: 'rgba(124,92,255,.08)' }}>Demo mode – sample tenant, nothing is changed. Try <b>alex.morgan@contoso.com</b>.{' '}
         <a href="#" onClick={(e) => { e.preventDefault(); setDemo(false) }} style={{ color: 'inherit' }}>Go live</a></div>}
 
+      <div className="seg viewtabs"><button className={view === 'own' ? 'on' : ''} aria-pressed={view === 'own'} onClick={() => setView('own')}>Ownership</button><button className={view === 'blast' ? 'on' : ''} aria-pressed={view === 'blast'} onClick={() => setView('blast')}>Blast Map</button><button className={view === 'dash' ? 'on' : ''} aria-pressed={view === 'dash'} onClick={() => setView('dash')}>Dashboard</button></div>
+      {view === 'dash' && <Dashboard key={demo ? 'dash-demo' : 'dash-live'} backend={backend} demo={demo} onCheckPeople={() => setView('blast')} onOpenPerson={(email) => { setFocus({ email }); setView('blast') }} />}
+      <BlastMap key={demo ? 'demo' : 'live'} backend={backend} demo={demo} envs={envs} hidden={view !== 'blast'} focus={focus} onBusy={setBusyFlag} onAudit={(e) => setAudit((a) => [...a, ...e])} flash={flash} />
+
+      {view === 'own' && <><OwnershipGuide />
       <section className="card">
         <form className="search" onSubmit={(e) => { e.preventDefault(); search() }}>
           <input ref={searchRef} className="email" type="email" placeholder="Enter user email (press / to focus) — e.g. alex.morgan@contoso.com" value={email} onChange={(e) => setEmail(e.target.value)} />
@@ -369,7 +384,7 @@ export default function App() {
               <button className="btn primary" onClick={() => { setSel(new Set(assets.map((a) => a.key))); setPanel('transfer') }}>Transfer all {assets.length} →</button>
             </div>)}
         </>
-      )}
+      )}</>}
 
       {panel === 'transfer' && user && (
         <TransferDrawer backend={backend} from={user} items={selected} busyRef={busyRef}

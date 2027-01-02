@@ -1,0 +1,31 @@
+{
+  "swagger": "2.0",
+  "info": { "title": "Pwned Domain Search", "description": "Breached email addresses of a whole domain, from Have I Been Pwned. Read only.", "version": "1.0" },
+  "host": "haveibeenpwned.com",
+  "basePath": "/api/v3",
+  "schemes": ["https"],
+  "consumes": [],
+  "produces": ["application/json"],
+  "paths": {
+    "/subscribeddomains": {
+      "get": { "operationId": "ListMyDomains", "summary": "List my verified domains", "description": "Domains that were verified in the Have I Been Pwned dashboard", "parameters": [],
+        "responses": { "200": { "description": "OK", "schema": { "type": "array", "items": { "type": "object", "properties": { "DomainName": { "type": "string" }, "PwnCount": { "type": "integer" } } } } } } }
+    },
+    "/breacheddomain/{domain}": {
+      "get": { "operationId": "ListDomainBreaches", "summary": "List breached addresses of a domain", "description": "Every breached address of a verified domain with the names of its breaches",
+        "parameters": [{ "name": "domain", "in": "path", "required": true, "type": "string", "description": "Verified domain", "x-ms-summary": "Domain", "x-ms-url-encoding": "single" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    },
+    "/stealerlogsbyemaildomain/{domain}": {
+      "get": { "operationId": "ListDomainMalwareLogins", "summary": "List logins stolen by malware for a domain", "description": "Addresses of a verified domain in malware logs with the websites they were used on. Needs a Pro plan.",
+        "parameters": [{ "name": "domain", "in": "path", "required": true, "type": "string", "description": "Verified domain", "x-ms-summary": "Domain", "x-ms-url-encoding": "single" }],
+        "responses": { "200": { "description": "OK", "schema": { "type": "object" } } } }
+    },
+    "/breaches": {
+      "get": { "operationId": "ListBreachCatalog", "summary": "List all breaches", "description": "Name, date and kind of data of every breach", "parameters": [],
+        "responses": { "200": { "description": "OK", "schema": { "type": "array", "items": { "type": "object", "properties": { "Name": { "type": "string" }, "Title": { "type": "string" }, "BreachDate": { "type": "string" }, "DataClasses": { "type": "array", "items": { "type": "string" } }, "IsMalware": { "type": "boolean" }, "IsStealerLog": { "type": "boolean" } } } } } } }
+    }
+  },
+  "securityDefinitions": { "api_key": { "type": "apiKey", "in": "header", "name": "hibp-api-key" } },
+  "security": [{ "api_key": [] }]
+}
