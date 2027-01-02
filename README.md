@@ -366,6 +366,15 @@ Everything is refreshed in every run of the flow, four times a day. No Copilot C
 Everybody who opens the Dashboard needs their own read access to the SharePoint list.
 Checked with the real answers of CISA, NVD and Google News. Not tested: the SharePoint connection in a real tenant.
 
+## v1.21.0 - Live Dashboard, and a guide in the Ownership tab
+- The **Dashboard** fills itself. No SharePoint list, flow or key is needed: the app asks the public sources through the connector "Blast Map Free Checks" (three new read-only operations: `ListAttackedHoles`, `ListNewHoles`, `ListSecurityNews`).
+- While the page is open and visible it asks again: news every 5 minutes, the CISA and breach lists every 30 minutes, NVD every hour, malware logs and lookalike websites every 6 hours. **Check now** asks the fast sources again. When the app is closed nothing is checked: for that, use the alert flow.
+- The first time, press **Start watching**. Domain names then go to Hudson Rock, lookalike names to Google DNS and brand names to Google News. No staff address is sent.
+- People are not checked automatically, because the free breach service allows only a few checks an hour. People you check in Blast Map show up on the Dashboard until the app is closed.
+- A source that gives no clear answer is listed, and its number is a question mark, never a zero. The last good answer stays on the page.
+- If the SharePoint list of the alert flow is connected (`-ResultsSite`), its people, social accounts and dangerous sites are added.
+- The **Ownership** tab explains what each function does.
+
 ## v1.20.3 - the free-checks connection is made by the script
 - Fixed: "The connector was not found yet: error: unknown option '-e'". Found in a real deployment. Microsoft's `pa` tool reads the environment from `power.config.json` when that file is in the current folder, and then does not accept `-e`. The script now starts it in an empty folder, always with `-e <environment>` (and `--cloud` for the US government and China clouds).
 - If the saved sign-in of that tool is too old, the script signs in once more and tries again.

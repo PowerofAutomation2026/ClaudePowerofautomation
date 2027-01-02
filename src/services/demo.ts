@@ -120,19 +120,13 @@ export const demoBackend: Backend = {
     await sleep(250)
     const at = (h: number) => new Date(Date.now() - h * 36e5).toISOString(), row = (kind: string, h: number, ...l: string[]) => ({ kind, title: '', detail: l.map((x) => `- ${x}`).join('\n'), created: at(h) })
     return [
-      row('check', 2, 'Staff email addresses were NOT checked one by one (not part of the free setup). Check important people by hand in Blast Map', 'Sample: a news feed did not answer'),
       row('leaks', 2, 'alex.morgan@contoso.com: Sample stealer logs. Password-stealing malware on a device. Clean the device first, then change the password.', 'priya.shah@contoso.com: Sample travel site. Password stolen from another website. Change it if it was also used at work.'),
-      row('leaks', 50, 'Supplier payroll.example: Sample payroll breach'),
-      row('darkweb', 8, 'YOUR COMPANY: Malware logs: 1 staff computer(s) with stolen logins for contoso.com (Latest: sample)'),
-      row('fakes', 8, 'Website (do not open) cont0so[.]com: registered 2026-01-02. DANGER: shows your name and asks for a password', 'Instagram: https://www.instagram.com/contoso_support/', 'Mention of Contoso: Sample post about a fake Contoso refund mail'),
-      row('azure', 2, 'kev | 2026-12-04 | CVE-2026-139934 Azure API Management (APIM): Microsoft Azure API Management Incorrect Authorization Vulnerability | Sample entry. Open the link for the real description. | Follow the instructions of the supplier. | ', 'news | 2026-01-02 | Sample: storage account left publicly accessible | | | https://example.com/azure'),
-      row('aws', 2, 'news | 2026-01-02 | Sample: leaked AWS access keys used to copy S3 buckets | | | https://example.com/aws'),
-      row('ai', 2, 'kev | 2026-11-18 | CVE-2026-40217 LiteLLM: BerriAI LiteLLM Unprotected Alternate Channel Vulnerability | Sample entry. Open the link for the real description. | Follow the instructions of the supplier. | ', 'news | 2026-01-02 | Sample: prompt injection made an AI assistant leak mail | | | https://example.com/ai'),
-      row('services', 2, 'service | 2026-01-01 | Sample Shop | 1200000 accounts: Email addresses, Passwords | | '),
+      row('leaks', 50),
+      row('fakes', 8, 'Website (do not open) cont0so[.]com: DANGER: shows your name and asks for a password', 'Instagram: https://www.instagram.com/contoso_support/'),
     ]
   },
   // The demo shows what a deployment without any key can do. The extras with a key of their own stay off, as in a fresh deployment.
-  blastFeatures: () => ({ breach: false, domain: false, ip: false, search: false, freeBreach: true, freeStats: true, dns: true, breachList: true, staff: true, connections: true, pause: true, quarantine: true, revoke: true, account: true, bedrock: false }),
+  blastFeatures: () => ({ breach: false, domain: false, ip: false, search: false, freeBreach: true, freeStats: true, dns: true, breachList: true, staff: true, connections: true, pause: true, quarantine: true, revoke: true, account: true, bedrock: false, live: true }),
   async whoAmI() { return { me: { id: 'demo-admin', name: 'Demo Admin', email: 'admin@contoso.com' }, params: {} } },
   async testBreachService() { await sleep(200) },
   async checkBreaches(email) { await sleep(350); return LEAKS.filter((l) => l.email === email.toLowerCase()).map((l) => ({ ...l })) },
@@ -140,9 +134,15 @@ export const demoBackend: Backend = {
   async freeDomainStats(domain) { await sleep(400); return { domain, staff: domain === 'contoso.com' ? 2 : 0, customers: domain === 'contoso.com' ? 5 : 0, lastStaff: domain === 'contoso.com' ? '2026-12-14' : undefined } },
   // Made-up companies. The second and third must NOT match anything: a name inside another name is not a match.
   async recentBreaches() { await sleep(300); const d = (n: number) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10); return [
-    { name: 'SampleCRM', title: 'Sample CRM', domain: 'samplecrm.example', breachDate: d(21), added: d(6), data: ['Email addresses', 'Passwords', 'API keys'] },
+    { name: 'SampleCRM', title: 'Sample CRM', domain: 'samplecrm.example', breachDate: d(21), added: d(6), data: ['Email addresses', 'Passwords', 'API keys'], accounts: 1200000 },
+    { name: 'SamplePayroll', title: 'Sample Payroll', domain: 'payroll.example', breachDate: d(33), added: d(12), data: ['Email addresses', 'Bank details'], accounts: 48000 },
     { name: 'TeamsFanForum', title: 'Teams fan forum', domain: 'teams.example', breachDate: d(40), added: d(9), data: ['Email addresses'] },
     { name: 'MySampleCRMBlog', title: 'My Sample CRM blog', domain: 'mysamplecrm.example', breachDate: d(90), added: d(30), data: ['Email addresses'] }] },
+  async attackedHoles() { await sleep(200); const d = (n: number) => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10); return [
+    { id: 'CVE-2026-139934', date: d(3), vendor: 'Microsoft', product: 'Azure API Management (APIM)', name: 'Microsoft Azure API Management Incorrect Authorization Vulnerability', text: 'Sample entry. Open the link for the real description.', fix: 'Follow the instructions of the supplier.' },
+    { id: 'CVE-2026-40217', date: d(20), vendor: 'BerriAI', product: 'LiteLLM', name: 'BerriAI LiteLLM Unprotected Alternate Channel Vulnerability', text: 'Sample entry. Open the link for the real description.', fix: 'Follow the instructions of the supplier.' }] },
+  async newHoles(word) { await sleep(150); return word === 'AWS' ? [{ id: 'CVE-2026-150291', date: '2026-12-14', score: 9.9, text: 'Sample entry for an AWS tool. Open the link for the real description.' }] : [] },
+  async securityNews(topic, brand) { await sleep(250); const at = new Date(Date.now() - 20 * 6e4).toISOString(), link = `https://example.com/${topic}`; return [{ title: topic === 'brand' ? `Sample: scam mails use the name ${brand} for a fake refund` : topic === 'azure' ? 'Sample: storage account left open exposes customer files' : topic === 'aws' ? 'Sample: leaked AWS access keys used to copy S3 buckets' : 'Sample: prompt injection attack made an AI assistant leak mail', at, link }] },
   async lookupSites(names) { await sleep(120); return names.map((name) => ({ name, state: /^(contoso\.net|cont0so\.com|contoso-login\.com)$/.test(name) ? 'taken' as const : 'free' as const, mail: name === 'cont0so.com' })) },
   async searchWeb(q) { await sleep(150); return q.includes('instagram.com') ? [{ title: 'Contoso Support', url: 'https://www.instagram.com/contoso_support/' }] : q.includes('x.com') ? [{ title: 'Contoso', url: 'https://x.com/contoso' }, { title: 'A post', url: 'https://x.com/someone/status/1' }] : q.includes('facebook.com') ? [{ title: 'Contoso Fans', url: 'https://www.facebook.com/contosofans' }] : [] },
   async scanDomain(domain) {

@@ -218,3 +218,10 @@ tr.sel td { background: rgba(124,92,255,.16); } tr.sel td:first-child { box-shad
 .bm .btn.bm-opt.good { border-color: var(--ok, #2e9e5b); box-shadow: inset 4px 0 0 var(--ok, #2e9e5b); opacity: 1 }
 .bm .btn.bm-opt.bad { border-color: var(--bad, #d64545); box-shadow: inset 4px 0 0 var(--bad, #d64545); opacity: 1 }
 .bm-role { flex: 0 0 170px }
+
+/* v1.21: live dashboard and the ownership guide */
+.ds-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--ok); margin-right: 8px; } .ds-dot.on { animation: dspulse 1s infinite alternate; }
+@keyframes dspulse { to { opacity: .25; } } @media (prefers-reduced-motion: reduce) { .ds-dot.on { animation: none; } }
+.ds-watch { border: 1px solid var(--accent); border-radius: 12px; padding: 4px 14px 14px; margin: 10px 0; } .ds-doing { min-height: 20px; }
+.guide { margin-bottom: 12px; } .guide summary { cursor: pointer; font-weight: 600; } .guide h3 { margin: 16px 0 6px; font-size: 14px; }
+.guide dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 10px 24px; margin: 0; } .guide dt { font-weight: 600; font-size: 13.5px; } .guide dd { margin: 2px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }

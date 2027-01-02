@@ -2,7 +2,7 @@
 export interface ResultRow { kind: string; title: string; detail: string; created: string }
 export interface News { type: 'news'; date: string; title: string; link: string }
 export interface Vuln { type: 'vuln' | 'kev'; id: string; name: string; score: number | null; date: string; text: string; fix: string; link: string }
-export interface Finding { when: string; text: string }
+export interface Finding { when: string; text: string; link?: string }
 export interface PersonFinding { email: string; when: string; text: string }
 export interface Topic { kind: TopicKind; updated: string | null; news: News[]; vulns: Vuln[] }
 export type TopicKind = 'azure' | 'aws' | 'ai'
@@ -25,7 +25,7 @@ const stamp = (x: string) => { const t = Date.parse(x); return Number.isNaN(t) ?
 
 export function buildDash(rows: ResultRow[], now = Date.now()): Dash {
   const sorted = [...rows].sort((a, b) => stamp(b.created) - stamp(a.created)), newest = (k: string) => sorted.find((r) => r.kind === k)
-  const recent = (k: string) => sorted.filter((r) => r.kind === k && now - stamp(r.created) < 30 * 864e5).flatMap((r) => lines(r).map((text) => ({ when: r.created, text })))
+  const recent = (k: string) => sorted.filter((r) => r.kind === k && now - stamp(r.created) < 30 * 864e5).flatMap((r) => lines(r).map((x): Finding => { const m = / \| (https:\/\/\S+)$/.exec(x); return m ? { when: r.created, text: x.slice(0, m.index), link: safeLink(m[1]!) || undefined } : { when: r.created, text: x } }))
   const once = <T extends { text: string }>(list: T[], key = (x: T) => x.text) => { const seen = new Set<string>(); return list.filter((x) => !seen.has(key(x)) && !!seen.add(key(x))) }
   const check = newest('check'), leaks = once(recent('leaks')), fakes = once(recent('fakes'))
   const people: PersonFinding[] = [], sites: Finding[] = []

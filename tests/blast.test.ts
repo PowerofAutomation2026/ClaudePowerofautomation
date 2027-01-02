@@ -11,8 +11,10 @@ import { briefHtml, drillRow, drillTrend, rankDrill, rememberDrill, thiefChanges
 import { test } from 'node:test'
 import { agentLabel, atRisk, changedSince, isClassic, judge, startsQuarantined, lockGate, parseLeaks, leaksToText } from '../src/blast'
 import { readFileSync } from 'node:fs'
+import { GUIDE } from '../src/OwnershipGuide'
+import { guesses, HOLES_GAP, isDue, known, liveRows, notePerson, parts, readAttacked, readNews, readWatch, refresh, savedExtras, seenPeople } from '../src/live-dash'
 import { advice, buildDash, safeLink } from '../src/results'
-import { ANSWER_ID, answerDefinition, answerFiles, brandFeeds, checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
+import { TOPICS, ANSWER_ID, answerDefinition, answerFiles, brandFeeds, checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
 import { FREE_MAX, NotChecked, planFree, readFreeBreaches, readFreeDns, readFreeDomain, statsText, waitText } from '../src/free'
 import { demoBackend } from '../src/services/demo'
 import { NEEDS } from '../src/BlastMap'
@@ -358,7 +360,7 @@ test('no key by default: the app, the connector and the flow ask for none', () =
   assert.deepEqual(Object.keys(NEEDS).filter((k) => ['breach', 'domain', 'ip', 'search'].includes(k)), [], 'extras are not offered as missing parts')
   for (const f of ['src/BrandGuard.tsx', 'src/TraceMap.tsx', 'src/FireDrill.tsx']) assert.doesNotMatch(readFileSync(f, 'utf8'), /-AccountSearch|-IpCheck|-DomainSearch|API key/, f)
   const sw = JSON.parse(readFileSync('connector/free-checks.swagger.json', 'utf8')), pr = JSON.parse(readFileSync('connector/free-checks.properties.json', 'utf8'))
-  assert.deepEqual([sw.security, sw.securityDefinitions, pr.properties.connectionParameters], [[], {}, {}]); assert.deepEqual(Object.values<any>(sw.paths).flatMap((x) => Object.keys(x)), ['get', 'get', 'get', 'get'])
+  assert.deepEqual([sw.security, sw.securityDefinitions, pr.properties.connectionParameters], [[], {}, {}]); assert.deepEqual(Object.values<any>(sw.paths).flatMap((x) => Object.keys(x)), Array(7).fill('get'))
   const files = solutionFiles(FREE), flow = Object.entries(files).find(([k]) => k.startsWith('Workflows/'))![1], refs = Object.keys(JSON.parse(flow).properties.connectionReferences)
   assert.doesNotMatch(Object.values(files).join('\n'), KEYED, 'no keyed connector anywhere in the solution'); assert.deepEqual(refs.sort(), ['shared_office365', 'shared_rss', 'shared_teams'])
   assert.doesNotMatch(flow, /ransomware\.live|reddit\.com|xposedornot|Check_person|AllBreachesAccount|SearchUserV2|StartAndWaitForAnApproval/, 'sources whose terms do not fit, and the per-person check, are left out')
@@ -443,4 +445,38 @@ test('emergency card: phone fields take no secrets, every name is escaped, no ph
   assert.doesNotMatch(JSON.stringify([CARD_STEPS, CARD_REPORT]), /\d{3}[ -]\d{3,}|\+\d/, 'no phone number is printed that the person did not type')
   assert.match(cardHtml({ company: '', contacts: [], office: '', critical: [], demo: false, now: NOW }), /Run the fire drill/)
   const ui = readFileSync('src/Prepare.tsx', 'utf8') + readFileSync('README.md', 'utf8').split('## v1.20.0')[1]; assert.doesNotMatch(ui, /\b(first|only) (tool|app|product|of its kind)|never (been )?built|world.?s first|no other (tool|app|product)\b/i)
+})
+
+// ---------- v1.21: live dashboard without a flow ----------
+test('live dashboard: asks by itself, keeps the last good answer, and never turns trouble into a zero', async () => {
+  const w = { domains: ['contoso.com'], suppliers: ['payroll.example'], brands: ['Contoso'], ours: ['contoso.net'] }, waits: number[] = []; let at = Date.parse('2027-01-02T12:00:00Z')
+  const opt = { now: () => at, wait: async (ms: number) => { waits.push(ms) } }
+  let c = await refresh(demoBackend, w, {}, opt)
+  assert.deepEqual(Object.keys(c).sort(), parts(w).map((p) => p.key).sort()); assert.ok(Object.values(c).every((e) => e.at && !e.error)); assert.deepEqual(waits, Array(5).fill(HOLES_GAP), 'NVD is asked slowly')
+  const d = buildDash(liveRows(c, w), at)
+  assert.ok(!d.old); assert.deepEqual(d.unchecked, []); assert.match(d.sites[0]!.text, /^Supplier payroll\.example: Sample Payroll/); assert.match(d.dark[0]!.text, /2 staff computer/)
+  assert.deepEqual(d.fakes.map((x) => x.text.split(':')[0]), ['Website (do not open) cont0so[.]com', 'Website (do not open) contoso-login[.]com'], 'our own site is not listed, sites with mail come first')
+  assert.deepEqual([d.mentions.length, d.mentions[0]!.link], [1, 'https://example.com/brand']); assert.doesNotMatch(d.mentions[0]!.text, /https/); assert.deepEqual(d.topics.map((t) => [t.vulns.length, t.news.length]), [[1, 1], [1, 1], [1, 1]]); assert.equal(d.services[0]!.name, 'Sample CRM')
+  const k = known(c, w, false); assert.deepEqual(k, { people: false, sites: true, dark: true, fakes: true, mentions: true, holes: true })
+  // Nothing is asked twice too early; five minutes later only the news is.
+  const asked: string[] = []; await refresh(demoBackend, w, c, { ...opt, onPart: (x) => asked.push(x) }); assert.deepEqual(asked, [])
+  at += 5 * 6e4; c = await refresh(demoBackend, w, c, { ...opt, onPart: (x) => asked.push(x) }); assert.deepEqual(asked, ['news:azure', 'news:aws', 'news:ai', 'brand:Contoso'])
+  // Everything breaks: old findings stay, and every part says so.
+  const down = async () => { throw new Error('down') }, dead = { ...demoBackend, securityNews: down, attackedHoles: down, recentBreaches: down, freeDomainStats: down, lookupSites: down, newHoles: down } as any
+  at += 7 * 36e5; const bad = await refresh(dead, w, c, opt), b = buildDash(liveRows(bad, w), at); assert.equal(b.unchecked.length, parts(w).length); assert.match(b.unchecked[0]!, /last good answer/); assert.equal(b.dark.length, d.dark.length)
+  const first = await refresh(dead, w, {}, opt); assert.deepEqual(known(first, w, false), { people: false, sites: false, dark: false, fakes: false, mentions: false, holes: false }); assert.equal(buildDash(liveRows(first, w), at).lastCheck, null)
+  const p = parts(w)[0]!, e = { at, tried: at, error: 'x' }; assert.deepEqual([isDue(p, e, at + 6e4), isDue(p, e, at + 6e4, true), isDue(p, e, at + 3e5)], [false, true, true])
+  let n = 0; await refresh(demoBackend, w, {}, { ...opt, stop: () => ++n > 1 }); assert.ok(n <= 4, 'stops when the page closes')
+})
+test('live dashboard: unclear answers, input, saved results and people', () => {
+  for (const x of [null, [], {}, { checked: false, message: 'busy' }, { checked: true }, { checked: true, items: [1] }]) { assert.throws(() => readAttacked(x)); assert.throws(() => readNews(x)) }
+  assert.deepEqual(readAttacked({ checked: true, items: [{ id: 'x' }] }), [])
+  assert.deepEqual(readWatch({ domains: 'https://www.Contoso.com/x, contoso.com', suppliers: '', brands: 'Contoso' }, []).errors, []); assert.equal(readWatch({ domains: 'contoso', suppliers: '', brands: '"x" OR y' }, []).errors.length, 2)
+  assert.ok(guesses('contoso.onmicrosoft.com', { domains: [], suppliers: [], brands: [], ours: [] }).every((x) => /^contoso\.[a-z]+$/.test(x)), 'no guesses inside a domain of Microsoft')
+  const s = savedExtras([{ kind: 'leaks', title: '', created: '', detail: '- a@b.com: X\n- YOUR SITE b.com: Y' }, { kind: 'fakes', title: '', created: '', detail: '- Website (do not open) a[.]com: registered\n- Website (do not open) b[.]com: DANGER: x\n- Instagram: https://i\n- Mention of X: y' }, { kind: 'azure', title: '', created: '', detail: '' }])
+  assert.deepEqual(s.map((x) => x.detail), ['- a@b.com: X', '- Website (do not open) b[.]com: DANGER: x\n- Instagram: https://i'])
+  notePerson(false, 'Ann@b.com', [{ email: 'ann@b.com', source: 'Shop | x', date: '2026-01-02', exposed: [] }], () => 'Why.'); notePerson(false, 'bob@b.com', [], () => '')
+  assert.equal(seenPeople(false).checked, 2); assert.equal(seenPeople(true).checked, 0); assert.deepEqual(buildDash(seenPeople(false).rows).people.map((x) => [x.email, x.text]), [['ann@b.com', 'Shop / x (2026-01-02). Why.']])
+  const cs = readFileSync('connector/free-checks.csx', 'utf8').replaceAll('\\"', '"'); for (const t of TOPICS) { assert.ok(cs.includes(t.news), t.kind); for (const x of t.nvd) assert.ok(cs.includes(`"${x}"`), x) }
+  const app = readFileSync('src/App.tsx', 'utf8'); for (const x of ['Transfer selected', 'Undo last batch', 'Schedules', 'Solutions', 'History', 'Scan report', 'Report']) { assert.ok(app.includes(x), x); assert.ok(GUIDE.some(([, r]) => r.some(([a]) => a === x)), x) }
 })

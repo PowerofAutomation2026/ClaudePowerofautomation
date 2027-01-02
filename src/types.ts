@@ -113,6 +113,10 @@ export interface Backend {
   /** Companies newly in the public list of breaches (last 24 months). Throws NotChecked when the list could not be read. */
   recentBreaches?(): Promise<import('./supplier').ListedBreach[]>
   lookupSites?(names: string[]): Promise<import('./brand').Site[]>
+  /** Live dashboard: public lists and news, asked through the free-checks connector. All throw NotChecked when the answer was not clear. */
+  attackedHoles?(): Promise<import('./live-dash').AttackedHole[]>
+  newHoles?(word: string): Promise<import('./live-dash').NewHole[]>
+  securityNews?(topic: import('./results').TopicKind | 'brand', brand?: string): Promise<import('./live-dash').NewsItem[]>
   /** Public facts about one IP address. Only the address is sent. */
   checkIp?(ip: string): Promise<import('./trace').IpFacts>
   /** Web search results, used to find accounts that use the brand name. */
@@ -159,7 +163,7 @@ export interface MailMessage {
 }
 
 /** freeBreach, freeStats and dns come from the connector without a key (connector/free-checks.csx). breach, domain, ip and search need a key of their own. */
-export type BlastFeature = 'breach' | 'domain' | 'ip' | 'search' | 'freeBreach' | 'freeStats' | 'dns' | 'breachList' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock'
+export type BlastFeature = 'breach' | 'domain' | 'ip' | 'search' | 'freeBreach' | 'freeStats' | 'dns' | 'breachList' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock' | 'live'
 
 /** One breach that contains one person's address. Passwords are never stored. */
 export interface LeakHit {

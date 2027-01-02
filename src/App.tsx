@@ -6,6 +6,7 @@ import type { AgentCategory, Asset, SolutionGroup, AssetKind, AuditEntry, Backen
 import { hasConnectors, pickBackend } from './services'
 import Dashboard from './Dashboard'
 import BlastMap from './BlastMap'
+import { OwnershipGuide } from './OwnershipGuide'
 import { runTransfer } from './transferPlan'
 import { ago, assetRows, portalUrl, auditRows, download, explainTransferError, isPartialUpdate, powershellFor, risksFor, toCsv } from './util'
 
@@ -271,10 +272,11 @@ export default function App() {
         <a href="#" onClick={(e) => { e.preventDefault(); setDemo(false) }} style={{ color: 'inherit' }}>Go live</a></div>}
 
       <div className="seg viewtabs"><button className={view === 'own' ? 'on' : ''} aria-pressed={view === 'own'} onClick={() => setView('own')}>Ownership</button><button className={view === 'blast' ? 'on' : ''} aria-pressed={view === 'blast'} onClick={() => setView('blast')}>Blast Map</button><button className={view === 'dash' ? 'on' : ''} aria-pressed={view === 'dash'} onClick={() => setView('dash')}>Dashboard</button></div>
-      {view === 'dash' && <Dashboard key={demo ? 'dash-demo' : 'dash-live'} backend={backend} onOpenPerson={(email) => { setFocus({ email }); setView('blast') }} />}
+      {view === 'dash' && <Dashboard key={demo ? 'dash-demo' : 'dash-live'} backend={backend} demo={demo} onCheckPeople={() => setView('blast')} onOpenPerson={(email) => { setFocus({ email }); setView('blast') }} />}
       <BlastMap key={demo ? 'demo' : 'live'} backend={backend} demo={demo} envs={envs} hidden={view !== 'blast'} focus={focus} onBusy={setBusyFlag} onAudit={(e) => setAudit((a) => [...a, ...e])} flash={flash} />
 
-      {view === 'own' && <><section className="card">
+      {view === 'own' && <><OwnershipGuide />
+      <section className="card">
         <form className="search" onSubmit={(e) => { e.preventDefault(); search() }}>
           <input ref={searchRef} className="email" type="email" placeholder="Enter user email (press / to focus) — e.g. alex.morgan@contoso.com" value={email} onChange={(e) => setEmail(e.target.value)} />
           <select value={envScope.length === 1 ? envScope[0] : ''} onChange={(e) => setEnvScope(e.target.value ? [e.target.value] : [])}>

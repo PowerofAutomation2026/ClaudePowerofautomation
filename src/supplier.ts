@@ -3,7 +3,7 @@ import { esc } from './evidence'
 import { NotChecked } from './free'
 import type { ConnectionInfo } from './types'
 
-export interface ListedBreach { name: string; title: string; domain?: string; breachDate?: string; added: string; data: string[]; malware?: boolean }
+export interface ListedBreach { name: string; title: string; domain?: string; breachDate?: string; added: string; data: string[]; malware?: boolean; accounts?: number }
 const DAY = /^\d{4}-\d\d-\d\d$/
 
 /** Answer of the free-checks connector. Anything unclear is "not checked", never "no breach". */
@@ -16,7 +16,7 @@ export function readBreachList(d: unknown): ListedBreach[] {
   /* eslint-disable-next-line @typescript-eslint/no-explicit-any */
   return x.breaches.map((b: any) => {
     if (!b || typeof b.name !== 'string' || !b.name || !DAY.test(String(b.added))) throw new NotChecked('The public list of breaches sent an answer this app cannot read.')
-    return { name: b.name, title: typeof b.title === 'string' && b.title ? b.title : b.name, domain: typeof b.domain === 'string' && b.domain ? b.domain.toLowerCase() : undefined, breachDate: DAY.test(String(b.breach_date)) ? b.breach_date : undefined, added: b.added, data: Array.isArray(b.data) ? b.data.filter((s: unknown) => typeof s === 'string').slice(0, 12) : [], malware: b.malware_log === true }
+    return { name: b.name, title: typeof b.title === 'string' && b.title ? b.title : b.name, domain: typeof b.domain === 'string' && b.domain ? b.domain.toLowerCase() : undefined, breachDate: DAY.test(String(b.breach_date)) ? b.breach_date : undefined, added: b.added, data: Array.isArray(b.data) ? b.data.filter((s: unknown) => typeof s === 'string').slice(0, 12) : [], malware: b.malware_log === true, accounts: Number.isInteger(b.accounts) && b.accounts > 0 ? b.accounts : undefined }
   })
 }
 

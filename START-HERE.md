@@ -58,8 +58,8 @@ No app registration, no Dataverse tables, no security roles, no Azure or AWS res
 ## Results in Teams, and the classic agent (optional)
 Add `-ResultsSite "https://company.sharepoint.com/sites/Security" -ReplaceAlertFlow` to the command, with a **private** site. Then follow `copilot/CLASSIC-AGENT.md`.
 
-## Dashboard (optional)
-Deploy with `-ResultsSite` and `-ReplaceAlertFlow`, turn on and run the flow **Blast Map - Breach watch** once, then run the same command again without `-ReplaceAlertFlow`. To look first, open the Dashboard tab in Demo mode.
+## Dashboard
+It works by itself: open the **Dashboard** tab and press **Start watching**. It asks again while the page is open. For checks while the app is closed, add the alert flow. Extra, not needed: with `-ResultsSite` the results of that flow are saved in a SharePoint list and added to the Dashboard.
 
 ## Optional extras with your own key
 Not needed. Have I Been Pwned (`-WithKeys`, `-AskToLock`, `-DomainSearch`), Brave Search (`-AccountSearch`), ipapi.is (`-IpCheck`), Copilot Studio helper (`-Copilot`). See README, "Optional extras with your own key".

@@ -8,6 +8,7 @@ import type { AlertSettings } from './alertFlow'
 import { evidenceHtml, groupIps, parseSignIns, sha256 } from './evidence'
 import type { SignIn } from './evidence'
 import { byAddress } from './domain'
+import { notePerson } from './live-dash'
 import { BrandGuard, OURS } from './BrandGuard'
 import { AttackRadar } from './AttackRadar'
 import { TraceMap, tracePins } from './TraceMap'
@@ -198,7 +199,7 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
     for (const l of list) {
       if (cancel.current) break
       setBusy(`Checking ${l.email} (${n + 1} of ${list.length})`)
-      try { const h = await backend.checkBreaches!(l.email); if (h.length) out.push({ email: l.email, hits: h }) }
+      try { const h = await backend.checkBreaches!(l.email); notePerson(demo, l.email, h, (x) => judge(x).why); if (h.length) out.push({ email: l.email, hits: h }) }
       catch (e) { out.push({ email: l.email, hits: [], unchecked: errText(e).slice(0, 160) }) }
       n++; setProgress(n / list.length); setRows([...out])
     }
@@ -214,7 +215,7 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
       if (cancel.current) { out.push({ email: l.email, hits: [], unchecked: 'You stopped the check.' }); continue }
       if (stop) { out.push({ email: l.email, hits: [], unchecked: stop }); continue }
       setBusy(`Checking ${l.email} (${i + 1} of ${now})`)
-      try { const h = await backend.freeBreaches!(l.email); n++; if (h.length) out.push({ email: l.email, hits: h }) }
+      try { const h = await backend.freeBreaches!(l.email); n++; notePerson(demo, l.email, h, (x) => judge(x).why); if (h.length) out.push({ email: l.email, hits: h }) }
       catch (e) {
         if (e instanceof NotChecked && e.rate) stop = `The free service reached its limit. Try again in ${waitText(e.waitSeconds)}.`
         out.push({ email: l.email, hits: [], unchecked: stop ?? errText(e).slice(0, 160) })

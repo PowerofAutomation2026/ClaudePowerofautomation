@@ -3,6 +3,6 @@
     "connectionParameters": {},
     "iconBrandColor": "#7c5cff",
     "capabilities": [],
-    "scriptOperations": ["CheckEmailBreaches", "GetDomainInfostealers", "LookupDns", "ListRecentBreaches"]
+    "scriptOperations": ["CheckEmailBreaches", "GetDomainInfostealers", "LookupDns", "ListRecentBreaches", "ListAttackedHoles", "ListNewHoles", "ListSecurityNews"]
   }
 }

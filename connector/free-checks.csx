@@ -1,5 +1,5 @@
 // Blast Map Free Checks. Runs inside the Power Platform connector: no key, no server to host.
-// Every operation only reads, and only from the three fixed hosts below. It is not a proxy: the caller can never choose a host or a path.
+// Every operation only reads, and only from the fixed hosts below. It is not a proxy: the caller can never choose a host or a path.
 // Rule for every answer: "checked": true only when the service gave an answer in the documented form. Everything else is NOT CHECKED, never "clean".
 using System;
 using System.Collections.Generic;
@@ -19,6 +19,16 @@ public class Script : ScriptBase
     private const string DomainHost = "https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain?domain="; // Hudson Rock, free statistics
     private const string DnsHost = "https://dns.google/resolve?name=";                                                 // Google Public DNS
     private const string BreachList = "https://haveibeenpwned.com/api/v3/breaches";                                    // Have I Been Pwned, public list of breaches (CC BY 4.0)
+    private const string AttackedList = "https://raw.githubusercontent.com/cisagov/kev-data/develop/known_exploited_vulnerabilities.json"; // CISA list of holes used by attackers (CC0)
+    private const string HolesHost = "https://services.nvd.nist.gov/rest/json/cves/2.0?keywordExactMatch&noRejected&resultsPerPage=200&keywordSearch="; // NVD
+    private const string NewsHost = "https://news.google.com/rss/search?hl=en-US&gl=US&ceid=US:en&q=";                // Google News search feed
+    private static readonly string[] HoleWords = { "Azure", "AWS", "Amazon", "LLM", "Copilot", "OpenAI" };
+    private static readonly Dictionary<string, string> NewsTopics = new Dictionary<string, string>
+    {
+        ["azure"] = "(\"Azure\" OR \"Microsoft 365\" OR \"Entra ID\") (breach OR leaked OR hacked OR vulnerability)",
+        ["aws"] = "(\"AWS\" OR \"Amazon S3\" OR \"Amazon Web Services\") (breach OR leaked OR hacked OR vulnerability)",
+        ["ai"] = "(\"ChatGPT\" OR \"OpenAI\" OR \"Copilot\" OR \"AI agent\" OR \"LLM\") (breach OR leaked OR hacked OR vulnerability OR \"prompt injection\")",
+    };
     private const int MaxNames = 6, ListMonths = 24, ListMax = 300;
 
     private class Answer { public int Code; public string Text; public string RetryAfter; }
@@ -33,6 +43,9 @@ public class Script : ScriptBase
             if (op == "getdomaininfostealers") return Json(await Domain(Value(q, "domain")).ConfigureAwait(false));
             if (op == "lookupdns") return Json(await Dns(Value(q, "names")).ConfigureAwait(false));
             if (op == "listrecentbreaches") return Json(await Breaches().ConfigureAwait(false));
+            if (op == "listattackedholes") return Json(await Attacked().ConfigureAwait(false));
+            if (op == "listnewholes") return Json(await Holes(Value(q, "word")).ConfigureAwait(false));
+            if (op == "listsecuritynews") return Json(await News(Value(q, "topic"), Value(q, "brand")).ConfigureAwait(false));
         }
         catch (Exception) { return Json(Not("error", "The check failed. This is not a clean result.")); }
         return new HttpResponseMessage(HttpStatusCode.BadRequest) { Content = new StringContent("{\"checked\":false,\"reason\":\"unknown\",\"message\":\"This connector does not have that operation.\"}", Encoding.UTF8, "application/json") };
@@ -41,13 +54,15 @@ public class Script : ScriptBase
     /// <summary>The operation id arrives as text or as Base64, depending on the region. The path is the fallback.</summary>
     private string Operation()
     {
-        var known = new[] { "checkemailbreaches", "getdomaininfostealers", "lookupdns", "listrecentbreaches" };
+        var known = new[] { "checkemailbreaches", "getdomaininfostealers", "lookupdns", "listrecentbreaches", "listattackedholes", "listnewholes", "listsecuritynews" };
         var id = (this.Context.OperationId ?? "").Trim();
         var plain = id.ToLowerInvariant();
         if (known.Contains(plain)) return plain;
         try { plain = Encoding.UTF8.GetString(Convert.FromBase64String(id)).ToLowerInvariant(); if (known.Contains(plain)) return plain; } catch (FormatException) { }
         var path = this.Context.Request.RequestUri.AbsolutePath.ToLowerInvariant().TrimEnd('/');
-        return path.EndsWith("/blastmap/email", StringComparison.Ordinal) ? known[0] : path.EndsWith("/blastmap/domain", StringComparison.Ordinal) ? known[1] : path.EndsWith("/blastmap/dns", StringComparison.Ordinal) ? known[2] : path.EndsWith("/blastmap/breaches", StringComparison.Ordinal) ? known[3] : "";
+        var ends = new[] { "email", "domain", "dns", "breaches", "attacked", "holes", "news" };
+        for (var i = 0; i < ends.Length; i++) if (path.EndsWith("/blastmap/" + ends[i], StringComparison.Ordinal)) return known[i];
+        return "";
     }
 
     // ---------- email: XposedOrNot ----------
@@ -129,9 +144,86 @@ public class Script : ScriptBase
             .OrderByDescending(b => When(b["AddedDate"])).Take(ListMax).Select(b => (object)new JObject
             {
                 ["name"] = Plain((string)b["Name"]), ["title"] = Plain((string)b["Title"]), ["domain"] = Host((string)b["Domain"] ?? ""), ["breach_date"] = When(b["BreachDate"]), ["added"] = When(b["AddedDate"]),
-                ["data"] = new JArray((b["DataClasses"] as JArray ?? new JArray()).Take(12).Select(x => (object)Plain(x.ToString()))), ["malware_log"] = Flag(b["IsStealerLog"]),
+                ["data"] = new JArray((b["DataClasses"] as JArray ?? new JArray()).Take(12).Select(x => (object)Plain(x.ToString()))), ["malware_log"] = Flag(b["IsStealerLog"]), ["accounts"] = Num(b["PwnCount"]),
             });
         return new JObject { ["checked"] = true, ["source"] = "Have I Been Pwned", ["licence"] = "CC BY 4.0, haveibeenpwned.com", ["months"] = ListMonths, ["total"] = all.Count, ["breaches"] = new JArray(rows) };
+    }
+
+    // ---------- holes used by attackers: CISA (takes no input at all) ----------
+    private async Task<JObject> Attacked()
+    {
+        var r = await Get(AttackedList).ConfigureAwait(false);
+        var d = r != null && r.Code == 200 ? Safe(r.Text) as JObject : null; var all = d == null ? null : d["vulnerabilities"] as JArray;
+        if (all == null || all.Count < 1 || all.Any(v => !(v is JObject) || Cve(v["cveID"]) == null || When(v["dateAdded"]) == null)) return Not(d == null ? "no_answer" : "format", "The CISA list gave no usable answer.");
+        var from = DateTime.UtcNow.AddDays(-180).ToString("yyyy-MM-dd");
+        var rows = all.Where(v => string.CompareOrdinal(When(v["dateAdded"]), from) >= 0).OrderByDescending(v => When(v["dateAdded"])).Take(400).Select(v => (object)new JObject
+        {
+            ["id"] = Cve(v["cveID"]), ["date"] = When(v["dateAdded"]), ["vendor"] = Plain((string)v["vendorProject"]), ["product"] = Plain((string)v["product"]),
+            ["name"] = Plain((string)v["vulnerabilityName"], 160), ["text"] = Plain((string)v["shortDescription"], 500), ["fix"] = Plain((string)v["requiredAction"], 500),
+        });
+        return new JObject { ["checked"] = true, ["source"] = "CISA KEV", ["items"] = new JArray(rows) };
+    }
+
+    // ---------- new holes of the last 30 days: NVD. Only words of the fixed list can be asked ----------
+    private async Task<JObject> Holes(string word)
+    {
+        word = HoleWords.FirstOrDefault(w => string.Equals(w, word, StringComparison.OrdinalIgnoreCase));
+        if (word == null) return Not("input", "This word is not in the list.");
+        var r = await Get(HolesHost + word + "&pubStartDate=" + DateTime.UtcNow.AddDays(-30).ToString("yyyy-MM-dd") + "T00:00:00.000&pubEndDate=" + DateTime.UtcNow.ToString("yyyy-MM-dd") + "T23:59:59.000", 45).ConfigureAwait(false);
+        if (r == null) return Not("no_answer", "The NVD database did not answer.");
+        if (r.Code == 429 || r.Code == 403) return Not("rate_limit", "The NVD database is busy.");
+        var d = r.Code == 200 ? Safe(r.Text) as JObject : null; var all = d == null ? null : d["vulnerabilities"] as JArray;
+        if (all == null || Num(d["totalResults"]) == null) return Not(d == null ? "no_answer" : "format", "The NVD database gave no usable answer.");
+        var rows = all.Select(x => x["cve"] as JObject).Where(c => c != null && Cve(c["id"]) != null).Select(c =>
+        {
+            var say = (c["descriptions"] as JArray ?? new JArray()).OfType<JObject>().Where(x => (string)x["lang"] == "en").Select(x => (string)x["value"]).FirstOrDefault() ?? "";
+            return new { Say = say, Row = new JObject { ["id"] = Cve(c["id"]), ["date"] = When(c["published"]), ["score"] = Score(c["metrics"]), ["text"] = Plain(say, 400) } };
+        })
+        // "LLM" and "OpenAI" also find Linux kernel notes and OpenAirInterface.
+        .Where(x => x.Say.IndexOf("in the linux kernel", StringComparison.OrdinalIgnoreCase) < 0 && x.Say.IndexOf("openairinterface", StringComparison.OrdinalIgnoreCase) < 0)
+        .OrderByDescending(x => x.Row["score"].Type == JTokenType.Null ? 0 : (double)x.Row["score"]).Take(25).Select(x => (object)x.Row);
+        return new JObject { ["checked"] = true, ["source"] = "NVD", ["word"] = word, ["items"] = new JArray(rows) };
+    }
+    private static JToken Score(JToken metrics)
+    {
+        foreach (var k in new[] { "cvssMetricV31", "cvssMetricV40" })
+        {
+            var list = metrics is JObject ? metrics[k] as JArray : null; var s = list == null ? null : list.Select(m => m.SelectToken("cvssData.baseScore")).FirstOrDefault(x => x != null && (x.Type == JTokenType.Float || x.Type == JTokenType.Integer));
+            if (s != null) return (double)s;
+        }
+        return JValue.CreateNull();
+    }
+    private static string Cve(JToken t) { var m = Regex.Match(t == null ? "" : t.ToString(), @"^CVE-\d{4}-\d{1,10}$"); return m.Success ? m.Value : null; }
+
+    // ---------- news: a fixed topic, or a brand name ----------
+    private async Task<JObject> News(string topic, string brand)
+    {
+        string text; topic = topic.ToLowerInvariant();
+        if (topic == "brand")
+        {
+            if (!Regex.IsMatch(brand, @"^[\p{L}\p{N}][\p{L}\p{N} .&'-]{1,48}$")) return Not("input", "This brand name cannot be searched.");
+            text = "\"" + brand + "\" (breach OR hacked OR leaked OR scam OR phishing OR fake) when:30d";
+        }
+        else if (NewsTopics.TryGetValue(topic, out text)) text += " when:7d";
+        else return Not("input", "This topic is not in the list.");
+        var r = await Get(NewsHost + Uri.EscapeDataString(text), 20, "application/rss+xml").ConfigureAwait(false);
+        if (r == null) return Not("no_answer", "The news search did not answer.");
+        if (r.Code == 429 || r.Code == 503) return Not("rate_limit", "The news search is busy.");
+        System.Xml.Linq.XDocument x = null;
+        if (r.Code == 200)
+            try { using (var read = System.Xml.XmlReader.Create(new System.IO.StringReader(r.Text), new System.Xml.XmlReaderSettings { DtdProcessing = System.Xml.DtdProcessing.Prohibit, XmlResolver = null })) x = System.Xml.Linq.XDocument.Load(read); }
+            catch (System.Xml.XmlException) { }
+        var channel = x == null || x.Root == null || x.Root.Name.LocalName != "rss" ? null : x.Root.Element("channel");
+        if (channel == null) return Not("format", "The news search gave no usable answer.");
+        var rows = new List<JObject>();
+        foreach (var i in channel.Elements("item"))
+        {
+            Uri link; DateTimeOffset at; var title = Plain((string)i.Element("title"), 220);
+            if (title == "" || !Uri.TryCreate((string)i.Element("link") ?? "", UriKind.Absolute, out link) || link.Scheme != "https" || link.AbsoluteUri.Length > 2000) continue;
+            var dated = DateTimeOffset.TryParse((string)i.Element("pubDate") ?? "", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out at);
+            rows.Add(new JObject { ["title"] = title, ["at"] = dated ? at.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ssZ") : null, ["link"] = link.AbsoluteUri });
+        }
+        return new JObject { ["checked"] = true, ["source"] = "Google News", ["topic"] = topic, ["items"] = new JArray(rows.OrderByDescending(n => (string)n["at"] ?? "").Take(60).Select(n => (object)n)) };
     }
 
     // ---------- website names: Google Public DNS ----------
@@ -177,7 +269,7 @@ public class Script : ScriptBase
     }
     private static string Value(Dictionary<string, string> q, string n) { string v; return q.TryGetValue(n, out v) ? v.Trim() : ""; }
     /// <summary>Text from outside: one short line without markup.</summary>
-    private static string Plain(string s) { if (s == null) return ""; s = Regex.Replace(Regex.Replace(s, "<[^>]*>", " "), @"[\s\p{C}]+", " ").Trim(); return s.Length > 120 ? s.Substring(0, 120) + "..." : s; }
+    private static string Plain(string s, int max = 120) { if (s == null) return ""; s = Regex.Replace(Regex.Replace(s, "<[^>]*>", " "), @"[\s\p{C}]+", " ").Trim(); return s.Length > max ? s.Substring(0, max) + "..." : s; }
     private static JToken Safe(string t)
     {
         try { using (var r = new JsonTextReader(new System.IO.StringReader(t ?? "")) { DateParseHandling = DateParseHandling.None }) return JToken.ReadFrom(r); }
@@ -192,15 +284,15 @@ public class Script : ScriptBase
         var d = Safe(r.Text) as JObject; return d == null ? null : Num(d["retry_after"]);
     }
     /// <summary>One GET to a fixed address. null = no answer in time. Custom code must end within 2 minutes.</summary>
-    private async Task<Answer> Get(string url)
+    private async Task<Answer> Get(string url, int seconds = 20, string accept = "application/json")
     {
         try
         {
             using (var limit = CancellationTokenSource.CreateLinkedTokenSource(this.CancellationToken))
             using (var q = new HttpRequestMessage(HttpMethod.Get, url))
             {
-                limit.CancelAfter(TimeSpan.FromSeconds(20));
-                q.Headers.TryAddWithoutValidation("User-Agent", "blast-map-free-checks"); q.Headers.TryAddWithoutValidation("Accept", "application/json");
+                limit.CancelAfter(TimeSpan.FromSeconds(seconds));
+                q.Headers.TryAddWithoutValidation("User-Agent", "blast-map-free-checks"); q.Headers.TryAddWithoutValidation("Accept", accept);
                 using (var r = await this.Context.SendAsync(q, limit.Token).ConfigureAwait(false))
                 {
                     IEnumerable<string> h; var wait = r.Headers.TryGetValues("Retry-After", out h) ? h.FirstOrDefault() : null;
