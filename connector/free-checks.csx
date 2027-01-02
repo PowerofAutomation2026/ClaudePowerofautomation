@@ -210,5 +210,5 @@ public class Script : ScriptBase
         }
         catch (Exception) { return null; }
     }
-    private static HttpResponseMessage Json(JObject o) { return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(o.ToString(Formatting.None), Encoding.UTF8, "application/json") }; }
+    private static HttpResponseMessage Json(JObject o) { return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(o.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json") }; }
 }

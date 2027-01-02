@@ -194,7 +194,16 @@ if ($extra) {
   foreach ($x in $extra) {
     $row = $needed | Where-Object { $_.Label -like "$($x.Name)*" }
     if (-not $listed) { Warn "Custom connectors could not be read (does this environment have Dataverse?). Off for now: $($x.Name)."; $row.Optional = $true; continue }
-    if ($have -match $x.Match) { Ok "Custom connector `"$($x.Name)`" exists"; continue }
+    if ($have -match $x.Match) {
+      # The one with code is updated each time: an earlier try can have left it without working code.
+      $line = ($have -split "`n") | Where-Object { $_ -match $x.Match } | Select-Object -First 1
+      if ($x.Script -and $line -match '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') {
+        $o = (& pac connector update --connector-id $Matches[0] --api-definition-file (Join-Path $root "connector/$($x.File).swagger.json") --api-properties-file (Join-Path $root "connector/$($x.File).properties.json") --script-file (Join-Path $root "connector/$($x.File).csx") 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+        if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok "Custom connector `"$($x.Name)`" updated" }
+        else { Warn "The connector `"$($x.Name)`" could not be updated: $o" }
+      } else { Ok "Custom connector `"$($x.Name)`" exists" }
+      continue
+    }
     $make = @('connector','create','--api-definition-file',(Join-Path $root "connector/$($x.File).swagger.json"),'--api-properties-file',(Join-Path $root "connector/$($x.File).properties.json"))
     if ($x.Script) { $make += @('--script-file',(Join-Path $root "connector/$($x.File).csx")) }
     $o = (& pac @make 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"

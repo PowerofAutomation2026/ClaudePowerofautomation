@@ -48,7 +48,7 @@ public class Script : ScriptBase
                 catch (Stop e) { bad = true; r = new JObject { ["not_checked"] = e.Message }; }
                 catch (Exception) { bad = true; r = new JObject { ["not_checked"] = "The check failed. This is not a clean result." }; }
                 if (r == null) return Error(id, -32602, "There is no tool with this name.");
-                return Result(id, new JObject { ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = r.ToString(Formatting.Indented) }), ["isError"] = bad });
+                return Result(id, new JObject { ["content"] = new JArray(new JObject { ["type"] = "text", ["text"] = r.ToString(Newtonsoft.Json.Formatting.Indented) }), ["isError"] = bad });
             default: return Error(id, -32601, "This server does not have that method.");
         }
     }
@@ -336,7 +336,7 @@ public class Script : ScriptBase
         }
     }
     private async Task<Answer> Try(string url, string header = null, string value = null) { try { return await Get(url, header, value).ConfigureAwait(false); } catch (Exception) { return null; } }
-    private static HttpResponseMessage Json(JObject o) { return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(o.ToString(Formatting.None), Encoding.UTF8, "application/json") }; }
+    private static HttpResponseMessage Json(JObject o) { return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(o.ToString(Newtonsoft.Json.Formatting.None), Encoding.UTF8, "application/json") }; }
     private static HttpResponseMessage Result(JToken id, JObject r) { return Json(new JObject { ["jsonrpc"] = "2.0", ["id"] = id, ["result"] = r }); }
     private static HttpResponseMessage Error(JToken id, int code, string m) { return Json(new JObject { ["jsonrpc"] = "2.0", ["id"] = id ?? JValue.CreateNull(), ["error"] = new JObject { ["code"] = code, ["message"] = m } }); }
 }

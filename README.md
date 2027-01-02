@@ -366,6 +366,10 @@ Everything is refreshed in every run of the flow, four times a day. No Copilot C
 Everybody who opens the Dashboard needs their own read access to the SharePoint list.
 Checked with the real answers of CISA, NVD and Google News. Not tested: the SharePoint connection in a real tenant.
 
+## v1.20.2 - the free checks can be installed
+- Fixed: Power Platform refused the connector code ("Formatting is an ambiguous reference"). Found in the first real deployment. `tests/compile.test.ps1` now compiles the connectors with Microsoft's documented set of namespaces.
+- An existing "Blast Map Free Checks" connector is updated in each deployment.
+
 ## v1.20.1 - zero-touch deployment
 - `-ZeroTouch`: no questions. Missing connections are made with Microsoft's `@microsoft/power-apps-cli` (pinned version), only for the account that is signed in to `pac`. Keyed extras are never made.
 - A new version in a new folder updates the same app: settings come from the older folder next to it.
