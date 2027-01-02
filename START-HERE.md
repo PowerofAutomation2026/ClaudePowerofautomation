@@ -9,7 +9,13 @@
 4. If a connection is missing, the script opens the page. Create it, go back to the window and press Enter. For **Blast Map Free Checks** there is nothing to type: choose it and click Create. Microsoft requires a person to sign in once per connection; after that, later runs need no clicks there.
 5. Open the link shown at the end.
 
-Or, without questions except the sign-ins, run this in PowerShell from the unzipped folder:
+**Zero touch:** add `-ZeroTouch`. The script then never stops to ask. It makes the missing connections itself with Microsoft's Power Apps CLI, takes the settings from an older folder next to this one, and goes on without the free checks if they cannot be added. The first time, a browser window can ask which account to use: choose the same admin account.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\Deploy-OwnershipCommandCenter.ps1 -EnvironmentId "<environment id>" -SkipAlertFlow -ZeroTouch
+```
+
+Or, with the alert flow, run this in PowerShell from the unzipped folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\scripts\Deploy-OwnershipCommandCenter.ps1 -EnvironmentId "<environment id>" -AlertTo "security@company.com" -CompanyDomains "company.com" -Brands "My Brand"

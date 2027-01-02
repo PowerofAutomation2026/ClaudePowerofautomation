@@ -33,6 +33,7 @@
 .PARAMETER ResultsSite     Private SharePoint site. The flow keeps its results there in a list (for a Teams tab), and the flow for the classic agent is added.
 .PARAMETER ReplaceAlertFlow Replaces an alert flow that is already there. Its own settings are lost and it must be turned on again.
 .PARAMETER SkipAlertFlow   Deploy the app only, without the Power Automate alert flow.
+.PARAMETER ZeroTouch       Never stops to ask. Connections are made by the script; what cannot be made is skipped (free checks) or ends the run with one clear message.
 .PARAMETER SkipPrereqInstall  Don't try to install Node.js / Power Platform CLI automatically.
 
 .EXAMPLE
@@ -58,6 +59,7 @@ param(
   [string]$ResultsSite,
   [switch]$ReplaceAlertFlow,
   [switch]$SkipAlertFlow,
+  [switch]$ZeroTouch,
   [switch]$SkipPrereqInstall
 )
 
@@ -104,6 +106,7 @@ if ($who -notmatch 'Tenant|User') { Run pac @('auth','create') } else { Ok 'Exis
 # ---------- 3. choose environment ----------
 Step 'Choosing target environment'
 if (-not $EnvironmentId) {
+  if ($ZeroTouch) { throw '-ZeroTouch also needs -EnvironmentId.' }
   $list = (& pac env list 2>&1) | Out-String
   Write-Host $list
   $EnvironmentId = Read-Host 'Enter the Environment ID (GUID) to deploy to'
@@ -144,6 +147,13 @@ if (Test-Path $cfgPath) {
 if (-not (Test-Path $cfgPath) -and (Test-Path $cfgBackup)) {
   Copy-Item $cfgBackup $cfgPath -Force
   Ok 'Restored power.config.json from previous deploy (keeps the same app)'
+}
+# A newer version in a new folder: take the settings from the folder next to it, so the same app is updated.
+if (-not (Test-Path $cfgPath)) {
+  $old = Get-Item (Join-Path (Split-Path -Parent $root) '*/power.config.json') -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Where-Object {
+    try { $j = [System.IO.File]::ReadAllText($_.FullName).TrimStart([char]0xFEFF) | ConvertFrom-Json; $j.environmentId -eq $EnvironmentId -and $j.appId -and $j.appDisplayName -eq $DisplayName } catch { $false }
+  } | Select-Object -First 1
+  if ($old) { Copy-Item $old.FullName $cfgPath -Force; Ok "Settings taken from $($old.DirectoryName) (updates the same app)" }
 }
 if (-not (Test-Path $cfgPath)) {
   Run pac @('code','init','--displayName',$DisplayName)
@@ -213,6 +223,66 @@ function Find-Connection($n, $conns) {
   return $null
 }
 
+# ---- connections made by the script, with Microsoft's own Power Apps CLI ("pa"). It works without a question for connectors
+# without a sign-in (the free checks) and for Microsoft connectors that accept the sign-in you already have.
+$paPackage = '@microsoft/power-apps-cli@1.6.0'
+function Invoke-Pa([string]$Arguments, [int]$Seconds = 90) {
+  # Runs with a time limit, so a closed browser window can never leave the script waiting.
+  $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName(); $done = $false
+  try {
+    $line = "npx --yes --package=$paPackage pa $Arguments"
+    $shell = if ($env:ComSpec) { @{ FilePath = $env:ComSpec; ArgumentList = "/d /c $line"; WindowStyle = 'Hidden' } } else { @{ FilePath = '/bin/sh'; ArgumentList = "-c `"$($line.Replace('"','\"'))`"" } }
+    $p = Start-Process @shell -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+    $null = $p.Handle
+    $done = $p.WaitForExit($Seconds * 1000)
+    if (-not $done) { if ($env:ComSpec) { & taskkill /pid $p.Id /t /f 2>&1 | Out-Null } else { $p.Kill() } }
+    $text = ([System.IO.File]::ReadAllText($o) + "`n" + [System.IO.File]::ReadAllText($e))
+    return [pscustomobject]@{ Ok = ($done -and $text -match '"success"\s*:\s*true'); Text = $(if ($done) { $text } else { "no answer within $Seconds seconds" }) }
+  } catch { return [pscustomobject]@{ Ok = $false; Text = "$_" } }
+  finally { Remove-Item $o, $e -Force -ErrorAction SilentlyContinue }
+}
+function Get-PaError($r) { if ($r.Text -match '"errorMessage"\s*:\s*"([^"]{1,300})') { $Matches[1] } else { ($r.Text.Trim() -split "`n")[0] } }
+$script:paReady = $null
+function Connect-Pa {
+  if ($null -ne $script:paReady) { return $script:paReady }
+  $script:paReady = $false
+  $nodeMajor = 0; [void][int]::TryParse(((node --version) -replace '^v(\d+).*', '$1'), [ref]$nodeMajor)
+  if ($nodeMajor -lt 22) { Warn 'Connections cannot be made automatically: Node.js 22 or newer is needed.'; return $false }
+  # It must be the same account as pac, or the new connection would belong to somebody else.
+  $me = if ((& pac auth who 2>&1 | Out-String) -match '[\w.+\-]+@[\w\-]+(\.[\w\-]+)+') { $Matches[0] } else { $null }
+  if (-not $me) { Warn 'The signed-in account could not be read.'; return $false }
+  $st = Invoke-Pa 'auth status --json --non-interactive' 180
+  if ($st.Text -notmatch [regex]::Escape($me)) {
+    Warn "Signing in once more for Microsoft's connection tool. If a browser window opens, choose $me."
+    $r = Invoke-Pa "auth login --account $me --json --non-interactive" 180
+    if (-not $r.Ok) { Warn "That sign-in did not finish: $(Get-PaError $r)"; return $false }
+    $st = Invoke-Pa 'auth status --json --non-interactive'
+    if ($st.Text -notmatch [regex]::Escape($me)) { Warn "Another account was chosen, not $me."; return $false }
+  }
+  $null = Invoke-Pa "auth switch --account $me --json --non-interactive"
+  $script:paReady = $true
+  return $true
+}
+function New-Connection($n) {
+  if (-not (Connect-Pa)) { return $false }
+  $api = $n.Link; $sso = ' --use-sso'; $title = ($n.Label -split '\(')[0].Trim()
+  if (-not $api) {
+    # A new custom connector can take a moment to appear.
+    $sso = ''
+    foreach ($try in 1..6) {
+      $r = Invoke-Pa "connector list --search blast -e $EnvironmentId --json --non-interactive"
+      if ($r.Text -match '(?i)\bshared_[a-z0-9_.\-]*blast[a-z0-9_.\-]*free[a-z0-9_.\-]*checks[a-z0-9_.\-]*') { $api = $Matches[0]; break }
+      if ($try -lt 6) { Start-Sleep -Seconds $(if ($env:ComSpec) { 10 } else { 1 }) }
+    }
+    if (-not $api) { Warn "The connector was not found yet: $(Get-PaError $r)"; return $false }
+  }
+  $r = Invoke-Pa "connection create --connector $api$sso -e $EnvironmentId --json --non-interactive"
+  if ($r.Ok) { Ok "Connection made: $title"; return $true }
+  Warn "${title}: $(Get-PaError $r)"
+  return $false
+}
+
+$autoTried = $false
 $attempt = 0
 while ($true) {
   $conns = @(Get-Connections)
@@ -226,6 +296,19 @@ while ($true) {
     else { Write-Host "    [MISSING] $($n.Label)" -ForegroundColor Red; $missing += $n }
   }
   if (-not $missing) { break }
+
+  # Keyed extras need a key only you have, so they are never made here.
+  if (-not $autoTried) {
+    $autoTried = $true
+    $auto = @($missing | Where-Object { -not $_.Keyed })
+    if ($auto) { Write-Host ''; Ok 'Making the missing connection(s) for you...'; $made = @($auto | ForEach-Object { New-Connection $_ }) -contains $true; if ($made) { continue } }
+  }
+  if ($ZeroTouch) {
+    $hard = @($missing | Where-Object { -not $_.Soft -and -not $_.Keyed })
+    if ($hard) { throw "These connections could not be made automatically: $($hard.Label -join ', '). Create them once at https://make.powerapps.com/environments/$EnvironmentId/connections and run this again." }
+    $missing | ForEach-Object { $_.Skipped = $true; Warn "Going on without: $($_.Label). Everything else is installed. To add it later, create the connection and run this again." }
+    continue
+  }
 
   Write-Host ''
   Warn 'These connections must be created once (OAuth sign-in cannot be scripted):'
@@ -255,6 +338,33 @@ $blast = @($needed | Where-Object { $_.Label -match 'Blast Map|Power Automate fo
 if ($blast) {
   Warn 'Blast Map works without these, but some buttons stay off. To switch them on, create the connection and run this script again:'
   $blast | ForEach-Object { Warn "   - $($_.Label)  https://make.powerapps.com/environments/$EnvironmentId/connections/available?apiName=$($_.Link)" }
+}
+
+function Remove-FreeChecks {
+  # Takes the free checks out of the app's settings. A connector that is blocked or not wanted would otherwise stop every publish.
+  if (-not (Test-Path $cfgPath)) { return $false }
+  $js = @'
+const f = require("fs"), p = process.argv[2], drop = process.argv[3] === "drop", j = JSON.parse(f.readFileSync(p, "utf8").replace(/^\uFEFF/, "")), r = j.connectionReferences || {};
+const hit = Object.keys(r).filter((k) => /shared_[^"]*blast[^"]*map[^"]*free[^"]*checks/i.test(JSON.stringify(r[k])));
+for (const k of hit) { const api = String(r[k].id || "").split("/").pop(); for (const d of [].concat(r[k].dataSources || [])) console.log("source " + api + " " + d); if (drop) delete r[k]; }
+if (drop && hit.length) f.writeFileSync(p, JSON.stringify(j, null, 2));
+console.log("found=" + hit.length);
+'@
+  $file = Join-Path ([System.IO.Path]::GetTempPath()) "occ-$([guid]::NewGuid().ToString('N')).cjs"
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try {
+    [System.IO.File]::WriteAllText($file, $js, $utf8NoBom)
+    $o = @(& node $file $cfgPath list)
+    if (($o -join "`n") -notmatch 'found=[1-9]') { return $false }
+    foreach ($l in $o) { if ($l -match '^source (\S+) (.+)$') { & pac code delete-data-source -a $Matches[1] -ds $Matches[2] 2>&1 | Out-Null } }
+    & node $file $cfgPath drop | Out-Null
+    return $true
+  } finally { $ErrorActionPreference = $prev; Remove-Item $file -Force -ErrorAction SilentlyContinue }
+}
+
+if ($NoFreeCheck) {
+  ($needed | Where-Object { $_.Soft }).Skipped = $true
+  if (Remove-FreeChecks) { Ok 'The free checks were taken out of the app (-NoFreeCheck).' }
 }
 
 foreach ($n in $needed) {
@@ -347,6 +457,18 @@ if ($out -notmatch '(?i)pushed successfully' -and $out -match 'ApplicationDispla
   $raw = [regex]::Replace($raw, '"appDisplayName"\s*:\s*"[^"]*"', '"appDisplayName": "' + $newName + '"')
   [System.IO.File]::WriteAllText($cfgPath, $raw, $utf8NoBom)
   $out = Push-App
+}
+
+# Only the free checks are blocked: publish the rest of the app instead of stopping.
+if ($out -notmatch '(?i)pushed successfully' -and $out -match '(?i)AcpDlpPolicyEvaluation|DlpPolicy') {
+  $named = @([regex]::Matches($out, '(?i)shared_[a-z0-9_.\-]+') | ForEach-Object { $_.Value.ToLower() } | Select-Object -Unique)
+  $other = @($named | Where-Object { $_ -notmatch 'blast.*map.*free.*checks' })
+  if ($named -and -not $other -and (Remove-FreeChecks)) {
+    Warn 'A rule of your tenant blocks the connector "Blast Map Free Checks". Publishing the app again without it...'
+    & npm run build
+    if ($LASTEXITCODE -ne 0) { Run npx @('vite','build') }
+    $out = Push-App
+  }
 }
 
 if ($out -notmatch '(?i)pushed successfully' -and $out -match '(?i)AcpDlpPolicyEvaluation|DlpPolicy') {

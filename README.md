@@ -366,6 +366,12 @@ Everything is refreshed in every run of the flow, four times a day. No Copilot C
 Everybody who opens the Dashboard needs their own read access to the SharePoint list.
 Checked with the real answers of CISA, NVD and Google News. Not tested: the SharePoint connection in a real tenant.
 
+## v1.20.1 - zero-touch deployment
+- `-ZeroTouch`: no questions. Missing connections are made with Microsoft's `@microsoft/power-apps-cli` (pinned version), only for the account that is signed in to `pac`. Keyed extras are never made.
+- A new version in a new folder updates the same app: settings come from the older folder next to it.
+- If a tenant rule blocks only the free checks, the app is published without them. `-NoFreeCheck` also takes them out of an existing app.
+- Not yet run against a real tenant.
+
 ## v1.20.0 - free for everybody: no keys, and three new ways to prepare
 **Why:** without a paid key the breach buttons were gray and the lookalike search showed a red error. Now the default setup needs no key and no button is gray without a reason.
 
