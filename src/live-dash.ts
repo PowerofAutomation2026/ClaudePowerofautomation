@@ -47,23 +47,32 @@ export const guesses = (d: string, w: Watch) => lookalikes(d, [...w.domains, ...
 
 // ---------- parts ----------
 const MIN = 60e3
-/** How often each source is asked again. The public lists change a few times a day at most; the news search changes all the time. */
-export const EVERY = { news: 5 * MIN, attacked: 30 * MIN, list: 30 * MIN, holes: 60 * MIN, malware: 360 * MIN, fakes: 360 * MIN }
+/** The public services behind the dashboard. Each needs its own function of the connector "Blast Map Free Checks". */
+export type Source = 'news' | 'attacked' | 'list' | 'holes' | 'malware' | 'fakes'
+export const SOURCES: Source[] = ['news', 'attacked', 'list', 'holes', 'malware', 'fakes']
+export const SOURCE_NAMES: Record<Source, string> = { news: 'Security news (Google News)', attacked: 'Holes used by attackers (CISA list)', list: 'Public list of breaches (Have I Been Pwned)', holes: 'New holes (NVD database)', malware: 'Malware logs (Hudson Rock)', fakes: 'Lookalike websites (Google DNS)' }
+export type SourcesOn = Partial<Record<Source, boolean>>
+/** How often each source is asked again by itself. The news search changes all the time; the public lists change a few times a day at most. */
+export const EVERY: Record<Source, number> = { news: 3 * MIN, attacked: 15 * MIN, list: 15 * MIN, holes: 60 * MIN, malware: 360 * MIN, fakes: 360 * MIN }
+/** "Refresh now" asks every source again, but not more often than this, so that repeated clicks do not hammer a free service. */
+export const AT_ONCE: Record<Source, number> = { news: MIN, attacked: MIN, list: MIN, holes: 2 * MIN, malware: 5 * MIN, fakes: 5 * MIN }
 /** NVD allows 5 questions in 30 seconds without a key. */
 export const HOLES_GAP = 7000
-export interface Part { key: string; name: string; every: number; gap?: number; run: (b: Backend) => Promise<unknown> }
+export interface Part { key: string; src: Source; name: string; every: number; min: number; gap?: number; run: (b: Backend) => Promise<unknown> }
 export interface Entry { at: number | null; tried: number; data?: unknown; error?: string; note?: string }
 export type Cache = Record<string, Entry>
 interface Fakes { sites: Site[]; asked: number; unknown: number }
 
-export function parts(w: Watch): Part[] {
+/** The parts to ask. A source that this build of the app cannot reach (on[source] === false) is left out. */
+export function parts(w: Watch, on?: SourcesOn): Part[] {
+  const part = (src: Source, key: string, name: string, run: Part['run'], gap?: number): Part => ({ key, src, name, every: EVERY[src], min: AT_ONCE[src], gap, run })
   return [
-    ...TOPICS.map((t): Part => ({ key: `news:${t.kind}`, name: `${t.name} news`, every: EVERY.news, run: (b) => b.securityNews!(t.kind as TopicKind) })),
-    ...w.brands.map((x): Part => ({ key: `brand:${x}`, name: `News about ${x}`, every: EVERY.news, run: (b) => b.securityNews!('brand', x) })),
-    { key: 'attacked', name: 'CISA list of holes used by attackers', every: EVERY.attacked, run: (b) => b.attackedHoles!() },
-    { key: 'list', name: 'Public list of breaches', every: EVERY.list, run: (b) => b.recentBreaches!() },
-    ...w.domains.map((d): Part => ({ key: `malware:${d}`, name: `Malware logs for ${d}`, every: EVERY.malware, run: (b) => b.freeDomainStats!(d) })),
-    ...w.domains.map((d): Part => ({ key: `fakes:${d}`, name: `Lookalike websites of ${d}`, every: EVERY.fakes, run: async (b) => {
+    ...TOPICS.map((t) => part('news', `news:${t.kind}`, `${t.name} news`, (b) => b.securityNews!(t.kind as TopicKind))),
+    ...w.brands.map((x) => part('news', `brand:${x}`, `News about ${x}`, (b) => b.securityNews!('brand', x))),
+    part('attacked', 'attacked', 'CISA list of holes used by attackers', (b) => b.attackedHoles!()),
+    part('list', 'list', 'Public list of breaches', (b) => b.recentBreaches!()),
+    ...w.domains.map((d) => part('malware', `malware:${d}`, `Malware logs for ${d}`, (b) => b.freeDomainStats!(d))),
+    ...w.domains.map((d) => part('fakes', `fakes:${d}`, `Lookalike websites of ${d}`, async (b) => {
       const names = guesses(d, w), out: Site[] = []
       for (let i = 0; i < names.length; i += 6) {
         const some = names.slice(i, i + 6)
@@ -71,30 +80,54 @@ export function parts(w: Watch): Part[] {
         if (out.every((s) => s.state === 'unknown')) throw new NotChecked('The name lookup did not answer.')
       }
       return { sites: out.filter((s) => s.state === 'taken'), asked: names.length, unknown: out.filter((s) => s.state === 'unknown').length } satisfies Fakes
-    } })),
-    ...TOPICS.flatMap((t) => t.nvd.map((word): Part => ({ key: `holes:${word}`, name: `New ${t.name} holes (${word}) in the NVD database`, every: EVERY.holes, gap: HOLES_GAP, run: (b) => b.newHoles!(word) }))),
-  ]
+    })),
+    ...TOPICS.flatMap((t) => t.nvd.map((word) => part('holes', `holes:${word}`, `New ${t.name} holes (${word}) in the NVD database`, (b) => b.newHoles!(word), HOLES_GAP))),
+  ].filter((p) => on?.[p.src] !== false)
 }
-/** A part is asked when it is old enough. "Check now" asks the fast sources earlier; the slow ones keep their pace, because they have limits. */
-export const isDue = (p: Part, e: Entry | undefined, now: number, force = false) => !e || now - e.tried >= (e.error ? (force ? MIN : 5 * MIN) : force && p.every <= EVERY.list ? MIN : p.every)
+/** auto = the page asks by itself. open = the page was just opened or shown again. click = "Refresh now". */
+export type Mode = 'auto' | 'open' | 'click'
+/**
+ * A part is asked when it is old enough. By itself: at the pace of its source. On a click: every source, unless it was asked a moment ago.
+ * On opening the page: the fast sources at once, the slow ones at their pace.
+ */
+export function isDue(p: Part, e: Entry | undefined, now: number, mode: Mode | boolean = 'auto') {
+  if (!e) return true
+  const m: Mode = mode === true ? 'click' : mode === false ? 'auto' : mode, age = now - e.tried
+  if (m === 'click' || (m === 'open' && p.every <= EVERY.list)) return age >= p.min
+  return age >= (e.error ? Math.min(5 * MIN, p.every) : p.every)
+}
 
+export interface Round { asked: number; answered: number; failed: number; fresh: number }
 /** One round. An error keeps the last good answer and says so. */
-export async function refresh(b: Backend, w: Watch, cache: Cache, o: { force?: boolean; now?: () => number; wait?: (ms: number) => Promise<void>; stop?: () => boolean; onPart?: (key: string, e: Entry) => void; onStart?: (name: string) => void } = {}): Promise<Cache> {
+export async function refresh(b: Backend, w: Watch, cache: Cache, o: { force?: boolean; mode?: Mode; on?: SourcesOn; now?: () => number; wait?: (ms: number) => Promise<void>; stop?: () => boolean; onPart?: (key: string, e: Entry) => void; onStart?: (name: string, i: number, n: number) => void; onDone?: (r: Round) => void } = {}): Promise<Cache> {
   const now = o.now ?? Date.now, wait = o.wait ?? ((ms) => new Promise<void>((r) => setTimeout(r, ms))), out: Cache = { ...cache }
-  let asked = false
-  for (const p of parts(w)) {
+  const mode: Mode = o.mode ?? (o.force ? 'click' : 'auto'), all = parts(w, o.on), start = now(), due = all.filter((p) => isDue(p, out[p.key], start, mode))
+  const r: Round = { asked: 0, answered: 0, failed: 0, fresh: all.length - due.length }
+  // The pause between two questions to the same slow source also holds across rounds: the time of the last question is in the cache.
+  const lastAsked = (gap: number) => Math.max(0, ...all.filter((x) => x.gap === gap).map((x) => out[x.key]?.tried ?? 0))
+  for (const [i, p] of due.entries()) {
     if (o.stop?.()) break
-    if (!isDue(p, out[p.key], now(), o.force)) continue
-    if (p.gap && asked) await wait(p.gap)
+    o.onStart?.(p.name, i + 1, due.length)
+    if (p.gap) { const left = p.gap - (now() - lastAsked(p.gap)); if (left > 0) await wait(Math.min(left, p.gap)) }
     if (o.stop?.()) break
-    o.onStart?.(p.name)
     let e: Entry
     try { e = { at: now(), tried: now(), data: await p.run(b) } } catch (x) { e = { at: out[p.key]?.at ?? null, data: out[p.key]?.data, tried: now(), error: errText(x).slice(0, 160) } }
-    if (p.gap) asked = true
     if (o.stop?.()) break
     out[p.key] = e; o.onPart?.(p.key, e)
+    r.asked++; if (e.error) r.failed++; else r.answered++
   }
+  o.onDone?.(r)
   return out
+}
+
+export interface SourceState { src: Source; name: string; on: boolean; parts: number; answered: number; oldest: number | null; newest: number | null; tried: number | null; errors: string[]; every: number }
+/** For each source: is it connected, when did it last answer, and what went wrong. The oldest answer counts, so nothing looks fresher than it is. */
+export function sourceStates(w: Watch, c: Cache, on?: SourcesOn): SourceState[] {
+  const all = parts(w)
+  return SOURCES.map((src) => {
+    const mine = all.filter((p) => p.src === src), e = mine.map((p) => c[p.key]), at = e.map((x) => x?.at).filter((x): x is number => !!x), tried = e.map((x) => x?.tried).filter((x): x is number => !!x)
+    return { src, name: SOURCE_NAMES[src], on: on?.[src] !== false, parts: mine.length, answered: at.length, oldest: at.length ? Math.min(...at) : null, newest: at.length ? Math.max(...at) : null, tried: tried.length ? Math.max(...tried) : null, errors: [...new Set(e.map((x) => x?.error).filter((x): x is string => !!x))], every: EVERY[src] }
+  })
 }
 
 // ---------- to the rows the dashboard already knows ----------
@@ -112,7 +145,7 @@ export function known(c: Cache, w: Watch, people: boolean): Known {
   return { people, sites: ok('list') && w.domains.length + w.suppliers.length > 0, dark: all(w.domains, 'malware'), fakes: all(w.domains, 'fakes'), mentions: all(w.brands, 'brand'), holes: ok('attacked') }
 }
 
-export function liveRows(c: Cache, w: Watch): ResultRow[] {
+export function liveRows(c: Cache, w: Watch, on?: SourcesOn): ResultRow[] {
   const rows: ResultRow[] = [], row = (kind: string, at: number | null | undefined, list: string[]) => { if (at) rows.push({ kind, title: '', detail: list.map((x) => `- ${x}`).join('\n'), created: iso(at) }) }
   const get = <T,>(k: string) => c[k]?.data as T | undefined
   const attacked = get<AttackedHole[]>('attacked')
@@ -141,7 +174,7 @@ export function liveRows(c: Cache, w: Watch): ResultRow[] {
     if (f) row('fakes', c[`fakes:${d}`]!.at, f.sites.filter((x) => !w.ours.includes(x.name)).sort((a, b) => Number(b.mail) - Number(a.mail)).map((x) => `Website (do not open) ${x.name.replaceAll('.', '[.]')}: registered${x.mail ? ' and set up for email, so it may send fake emails in your name' : ''}`))
   }
   for (const x of w.brands) { const n = get<NewsItem[]>(`brand:${x}`); if (n) row('fakes', c[`brand:${x}`]!.at, n.filter((i) => BRAND_NEWS.test(i.title)).slice(0, 15).map((i) => `Mention of ${cell(x)}: ${cell(i.title)}${i.at ? ` (${day(i.at)})` : ''} | ${i.link}`)) }
-  const ps = parts(w), good = ps.map((p) => c[p.key]?.at).filter((x): x is number => !!x)
+  const ps = parts(w, on), good = ps.map((p) => c[p.key]?.at).filter((x): x is number => !!x)
   row('check', good.length ? Math.max(...good) : null, ps.flatMap((p) => {
     const e = c[p.key], f = p.key.startsWith('fakes:') ? (e?.data as Fakes | undefined) : undefined
     return [...(e?.error ? [`${p.name}: ${cell(e.error)}${e.at ? ' The last good answer is shown.' : ''}`] : []), ...(f?.unknown ? [`${p.name}: ${f.unknown} of ${f.asked} names gave no answer`] : [])]

@@ -10,9 +10,14 @@ import { afterLock, closingHtml, findCauses, fixList, openPoints } from '../src/
 import { briefHtml, drillRow, drillTrend, rankDrill, rememberDrill, thiefChanges } from '../src/insight'
 import { test } from 'node:test'
 import { agentLabel, atRisk, changedSince, isClassic, judge, startsQuarantined, lockGate, parseLeaks, leaksToText } from '../src/blast'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+// @ts-expect-error a plain script of the deploy, without types
+import { fillInfo, fillSchema, missingOps, readInfo, run as freeSchema, wanted } from '../scripts/free-schema.mjs'
 import { GUIDE } from '../src/OwnershipGuide'
-import { guesses, HOLES_GAP, isDue, known, liveRows, notePerson, parts, readAttacked, readNews, readWatch, refresh, savedExtras, seenPeople } from '../src/live-dash'
+import { AT_ONCE, EVERY, guesses, HOLES_GAP, isDue, known, liveRows, notePerson, parts, readAttacked, readNews, readWatch, refresh, savedExtras, seenPeople, SOURCES, sourceStates } from '../src/live-dash'
+import type { Round } from '../src/live-dash'
 import { advice, buildDash, safeLink } from '../src/results'
 import { TOPICS, ANSWER_ID, answerDefinition, answerFiles, brandFeeds, checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
 import { FREE_MAX, NotChecked, planFree, readFreeBreaches, readFreeDns, readFreeDomain, statsText, waitText } from '../src/free'
@@ -479,4 +484,69 @@ test('live dashboard: unclear answers, input, saved results and people', () => {
   assert.equal(seenPeople(false).checked, 2); assert.equal(seenPeople(true).checked, 0); assert.deepEqual(buildDash(seenPeople(false).rows).people.map((x) => [x.email, x.text]), [['ann@b.com', 'Shop / x (2026-01-02). Why.']])
   const cs = readFileSync('connector/free-checks.csx', 'utf8').replaceAll('\\"', '"'); for (const t of TOPICS) { assert.ok(cs.includes(t.news), t.kind); for (const x of t.nvd) assert.ok(cs.includes(`"${x}"`), x) }
   const app = readFileSync('src/App.tsx', 'utf8'); for (const x of ['Transfer selected', 'Undo last batch', 'Schedules', 'Solutions', 'History', 'Scan report', 'Report']) { assert.ok(app.includes(x), x); assert.ok(GUIDE.some(([, r]) => r.some(([a]) => a === x)), x) }
+})
+
+// ---------- v1.21.1: refresh at a click, parts of an older connector, and the copy of the connector in the app ----------
+test('refresh now: a click asks every source, slow ones too, but not twice within a moment', async () => {
+  const w = { domains: ['contoso.com'], suppliers: [], brands: ['Contoso'], ours: [] }, waits: number[] = []; let at = Date.parse('2027-01-02T12:00:00Z')
+  const opt = { now: () => at, wait: async (ms: number) => { waits.push(ms) } }, all = parts(w).map((p) => p.key)
+  let c = await refresh(demoBackend, w, {}, opt), asked: string[] = [], r: Round | undefined
+  const click = async (mode: 'click' | 'open' | 'auto') => { asked = []; waits.length = 0; c = await refresh(demoBackend, w, c, { ...opt, mode, onPart: (k) => asked.push(k), onDone: (x) => { r = x } }) }
+  at += 30e3; await click('click'); assert.deepEqual(asked, [], 'half a minute later nothing is asked again'); assert.deepEqual(r, { asked: 0, answered: 0, failed: 0, fresh: all.length })
+  at += 31e3; await click('click'); assert.deepEqual(asked, ['news:azure', 'news:aws', 'news:ai', 'brand:Contoso', 'attacked', 'list'], 'after a minute: the fast sources')
+  at += 5 * 6e4; await click('click'); assert.deepEqual(asked.sort(), [...all].sort(), 'after five minutes a click asks everything: NVD, malware logs and lookalikes too')
+  assert.deepEqual(waits, Array(5).fill(HOLES_GAP), 'the NVD limit holds on a click'); assert.deepEqual(r, { asked: all.length, answered: all.length, failed: 0, fresh: 0 })
+  // Opening the page asks the fast sources at once and leaves the slow ones at their pace. By itself nothing is asked this early.
+  at += 61e3; await click('auto'); assert.deepEqual(asked, []); await click('open'); assert.deepEqual(asked, ['news:azure', 'news:aws', 'news:ai', 'brand:Contoso', 'attacked', 'list'])
+  assert.ok(SOURCES.every((s) => AT_ONCE[s] >= 6e4 && AT_ONCE[s] <= EVERY[s]), 'never more often than once a minute'); assert.ok(AT_ONCE.holes >= 2 * 6e4 && HOLES_GAP >= 6000)
+  // The NVD pause also holds when a new round starts right after another one asked the NVD.
+  const part = { at: at - 3000, tried: at - 3000, data: [] }, w2: number[] = []; await refresh(demoBackend, { domains: [], suppliers: [], brands: [], ours: [] }, { 'holes:Azure': part }, { now: () => at, wait: async (ms) => { w2.push(ms) }, on: { news: false, attacked: false, list: false } }); assert.deepEqual(w2, [HOLES_GAP - 3000, ...Array(4).fill(HOLES_GAP)])
+  // Progress names each question with its number.
+  const seen: string[] = []; at += 10 * 6e4; await refresh(demoBackend, w, c, { ...opt, mode: 'click', onStart: (n, i, m) => seen.push(`${i}/${m} ${n}`) }); assert.equal(seen[0], `1/${all.length} Azure and Microsoft news`); assert.equal(seen.length, all.length)
+  // A failed click keeps the old answer and counts it as "no clear answer", never as zero.
+  const dead = { ...demoBackend, attackedHoles: async () => { throw new Error('down') } } as any; at += 2 * 6e4
+  c = await refresh(dead, w, c, { ...opt, mode: 'click', onDone: (x) => { r = x } }); assert.equal(r!.failed, 1); assert.ok(c.attacked!.error && c.attacked!.data && c.attacked!.at! < at)
+  const st = sourceStates(w, c); assert.deepEqual(st.map((x) => x.src), SOURCES); assert.equal(st.find((x) => x.src === 'attacked')!.errors.length, 1); assert.ok(st.find((x) => x.src === 'news')!.oldest === at)
+})
+test('an older copy of the connector: the parts it has still work, the others are named and never asked', async () => {
+  const w = { domains: ['contoso.com'], suppliers: ['payroll.example'], brands: ['Contoso'], ours: [] }, at = Date.parse('2027-01-02T12:00:00Z')
+  // What v1.20.3 had: breach list, malware logs and name lookup. The three functions of v1.21.0 are missing.
+  const on = { news: false, attacked: false, holes: false, list: true, malware: true, fakes: true }
+  const { securityNews, attackedHoles, newHoles, ...old } = demoBackend; void securityNews; void attackedHoles; void newHoles
+  assert.deepEqual(parts(w, on).map((p) => p.key), ['list', 'malware:contoso.com', 'fakes:contoso.com'])
+  const c = await refresh(old as any, w, {}, { on, now: () => at, wait: async () => undefined }); assert.deepEqual(Object.keys(c).sort(), ['fakes:contoso.com', 'list', 'malware:contoso.com']); assert.ok(Object.values(c).every((e) => !e.error))
+  const d = buildDash(liveRows(c, w, on), at); assert.deepEqual(d.unchecked, [], 'a part that is not connected is no failed check'); assert.ok(d.sites.length && d.dark.length)
+  assert.deepEqual(known(c, w, false), { people: false, sites: true, dark: true, fakes: true, mentions: false, holes: false }, 'not connected shows a question mark, never a zero')
+  assert.deepEqual(sourceStates(w, c, on).filter((x) => !x.on).map((x) => x.src), ['news', 'attacked', 'holes'])
+  const ui = readFileSync('src/Dashboard.tsx', 'utf8'); assert.match(ui, /Some parts are not connected: \{names\(off\)\}/); assert.match(ui, /Refresh now/); assert.doesNotMatch(ui, /Check now/); assert.match(ui, /is not started by this button/)
+  assert.match(readFileSync('src/services/live.ts', 'utf8'), /liveSources: \(\) => \(\{ news: !!OPS\.news\(\)/)
+})
+test('deploy: the copy of the connector in the app is compared with our file and completed in the form the generator writes', () => {
+  const sw = JSON.parse(readFileSync('connector/free-checks.swagger.json', 'utf8')), want = wanted(sw), ops = Object.keys(want)
+  assert.deepEqual(ops, ['CheckEmailBreaches', 'GetDomainInfostealers', 'LookupDns', 'ListRecentBreaches', 'ListAttackedHoles', 'ListNewHoles', 'ListSecurityNews'])
+  // The form that pac 2.17.1 writes for the copy of v1.20.3 (four functions), taken from a run of its real generator.
+  const api = (path: string, name?: string) => ({ path, method: 'GET', parameters: name ? [{ name, in: 'query', required: true, type: 'string' }] : [], responseInfo: { 200: { type: 'object' } } })
+  const key = 'new_5fblast_20map_20free_20checks_5fe5', stale = { [key]: { tableId: '', version: '', primaryKey: '', dataSourceType: 'Connector', apis: { CheckEmailBreaches: api('/blastmap/email', 'email'), GetDomainInfostealers: api('/blastmap/domain', 'domain'), LookupDns: api('/blastmap/dns', 'names'), ListRecentBreaches: api('/blastmap/breaches') } }, office365users: { tableId: '', version: '', primaryKey: '', dataSourceType: 'Connector', apis: { MyProfile: api('/users/me') } } }
+  const text = `/*!\n * auto-generated\n */\n\nexport const dataSourcesInfo = ${JSON.stringify(stale, null, 2)};\n`
+  assert.deepEqual(missingOps(readInfo(text).info, want), ['ListAttackedHoles', 'ListNewHoles', 'ListSecurityNews'])
+  const f = fillInfo(text, want), info = readInfo(f.text).info; assert.deepEqual(f.filled, ['ListAttackedHoles', 'ListNewHoles', 'ListSecurityNews']); assert.ok(f.text.startsWith('/*!\n * auto-generated') && f.text.endsWith('};\n'))
+  assert.deepEqual(info[key].apis.ListAttackedHoles, api('/blastmap/attacked')); assert.deepEqual(info[key].apis.ListNewHoles, api('/blastmap/holes', 'word'))
+  assert.deepEqual(info[key].apis.ListSecurityNews, { path: '/blastmap/news', method: 'GET', parameters: [{ name: 'topic', in: 'query', required: true, type: 'string' }, { name: 'brand', in: 'query', required: false, type: 'string' }], responseInfo: { 200: { type: 'object' } } })
+  assert.deepEqual(info.office365users, stale.office365users, 'other connectors are not touched'); assert.deepEqual(info[key].apis.CheckEmailBreaches, stale[key].apis.CheckEmailBreaches)
+  assert.deepEqual(missingOps(info, want), []); assert.equal(missingOps({ office365users: stale.office365users }, want), null, 'no entry of ours is not the same as complete'); assert.equal(readInfo('export const x = 1'), null); assert.equal(fillInfo('export const dataSourcesInfo = {oops', want), null)
+  // On disk: check, fill, and the saved copy of the connector gets the paths too, so a later regeneration keeps them.
+  const dir = mkdtempSync(join(tmpdir(), 'occ-')), sch = join(dir, '.power', 'schemas'); mkdirSync(join(sch, 'appschemas'), { recursive: true }); mkdirSync(join(sch, 'blast'), { recursive: true }); mkdirSync(join(dir, 'connector'))
+  writeFileSync(join(dir, 'connector', 'free-checks.swagger.json'), JSON.stringify(sw)); assert.equal(freeSchema('check', dir).state, 'nofile')
+  const oldSw = { ...sw, paths: Object.fromEntries(Object.entries(sw.paths).slice(0, 4)) }, copy = join(sch, 'blast', 'blast.Schema.json'), other = join(sch, 'blast', 'other.Schema.json')
+  writeFileSync(copy, JSON.stringify({ name: 'shared_new-5fblast-20map-20free-20checks-5fe5', type: 'Microsoft.PowerApps/apis', properties: { displayName: 'Blast Map Free Checks', swagger: oldSw } })); writeFileSync(other, JSON.stringify({ name: 'shared_office365users', properties: { displayName: 'Office 365 Users', swagger: { paths: {} } } }))
+  writeFileSync(join(sch, 'appschemas', 'dataSourcesInfo.ts'), text)
+  assert.deepEqual(freeSchema('check', dir), { state: 'missing', missing: ['ListAttackedHoles', 'ListNewHoles', 'ListSecurityNews'], filled: [] }); assert.equal(readFileSync(join(sch, 'appschemas', 'dataSourcesInfo.ts'), 'utf8'), text, 'a check changes nothing')
+  assert.deepEqual(freeSchema('fill', dir).filled, ['ListAttackedHoles', 'ListNewHoles', 'ListSecurityNews']); assert.equal(freeSchema('check', dir).state, 'ok'); assert.deepEqual(freeSchema('fill', dir).filled, [])
+  assert.deepEqual(Object.keys(JSON.parse(readFileSync(copy, 'utf8')).properties.swagger.paths), Object.keys(sw.paths)); assert.deepEqual(JSON.parse(readFileSync(other, 'utf8')).properties.swagger.paths, {}); assert.equal(fillSchema({ name: 'x', properties: { swagger: {} } }, want), false)
+  // The script uses it after the data source was added, waits a bounded time, and never asks a question.
+  const ps = readFileSync('scripts/Deploy-OwnershipCommandCenter.ps1', 'utf8'), fn = ps.slice(ps.indexOf('function Confirm-FreeSchema'), ps.indexOf("if ($NoFreeCheck) {"))
+  assert.match(ps, /if \(\$n\.Soft\) \{ Confirm-FreeSchema \$c \}/); assert.doesNotMatch(fn, /Read-Host/); assert.match(fn, /delete-data-source/); assert.match(fn, /Test-FreeSchema 'fill'/)
+  const waits = /\$waits = @\(([\d, ]+)\)/.exec(fn)![1]!.split(',').map(Number); assert.ok(waits.length >= 3 && waits.reduce((a, b) => a + b, 0) <= 180, 'at most about 2 to 3 minutes of waiting')
+  assert.ok(!/[^\x00-\x7f]/.test(ps), 'ASCII only'); assert.ok(!/[^\r]\n/.test(ps), 'CRLF line ends')
+  assert.equal(JSON.parse(readFileSync('package.json', 'utf8')).version, '1.21.1'); assert.match(readFileSync('README.md', 'utf8'), /## v1\.21\.1[\s\S]*## v1\.21\.0/)
 })

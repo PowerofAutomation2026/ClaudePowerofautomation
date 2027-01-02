@@ -225,3 +225,4 @@ tr.sel td { background: rgba(124,92,255,.16); } tr.sel td:first-child { box-shad
 .ds-watch { border: 1px solid var(--accent); border-radius: 12px; padding: 4px 14px 14px; margin: 10px 0; } .ds-doing { min-height: 20px; }
 .guide { margin-bottom: 12px; } .guide summary { cursor: pointer; font-weight: 600; } .guide h3 { margin: 16px 0 6px; font-size: 14px; }
 .guide dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 10px 24px; margin: 0; } .guide dt { font-weight: 600; font-size: 13.5px; } .guide dd { margin: 2px 0 0; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.ds-sources { margin: 8px 0; } .ds-sources summary { cursor: pointer; } .ds-sources table { margin: 8px 0; } .ds-sources tr.warn td { color: var(--warn, inherit); } .ds-sources td { overflow-wrap: anywhere; }

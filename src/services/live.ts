@@ -1043,8 +1043,10 @@ export const liveBackend: Backend = {
   },
   blastFeatures() {
     const on = (k: OpKey) => !!OPS[k]()
-    return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), ip: on('ipLookup'), search: on('webSearch'), freeBreach: on('freeEmail'), freeStats: on('freeDomain'), dns: on('freeDns'), breachList: on('freeList'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock'), live: on('news') && on('attacked') && on('holes') && on('freeList') && on('freeDomain') && on('freeDns') }
+    return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), ip: on('ipLookup'), search: on('webSearch'), freeBreach: on('freeEmail'), freeStats: on('freeDomain'), dns: on('freeDns'), breachList: on('freeList'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock'), live: Object.values(liveBackend.liveSources!()).some(Boolean) }
   },
+  // One by one, so that a connector copy without the newest functions still shows the parts it has.
+  liveSources: () => ({ news: !!OPS.news(), attacked: !!OPS.attacked(), holes: !!OPS.holes(), list: !!OPS.freeList(), malware: !!OPS.freeDomain(), fakes: !!OPS.freeDns() }),
 
   async whoAmI() {
     const c = await getContext()

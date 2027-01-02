@@ -366,6 +366,16 @@ Everything is refreshed in every run of the flow, four times a day. No Copilot C
 Everybody who opens the Dashboard needs their own read access to the SharePoint list.
 Checked with the real answers of CISA, NVD and Google News. Not tested: the SharePoint connection in a real tenant.
 
+## v1.21.1 - the Dashboard gets every function of the connector, and "Refresh now"
+- Fixed: "The live dashboard is not connected yet" after a deployment in which every step said OK. Found in a real deployment. `pac connector update` changes the connector in Dataverse, and `pac code add-data-source` reads a copy of it from Power Platform. Seconds after the update that copy was still the old one, without the three functions of v1.21.0. Likely cause, not proven in a tenant: the copy arrives late.
+- The script now compares the copy with `connector/free-checks.swagger.json`. If functions are missing it says so, waits and fetches the copy again (3 tries, about 2 to 3 minutes in all, no question asked). If the copy is still old, it adds the missing functions to the app from that file, in the form the generator of `pac` writes. If the update of the connector itself failed, it says which parts stay off.
+- The Dashboard works with the parts it has and names the parts that are not connected. Before, one missing function gave an empty page.
+- **Refresh now** (before: Check now) asks every source at that click, also NVD, malware logs and lookalike websites. To respect the free services it does not ask the same source twice within 1 minute (NVD 2 minutes, with 7 seconds between its questions; malware logs and lookalikes 5 minutes).
+- Opening the page, or coming back to its tab, asks the fast sources at once. By itself the page now asks news every 3 minutes and the CISA and breach lists every 15 minutes.
+- **When each source last answered** shows the time for every source, and the progress line counts the questions. The page is as fresh as each source: "now" means asked at that moment.
+- The button does not start the alert flow. Microsoft lets a code app start only solution flows with a Power Apps trigger, not scheduled flows, and the Power Automate Management connector has no "run" action. The button asks the sources directly, so the flow is not needed for this page.
+- Checked against the generator inside the real `pac` 2.17.1 with pretend service answers (old copy, copy that arrives late, copy that never arrives). Not tested: a real tenant, `pac` 2.12.2, and Windows itself.
+
 ## v1.21.0 - Live Dashboard, and a guide in the Ownership tab
 - The **Dashboard** fills itself. No SharePoint list, flow or key is needed: the app asks the public sources through the connector "Blast Map Free Checks" (three new read-only operations: `ListAttackedHoles`, `ListNewHoles`, `ListSecurityNews`).
 - While the page is open and visible it asks again: news every 5 minutes, the CISA and breach lists every 30 minutes, NVD every hour, malware logs and lookalike websites every 6 hours. **Check now** asks the fast sources again. When the app is closed nothing is checked: for that, use the alert flow.

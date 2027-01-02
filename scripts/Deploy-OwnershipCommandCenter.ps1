@@ -183,6 +183,7 @@ $needed = @(
 # Small read-only custom connectors from the connector folder. "Blast Map Free Checks" needs no key at all.
 # The others hold no key either: you type your own key once in the connection.
 $extra = @()
+$script:freeChanged = ''   # what this run did to the connector "Blast Map Free Checks": updated, created, failed or nothing
 if (-not $NoFreeCheck) { $extra += @{ Name = 'Blast Map Free Checks'; Match = '(?i)blast.{0,6}map.{0,6}free.{0,6}checks'; File = 'free-checks'; Script = $true } }
 if ($DomainSearch)  { $extra += @{ Name = 'Pwned Domain Search'; Match = '(?i)pwned.{0,6}domain'; File = 'pwned-domain' } }
 if ($AccountSearch) { $extra += @{ Name = 'Brand Web Search'; Match = '(?i)brand.{0,6}web.{0,6}search'; File = 'brand-search' } }
@@ -199,15 +200,15 @@ if ($extra) {
       $line = ($have -split "`n") | Where-Object { $_ -match $x.Match } | Select-Object -First 1
       if ($x.Script -and $line -match '[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}') {
         $o = (& pac connector update --connector-id $Matches[0] --api-definition-file (Join-Path $root "connector/$($x.File).swagger.json") --api-properties-file (Join-Path $root "connector/$($x.File).properties.json") --script-file (Join-Path $root "connector/$($x.File).csx") 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
-        if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok "Custom connector `"$($x.Name)`" updated" }
-        else { Warn "The connector `"$($x.Name)`" could not be updated: $o" }
+        if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok "Custom connector `"$($x.Name)`" updated"; $script:freeChanged = 'updated' }
+        else { Warn "The connector `"$($x.Name)`" could not be updated: $o"; $script:freeChanged = 'failed' }
       } else { Ok "Custom connector `"$($x.Name)`" exists" }
       continue
     }
     $make = @('connector','create','--api-definition-file',(Join-Path $root "connector/$($x.File).swagger.json"),'--api-properties-file',(Join-Path $root "connector/$($x.File).properties.json"))
     if ($x.Script) { $make += @('--script-file',(Join-Path $root "connector/$($x.File).csx")) }
     $o = (& pac @make 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
-    if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok "Custom connector `"$($x.Name)`" created" }
+    if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok "Custom connector `"$($x.Name)`" created"; if ($x.Script) { $script:freeChanged = 'created' } }
     else { Warn "The connector `"$($x.Name)`" could not be created, so that check stays off: $o"; $row.Optional = $true }
   }
   $ErrorActionPreference = $prev
@@ -475,6 +476,101 @@ console.log("found=" + hit.length);
   } finally { $ErrorActionPreference = $prev; Remove-Item $file -Force -ErrorAction SilentlyContinue }
 }
 
+# ---- The free checks: does the app really know every function of the connector?
+# "pac code add-data-source" copies the description of the connector from Power Platform into the app. Seconds after an
+# update of the connector that copy can still be the old one. The app is then published without the new functions and
+# parts of the Dashboard stay off, although every step said OK. So the copy is compared with the file of this download.
+function Test-FreeSchema([string]$Mode = 'check') {
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try { $o = @(& node (Join-Path $PSScriptRoot 'free-schema.mjs') $Mode $root 2>$null | ForEach-Object { $_.ToString() }) } catch { $o = @() }
+  $ErrorActionPreference = $prev
+  $r = [pscustomobject]@{ State = 'unreadable'; Missing = @(); Filled = @() }
+  foreach ($l in $o) {
+    if ($l -match '^state=(\w+)') { $r.State = $Matches[1] }
+    elseif ($l -match '^missing=(.*)$') { $r.Missing = @($Matches[1].Trim() -split ',' | Where-Object { $_ }) }
+    elseif ($l -match '^filled=(.*)$') { $r.Filled = @($Matches[1].Trim() -split ',' | Where-Object { $_ }) }
+  }
+  return $r
+}
+function Get-FreeSources {
+  # The data sources of the free checks as power.config.json names them: "api name".
+  if (-not (Test-Path $cfgPath)) { return @() }
+  $cfg = Get-AppConfig
+  $out = @()
+  if ($cfg -and $cfg.connectionReferences) {
+    foreach ($p in $cfg.connectionReferences.PSObject.Properties) {
+      if ("$($p.Value.id)" -match '(?i)shared_[^/"]*blast[^/"]*map[^/"]*free[^/"]*checks[^/"]*') {
+        $api = $Matches[0]
+        foreach ($d in @($p.Value.dataSources)) { if ($d) { $out += [pscustomobject]@{ Api = $api; Name = "$d" } } }
+      }
+    }
+  }
+  return $out
+}
+$script:freeOff = @()
+function Confirm-FreeSchema($c) {
+  $t = Test-FreeSchema
+  if ($t.State -eq 'ok') { Ok 'Checked: the app knows every function of the connector "Blast Map Free Checks".'; return }
+  if ($script:freeChanged -eq 'failed') {
+    # The connector itself is the old one, so waiting or adding names would not help.
+    $script:freeOff = @($t.Missing)
+    Warn "The connector in your environment is an older version, and its update failed (see above). These functions are not in it: $($t.Missing -join ', ')."
+    Warn '   The app is published all the same. The Dashboard shows the parts that work and names the others.'
+    return
+  }
+  # In total 90 seconds of waiting, and with the fetches about 2 to 3 minutes. No key is pressed, so -ZeroTouch never stops here.
+  $waits = @(15, 30, 45)
+  for ($i = 0; $i -lt $waits.Count -and $t.State -ne 'ok'; $i++) {
+    $sec = if ($env:ComSpec) { $waits[$i] } else { 1 }
+    if ($t.State -eq 'missing') { Warn "The app got an OLD copy of the connector: $($t.Missing.Count) function(s) are missing ($($t.Missing -join ', ')). Power Platform needs a moment after an update." }
+    else { Warn 'The copy of the connector in the app could not be read.' }
+    Warn "   Waiting $sec seconds, then fetching it again (try $($i + 1) of $($waits.Count))..."
+    Start-Sleep -Seconds $sec
+    $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+    # First the plain way: adding it again overwrites the copy. When the tool says "already", and from the third try on,
+    # the data source is removed first, so that nothing old can be reused. What the app has now is kept and put back
+    # if the new fetch fails: a late copy must never cost the functions that already work.
+    $out = (& pac code add-data-source -a $c.Api -c $c.Id 2>&1) | Out-String
+    $good = ($LASTEXITCODE -eq 0)
+    $now = Test-FreeSchema
+    if ($now.State -ne 'ok' -and (($good -and $i -ge 2) -or $out -match '(?i)already')) {
+      $keep = Join-Path ([System.IO.Path]::GetTempPath()) "occ-keep-$([guid]::NewGuid().ToString('N'))"
+      $null = New-Item -ItemType Directory -Path $keep -Force
+      Copy-Item $cfgPath (Join-Path $keep 'power.config.json') -Force
+      if (Test-Path (Join-Path $root '.power')) { Copy-Item (Join-Path $root '.power') (Join-Path $keep '.power') -Recurse -Force }
+      foreach ($d in @(Get-FreeSources)) { & pac code delete-data-source -a $d.Api -ds $d.Name 2>&1 | Out-Null }
+      $out = (& pac code add-data-source -a $c.Api -c $c.Id 2>&1) | Out-String
+      $good = ($LASTEXITCODE -eq 0)
+      $now = Test-FreeSchema
+      if ($now.State -ne 'ok' -and $now.State -ne 'missing') {
+        Copy-Item (Join-Path $keep 'power.config.json') $cfgPath -Force
+        if (Test-Path (Join-Path $keep '.power')) { if (Test-Path (Join-Path $root '.power')) { Remove-Item (Join-Path $root '.power') -Recurse -Force }; Copy-Item (Join-Path $keep '.power') (Join-Path $root '.power') -Recurse -Force }
+        $now = Test-FreeSchema
+      }
+      Remove-Item $keep -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    if (-not $good) { Warn "   Fetching it again failed: $(($out.Trim() -split "`n")[0])" }
+    $ErrorActionPreference = $prev
+    $t = $now
+  }
+  if ($t.State -eq 'ok') { Ok 'The new copy of the connector has arrived: the app knows every function now.'; return }
+  if ($t.State -eq 'missing') {
+    # The connector in the environment was updated by this run, only the copy for the app is late. The app needs no more
+    # than the path and the parameters of each function, and those are in the file of this download.
+    $f = Test-FreeSchema 'fill'
+    if ($f.State -eq 'ok' -and $f.Filled) {
+      Warn "Power Platform still gives the old copy. The missing function(s) were added to the app from the file of this download: $($f.Filled -join ', ')."
+      Warn '   The connector in your environment has them since the update above, so they should answer.'
+      Warn '   If a part of the Dashboard still gives no answer after 15 minutes, run this script again.'
+      return
+    }
+  }
+  $script:freeOff = @($t.Missing)
+  Warn "DASHBOARD: the app could not get the new version of the connector `"Blast Map Free Checks`". Missing: $($t.Missing -join ', ')."
+  Warn '   The app is published all the same. The Dashboard shows the parts that work and names the others.'
+  Warn '   Next step: wait 15 minutes and run this script again. Nothing else is wrong.'
+}
+
 if ($NoFreeCheck) {
   ($needed | Where-Object { $_.Soft }).Skipped = $true
   if (Remove-FreeChecks) { Ok 'The free checks were taken out of the app (-NoFreeCheck).' }
@@ -490,6 +586,7 @@ foreach ($n in $needed) {
     if ($LASTEXITCODE -eq 0) { Ok "$($n.Label): added ($($c.Api))" }
     elseif ($out -match '(?i)already') { Ok "$($n.Label): already added" }
     else { Warn "$($n.Label): could not add - $($out.Trim())" }
+    if ($n.Soft) { Confirm-FreeSchema $c }
   }
 }
 
@@ -523,6 +620,13 @@ if ($ResultsSite) {
 }
 
 # ---------- 6. build + publish ----------
+# Adding the tables above writes the list of functions again. One last look, so that the build gets the full list.
+$freeRow = $needed | Where-Object { $_.Soft }
+if ($freeRow -and -not $freeRow.Skipped -and $script:freeChanged -ne 'failed' -and -not $script:freeOff -and (Test-FreeSchema).State -eq 'missing') {
+  $f = Test-FreeSchema 'fill'
+  if ($f.State -ne 'ok') { Warn "DASHBOARD: some functions of the connector `"Blast Map Free Checks`" are not in the app: $($f.Missing -join ', '). Run this script again in 15 minutes." }
+}
+
 Step 'Building'
 # pac sometimes generates TypeScript that does not compile (e.g. parameters named api-version). The app does not
 # use src/generated, so the type-check ignores it; if the strict build still fails, fall back to a plain bundle.
@@ -726,6 +830,7 @@ if ($Copilot) {
 }
 
 Write-Host "`nDone. App published." -ForegroundColor Green
+if ($script:freeOff) { Warn "Not everything is on yet: the Dashboard works without $($script:freeOff -join ', '). Run this script again in 15 minutes to add them." }
 if ($playUrl) { Write-Host "Open it: $playUrl" -ForegroundColor Green }
 Write-Host "Or from https://make.powerapps.com/environments/$EnvironmentId/apps  (look for '$DisplayName')." -ForegroundColor Green
 Write-Host 'No key and no fee for this tool. Microsoft licences still apply: Power Apps Premium for code apps, and premium or custom connectors in Power Automate.' -ForegroundColor Gray

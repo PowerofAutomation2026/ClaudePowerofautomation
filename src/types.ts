@@ -139,6 +139,8 @@ export interface Backend {
   /** Rows that the alert flow saved (staff, dark web, fakes, Azure / AWS / AI news). */
   readResults?(): Promise<import('./results').ResultRow[]>
   blastFeatures?(): Record<BlastFeature, boolean>
+  /** Live dashboard: which public sources this build of the app can reach. Missing = all of them, when blastFeatures().live is true. */
+  liveSources?(): Record<import('./live-dash').Source, boolean>
   diagnostics(): Promise<{ name: string; ok: boolean; detail: string }[]>
 }
 
