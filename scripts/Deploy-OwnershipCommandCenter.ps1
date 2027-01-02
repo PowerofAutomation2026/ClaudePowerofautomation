@@ -222,6 +222,8 @@ function Get-Connections {
       [pscustomobject]@{ Id = $Matches[2]; Api = $Matches[1].ToLower() }
     }
   }
+  # Connections this run made itself and that the list does not show yet.
+  foreach ($m in $script:paMade) { if ($out -notmatch [regex]::Escape($m.Api)) { $m } }
 }
 
 function Find-Connection($n, $conns) {
@@ -235,59 +237,151 @@ function Find-Connection($n, $conns) {
 # ---- connections made by the script, with Microsoft's own Power Apps CLI ("pa"). It works without a question for connectors
 # without a sign-in (the free checks) and for Microsoft connectors that accept the sign-in you already have.
 $paPackage = '@microsoft/power-apps-cli@1.6.0'
-function Invoke-Pa([string]$Arguments, [int]$Seconds = 90) {
+# "pa" takes the environment from power.config.json when that file is in the current folder, and then it does not know
+# -e at all ("unknown option '-e'"; the same for --cloud when the file names a region). So it is never run in the app folder:
+# it runs in an empty folder, and the environment (and the cloud) are always given on the command line.
+$script:paDir = $null
+$script:paCloud = $null
+$script:paMade = @()
+function Get-PaFolder {
+  if (-not $script:paDir -or -not (Test-Path $script:paDir)) {
+    $script:paDir = Join-Path ([System.IO.Path]::GetTempPath()) "occ-pa-$([guid]::NewGuid().ToString('N'))"
+    $null = New-Item -ItemType Directory -Path $script:paDir -Force
+  }
+  return $script:paDir
+}
+function Get-AppConfig { try { return ([System.IO.File]::ReadAllText($cfgPath) | ConvertFrom-Json) } catch { return $null } }
+function Get-PaCloud {
+  # The region pac wrote into power.config.json, as the name "pa --cloud" knows. Empty = the normal (commercial) cloud.
+  if ($null -eq $script:paCloud) {
+    $script:paCloud = ''
+    $cfg = Get-AppConfig
+    $region = if ($cfg -and $cfg.region) { "$($cfg.region)".ToLower() } else { '' }
+    switch -Regex ($region) {
+      '^(gccmoderate|gov|usgov|gcc)$' { $script:paCloud = 'usgov' }
+      '^(gcchigh|high|usgovhigh)$'    { $script:paCloud = 'usgovhigh' }
+      '^(dod|usgovdod)$'              { $script:paCloud = 'usgovdod' }
+      '^(mooncake|china)$'            { $script:paCloud = 'china' }
+    }
+  }
+  return $script:paCloud
+}
+function Get-PaJson([string]$Text) {
+  # The answer is one JSON object, on one line or on many, and other text can follow it (a line about telemetry).
+  $rows = @($Text -split "\r?\n"); $from = -1
+  for ($i = 0; $i -lt $rows.Count; $i++) {
+    if ($from -lt 0) { if ($rows[$i] -match '^\{') { $from = $i } else { continue } }
+    if ($rows[$i] -match '^\{.*\}\s*$' -or $rows[$i] -match '^\}\s*$') {
+      try { return (($rows[$from..$i] -join "`n") | ConvertFrom-Json) } catch { return $null }
+    }
+  }
+  return $null
+}
+function Invoke-PaOnce([string]$Arguments, [int]$Seconds, [string]$Folder) {
   # Runs with a time limit, so a closed browser window can never leave the script waiting.
   $o = [System.IO.Path]::GetTempFileName(); $e = [System.IO.Path]::GetTempFileName(); $done = $false
   try {
+    # The answer goes to files by the shell itself: then all of it is there when the shell ends, and a browser that
+    # the sign-in starts cannot keep the script waiting.
     $line = "npx --yes --package=$paPackage pa $Arguments"
-    $shell = if ($env:ComSpec) { @{ FilePath = $env:ComSpec; ArgumentList = "/d /c $line"; WindowStyle = 'Hidden' } } else { @{ FilePath = '/bin/sh'; ArgumentList = "-c `"$($line.Replace('"','\"'))`"" } }
-    $p = Start-Process @shell -PassThru -RedirectStandardOutput $o -RedirectStandardError $e
+    $shell = if ($env:ComSpec) { @{ FilePath = $env:ComSpec; ArgumentList = "/d /s /c `"$line > `"$o`" 2> `"$e`"`""; WindowStyle = 'Hidden' } } else { @{ FilePath = '/bin/sh'; ArgumentList = "-c `"$line > '$o' 2> '$e'`"" } }
+    $p = Start-Process @shell -PassThru -WorkingDirectory $Folder
     $null = $p.Handle
     $done = $p.WaitForExit($Seconds * 1000)
     if (-not $done) { if ($env:ComSpec) { & taskkill /pid $p.Id /t /f 2>&1 | Out-Null } else { $p.Kill() } }
     $text = ([System.IO.File]::ReadAllText($o) + "`n" + [System.IO.File]::ReadAllText($e))
-    return [pscustomobject]@{ Ok = ($done -and $text -match '"success"\s*:\s*true'); Text = $(if ($done) { $text } else { "no answer within $Seconds seconds" }) }
-  } catch { return [pscustomobject]@{ Ok = $false; Text = "$_" } }
+    if (-not $done) { return [pscustomobject]@{ Ok = $false; Json = $null; Text = $text; Error = "no answer within $Seconds seconds" } }
+    $json = Get-PaJson $text
+    $good = if ($json) { $json.success -eq $true } else { $text -match '"success"\s*:\s*true' }
+    $err = ''
+    if (-not $good) {
+      $err = if ($json -and $json.errorMessage) { "$($json.errorMessage)" } elseif ($text -match '"errorMessage"\s*:\s*"([^"]+)') { $Matches[1] } else { "$(@($text -split "\r?\n" | Where-Object { $_.Trim() -and $_ -notmatch '(?i)telemetry|^npm (warn|notice)' })[0])" }
+      # One line, without the long address of the service.
+      $err = (($err -replace '\\n', ' ') -replace ' for (GET|PUT|POST|DELETE|PATCH) https?://\S+?(?=:? |$)', '' -replace '\s+', ' ' -replace ' To fix: .*$', '').Trim()
+      if (-not $err) { $err = 'no answer' }
+      if ($err.Length -gt 300) { $err = $err.Substring(0, 300) + '...' }
+    }
+    return [pscustomobject]@{ Ok = $good; Json = $json; Text = $text; Error = $err }
+  } catch { return [pscustomobject]@{ Ok = $false; Json = $null; Text = "$_"; Error = "$_" } }
   finally { Remove-Item $o, $e -Force -ErrorAction SilentlyContinue }
 }
-function Get-PaError($r) { if ($r.Text -match '"errorMessage"\s*:\s*"([^"]{1,300})') { $Matches[1] } else { ($r.Text.Trim() -split "`n")[0] } }
+function Invoke-Pa([string]$Arguments, [int]$Seconds = 90, [switch]$InEnvironment) {
+  $cloud = Get-PaCloud
+  $tail = "$(if ($InEnvironment) { " -e $EnvironmentId" })$(if ($cloud) { " --cloud $cloud" }) --json --non-interactive"
+  $r = Invoke-PaOnce "$Arguments$tail" $Seconds (Get-PaFolder)
+  if (-not $r.Ok -and $r.Error -match "unknown option '?(-e|--environment-id|--cloud)") {
+    # Only if a later version of the tool changes this again: let it read the environment from the app folder,
+    # which is right only when that file names the environment chosen here.
+    $cfg = Get-AppConfig
+    if ($cfg -and "$($cfg.environmentId)" -eq $EnvironmentId) { $r = Invoke-PaOnce "$Arguments --json --non-interactive" $Seconds $root }
+  }
+  return $r
+}
 $script:paReady = $null
-function Connect-Pa {
-  if ($null -ne $script:paReady) { return $script:paReady }
+function Connect-Pa([switch]$Again) {
+  if ($null -ne $script:paReady -and -not $Again) { return $script:paReady }
   $script:paReady = $false
   $nodeMajor = 0; [void][int]::TryParse(((node --version) -replace '^v(\d+).*', '$1'), [ref]$nodeMajor)
   if ($nodeMajor -lt 22) { Warn 'Connections cannot be made automatically: Node.js 22 or newer is needed.'; return $false }
   # It must be the same account as pac, or the new connection would belong to somebody else.
   $me = if ((& pac auth who 2>&1 | Out-String) -match '[\w.+\-]+@[\w\-]+(\.[\w\-]+)+') { $Matches[0] } else { $null }
   if (-not $me) { Warn 'The signed-in account could not be read.'; return $false }
-  $st = Invoke-Pa 'auth status --json --non-interactive' 180
-  if ($st.Text -notmatch [regex]::Escape($me)) {
+  $cached = { param($s) if ($s.Json) { @($s.Json.accounts | ForEach-Object { "$($_.username)" }) -contains $me } else { $s.Text -match [regex]::Escape($me) } }
+  $st = Invoke-Pa 'auth status' 180
+  if ($Again -or -not (& $cached $st)) {
     Warn "Signing in once more for Microsoft's connection tool. If a browser window opens, choose $me."
-    $r = Invoke-Pa "auth login --account $me --json --non-interactive" 180
-    if (-not $r.Ok) { Warn "That sign-in did not finish: $(Get-PaError $r)"; return $false }
-    $st = Invoke-Pa 'auth status --json --non-interactive'
-    if ($st.Text -notmatch [regex]::Escape($me)) { Warn "Another account was chosen, not $me."; return $false }
+    $r = Invoke-Pa "auth login --account $me" 180
+    if (-not $r.Ok) { Warn "That sign-in did not finish: $($r.Error)"; return $false }
+    $st = Invoke-Pa 'auth status'
+    if (-not (& $cached $st)) { Warn "Another account was chosen, not $me."; return $false }
   }
-  $null = Invoke-Pa "auth switch --account $me --json --non-interactive"
+  $sw = Invoke-Pa "auth switch --account $me"
+  if (-not $sw.Ok) { Warn "The account $me could not be selected: $($sw.Error)"; return $false }
   $script:paReady = $true
   return $true
+}
+$script:paSignedAgain = $false
+function Invoke-PaSigned([string]$Arguments) {
+  # A saved sign-in can be too old. Then the tool says so, and one new sign-in puts it right.
+  $r = Invoke-Pa $Arguments -InEnvironment
+  if (-not $r.Ok -and -not $script:paSignedAgain -and $r.Error -match '(?i)not signed in|sign-in session has expired|interactive sign-in is required|pa auth login|sign-in cache') {
+    $script:paSignedAgain = $true
+    if (Connect-Pa -Again) { $r = Invoke-Pa $Arguments -InEnvironment }
+  }
+  return $r
 }
 function New-Connection($n) {
   if (-not (Connect-Pa)) { return $false }
   $api = $n.Link; $sso = ' --use-sso'; $title = ($n.Label -split '\(')[0].Trim()
   if (-not $api) {
-    # A new custom connector can take a moment to appear.
-    $sso = ''
+    # Our own connector: its real name is found by its title. A new custom connector can take a moment to appear.
+    $sso = ''; $r = $null; $failed = 0
+    $want = '(?i)blast.{0,6}map.{0,6}free.{0,6}checks'
     foreach ($try in 1..6) {
-      $r = Invoke-Pa "connector list --search blast -e $EnvironmentId --json --non-interactive"
-      if ($r.Text -match '(?i)\bshared_[a-z0-9_.\-]*blast[a-z0-9_.\-]*free[a-z0-9_.\-]*checks[a-z0-9_.\-]*') { $api = $Matches[0]; break }
+      $r = Invoke-PaSigned 'connector list --search blast'
+      if ($r.Ok -and $r.Json) {
+        $hit = @($r.Json.items | Where-Object { $_ -and ("$($_.displayName)" -match $want -or "$($_.name)" -match $want) }) | Select-Object -First 1
+        if ($hit -and "$($hit.name)" -match '^[A-Za-z0-9_.\-]+$') { $api = "$($hit.name)" }
+      }
+      if (-not $api -and $r.Text -match '(?i)\bshared_[a-z0-9_.\-]*blast[a-z0-9_.\-]*free[a-z0-9_.\-]*checks[a-z0-9_.\-]*') { $api = $Matches[0] }
+      if ($api) { break }
+      # An error is tried once more; an empty list is waited for.
+      if (-not $r.Ok -and (++$failed -ge 2)) { break }
       if ($try -lt 6) { Start-Sleep -Seconds $(if ($env:ComSpec) { 10 } else { 1 }) }
     }
-    if (-not $api) { Warn "The connector was not found yet: $(Get-PaError $r)"; return $false }
+    if (-not $api) {
+      if ($r.Ok) { Warn "The connector `"$title`" is not in the list of this environment yet." } else { Warn "The connector `"$title`" could not be looked up: $($r.Error)" }
+      return $false
+    }
+    $n.Found = $api
   }
-  $r = Invoke-Pa "connection create --connector $api$sso -e $EnvironmentId --json --non-interactive"
-  if ($r.Ok) { Ok "Connection made: $title"; return $true }
-  Warn "${title}: $(Get-PaError $r)"
+  $r = Invoke-PaSigned "connection create --connector $api$sso"
+  if ($r.Ok) {
+    # The new connection can be missing from "pac connection list" for a moment, so its id is kept from this answer.
+    if ($r.Json -and "$($r.Json.connectionId)" -match '^[A-Za-z0-9_.\-]+$') { $script:paMade += [pscustomobject]@{ Id = "$($r.Json.connectionId)"; Api = $api.ToLower() } }
+    Ok "Connection made: $title"; return $true
+  }
+  Warn "${title}: $($r.Error)"
   return $false
 }
 
@@ -315,7 +409,16 @@ while ($true) {
   if ($ZeroTouch) {
     $hard = @($missing | Where-Object { -not $_.Soft -and -not $_.Keyed })
     if ($hard) { throw "These connections could not be made automatically: $($hard.Label -join ', '). Create them once at https://make.powerapps.com/environments/$EnvironmentId/connections and run this again." }
-    $missing | ForEach-Object { $_.Skipped = $true; Warn "Going on without: $($_.Label). Everything else is installed. To add it later, create the connection and run this again." }
+    foreach ($m in $missing) {
+      $m.Skipped = $true
+      Warn "Going on without: $($m.Label)."
+      Warn '   Nothing else is affected: the app is built and published as usual, only these checks stay off.'
+      Warn "   To switch them on later (one minute): open https://make.powerapps.com/environments/$EnvironmentId/connections"
+      $name = $m.Label.Split('(')[0].Trim()
+      if ($m.Link) { Warn "   click '+ New connection', type '$name' in the search box, click that name, click 'Create' and sign in." }
+      else { Warn "   click '+ New connection', type '$name' in the search box, click that name, then click 'Create'. It asks for no key and no sign-in." }
+      Warn '   Then run this again.'
+    }
     continue
   }
 
@@ -343,6 +446,7 @@ while ($true) {
   }
 }
 
+if ($script:paDir) { Remove-Item $script:paDir -Recurse -Force -ErrorAction SilentlyContinue; $script:paDir = $null }
 $blast = @($needed | Where-Object { $_.Label -match 'Blast Map|Power Automate for Admins' -and $_.Link -and -not $_.Keyed -and -not (Find-Connection $_ (Get-Connections)) })
 if ($blast) {
   Warn 'Blast Map works without these, but some buttons stay off. To switch them on, create the connection and run this script again:'

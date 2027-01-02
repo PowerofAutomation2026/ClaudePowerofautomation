@@ -366,6 +366,13 @@ Everything is refreshed in every run of the flow, four times a day. No Copilot C
 Everybody who opens the Dashboard needs their own read access to the SharePoint list.
 Checked with the real answers of CISA, NVD and Google News. Not tested: the SharePoint connection in a real tenant.
 
+## v1.20.3 - the free-checks connection is made by the script
+- Fixed: "The connector was not found yet: error: unknown option '-e'". Found in a real deployment. Microsoft's `pa` tool reads the environment from `power.config.json` when that file is in the current folder, and then does not accept `-e`. The script now starts it in an empty folder, always with `-e <environment>` (and `--cloud` for the US government and China clouds).
+- If the saved sign-in of that tool is too old, the script signs in once more and tries again.
+- The new connection is used right away, also when `pac connection list` does not show it yet.
+- If the connection still cannot be made, the script says what to click, and the deployment goes on.
+- Checked against the real `@microsoft/power-apps-cli` 1.6.0 with pretend service answers. Not tested: a real tenant, and Windows itself.
+
 ## v1.20.2 - the free checks can be installed
 - Fixed: Power Platform refused the connector code ("Formatting is an ambiguous reference"). Found in the first real deployment. `tests/compile.test.ps1` now compiles the connectors with Microsoft's documented set of namespaces.
 - An existing "Blast Map Free Checks" connector is updated in each deployment.
