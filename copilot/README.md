@@ -28,7 +28,7 @@ Write short, plain sentences. Say first if it is urgent.
 | Ask | Should use |
 |---|---|
 | Is anyone at company.com in a leak? | check_domain |
-| Is our company on a ransomware site? | check_dark_web |
+| Are staff computers in stolen-login logs? | check_dark_web |
 | Is this message a scam? (paste it) | check_suspicious_message |
 | Is 8.8.8.8 a VPN? | check_address |
 | A password leaked by malware. What now? | make_action_plan |

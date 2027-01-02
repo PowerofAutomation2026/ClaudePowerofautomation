@@ -8,7 +8,7 @@ import { download, toCsv, errText } from './util'
 const MAX = 10
 
 /** Practice run before any leak: who would hurt the business most. Reads only. */
-export function FireDrill({ backend, demo, envs, text, busy, setBusy, canConns }: { backend: Backend; demo: boolean; envs: Env[]; text: string; busy: string | null; setBusy: (s: string | null) => void; canConns: boolean }) {
+export function FireDrill({ backend, demo, envs, text, busy, setBusy, canConns, onRows }: { backend: Backend; demo: boolean; envs: Env[]; text: string; busy: string | null; setBusy: (s: string | null) => void; canConns: boolean; onRows?: (r: DrillRow[]) => void }) {
   const key = `occ.drill.${demo ? 'demo' : 'live'}`
   const [rows, setRows] = useState<DrillRow[]>([])
   const [old, setOld] = useState<DrillMemory>({})
@@ -33,6 +33,7 @@ export function FireDrill({ backend, demo, envs, text, busy, setBusy, canConns }
       } catch (e) { out.push({ email, name: email, flows: [], agents: 0, apps: 0, conns: null, partial: true, error: errText(e).slice(0, 160) }) }
       setRows(rankDrill(out))
     }
+    onRows?.(rankDrill(out))
     try { localStorage.setItem(key, JSON.stringify(rememberDrill(before, out, new Date().toISOString()))) } catch { /* ignore */ }
     setMsg(`${out.length} of ${emails.length} people checked.${emails.length > MAX ? ` One drill covers ${MAX} people. Put the next ones at the top of the box.` : ''}`)
     setBusy(null)
@@ -46,6 +47,7 @@ export function FireDrill({ backend, demo, envs, text, busy, setBusy, canConns }
       <div className="row"><button className="btn primary" disabled={!!busy || !envs.length || !emails.length} onClick={run}>Run fire drill</button>
         {busy?.startsWith('Fire drill') && <button className="btn" onClick={() => { stop.current = true }}>Stop</button>}
         {rows.length > 0 && !busy && <button className="btn" onClick={() => download('fire-drill.csv', toCsv(rows.map((r) => ({ Email: r.email, RunningFlows: r.error ? '' : r.flows.length, Agents: r.error ? '' : r.agents, Apps: r.error ? '' : r.apps, Connections: r.conns ?? '', Complete: !r.partial, Flows: r.flows.join('; '), Error: r.error ?? '' }))), 'text/csv')}>Download CSV</button>}</div>
+      {!busy && (!emails.length || !envs.length) && <p className="bm-note">{!emails.length ? 'Type the email addresses of the people to test in the box at the top first.' : 'The list of environments is not loaded yet, so the drill cannot start. Open the Ownership tab and look at the message there.'}</p>}
       <div aria-live="polite">{busy?.startsWith('Fire drill') && <p><span className="spin" /> {busy}</p>}
         {msg && <p className="bm-note">{msg}</p>}
         {msg && top && <p><b>Start with {top.name}:</b> {top.flows.length} running flow(s) depend on this one login. Move them, and the connections they use, to a service account.</p>}</div>

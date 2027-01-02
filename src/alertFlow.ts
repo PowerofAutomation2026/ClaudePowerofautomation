@@ -11,7 +11,9 @@ export interface AlertSettings {
   suppliers: string[]      // supplier web domains
   brands: string[]         // brand names to look for in news and social feeds
   extraFeeds: string[]     // more RSS feeds, each filtered by every brand
-  checkPeople: boolean     // needs a paid Have I Been Pwned key
+  checkPeople: boolean     // needs a paid Have I Been Pwned key, so it is ignored when keyless is on
+  keyless?: boolean        // no key anywhere: the breach list is read from the public address, and staff are not checked one by one
+  gangTracker?: boolean    // also read ransomware.live. Its terms allow company use only with its written approval, so it is off unless asked for
   notifyEmployee: boolean  // also email the affected person
   askToLock?: boolean      // send an approval; only "Approve" blocks sign-in and ends sessions
   checkLookalikes?: boolean // once a day: were websites registered that look like the company domain?
@@ -45,8 +47,10 @@ const WORDS = '(breach OR hacked OR leaked OR phishing OR scam OR "fake account"
 /** News and public Reddit search for one brand, as RSS. */
 export const brandFeeds = (b: string) => [
   `https://news.google.com/rss/search?q=${encodeURIComponent(`"${b}" ${WORDS}`)}`,
-  `https://www.reddit.com/search.rss?sort=new&q=${encodeURIComponent(`"${b}" ${WORDS}`)}`,
 ]
+/** The public list of all breaches at Have I Been Pwned. It needs no key, but it wants to know the name of the caller. */
+export const BREACH_LIST = 'https://haveibeenpwned.com/api/v3/breaches'
+export const NO_STAFF_CHECK = 'Staff email addresses were NOT checked one by one (not part of the free setup). Check important people by hand in Blast Map'
 
 export const splitList = (s: string) => [...new Set(s.split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean))]
 export const cleanDomain = (s: string) => s.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^.*@/, '').replace(/^www\./, '').replace(/[/?#:].*$/, '')
@@ -160,11 +164,12 @@ export function flowDefinition(s: AlertSettings): A {
   // Text typed by the admin must stay text: a leading @ or an @{...} would otherwise be run as an expression.
   const lit = (x: string) => x.replace(/@\{/g, '@@{').replace(/^@(?!@)/, '@@')
   const fakes = s.checkLookalikes ? [...new Set(s.domains.flatMap((d) => lookalikes(d, [...s.domains, ...s.suppliers, ...(s.ownSites ?? [])], Math.max(10, Math.floor(60 / s.domains.length)))))].slice(0, 120).map((name) => ({ name, rdap: rdapUrl(name), word: s.domains.map((d) => d.split('.')[0]!).find((w) => name.includes(w)) ?? s.domains[0]!.split('.')[0]! })) : []
-  const gangWatch = s.checkDarkWeb ? [...[...s.domains, ...s.brands].map((x) => ({ text: lit(x.toLowerCase()), about: 'YOUR COMPANY' })), ...s.suppliers.map((x) => ({ text: x, about: 'supplier' }))] : []
+  const keyless = !!s.keyless, checkPeople = s.checkPeople && !keyless, askToLock = !!s.askToLock && !keyless, gangs = !!s.checkDarkWeb && !!s.gangTracker
+  const gangWatch = gangs ? [...[...s.domains, ...s.brands].map((x) => ({ text: lit(x.toLowerCase()), about: 'YOUR COMPANY' })), ...s.suppliers.map((x) => ({ text: x, about: 'supplier' }))] : []
   const accountWatch = s.searchApi ? s.brands.filter((b) => brandWord(b).length >= 3).flatMap((b) => SOCIAL.map((n) => ({ network: n.name, word: brandWord(b), q: lit(socialQuery(b, n.host)) }))) : []
   const settings = {
-    alertTo: s.askToLock ? s.alertTo.map((x) => x.toLowerCase()) : s.alertTo, companyDomains: s.domains, supplierDomains: s.suppliers, lookalikes: fakes, gangWatch, accountWatch, brandWatch: brandWatch.map((b) => ({ brand: lit(b.brand), url: lit(b.url) })),
-    checkPeople: s.checkPeople, notifyEmployee: s.notifyEmployee, secondsBetweenChecks: Math.ceil(60 / s.perMinute) + 1, hoursToLookBack: 6, appUrl: lit(s.appUrl),
+    alertTo: askToLock ? s.alertTo.map((x) => x.toLowerCase()) : s.alertTo, companyDomains: s.domains, supplierDomains: s.suppliers, lookalikes: fakes, gangWatch, accountWatch, brandWatch: brandWatch.map((b) => ({ brand: lit(b.brand), url: lit(b.url) })),
+    checkPeople, notifyEmployee: checkPeople && s.notifyEmployee, secondsBetweenChecks: Math.ceil(60 / s.perMinute) + 1, hoursToLookBack: 6, appUrl: lit(s.appUrl),
   }
   const mine = (key: string) => `@contains(${S(key)}, toLower(coalesce(item()?['Domain'], '')))`
 
@@ -261,13 +266,17 @@ export function flowDefinition(s: AlertSettings): A {
   })
 
   const watch: A = {
-    All_breaches: call('hibp', 'AllBreaches', {}),
+    All_breaches: keyless ? { type: 'Http', runAfter: {}, inputs: { method: 'GET', uri: BREACH_LIST, headers: { 'User-Agent': 'blast-map-breach-watch' } } } : call('hibp', 'AllBreaches', {}),
     New_breaches: filter(`@body('All_breaches')`, `@and(${inWindow(`item()?['AddedDate']`)})`, ok('All_breaches')),
     Own_sites: filter(`@body('New_breaches')`, mine('companyDomains'), ok('New_breaches')),
     Supplier_sites: filter(`@body('New_breaches')`, mine('supplierDomains'), ok('Own_sites')),
-    Check_staff: when({ and: [{ equals: [`@${S('checkPeople')}`, true] }, { greater: [`@${COUNT(`body('New_breaches')`)}`, 0] }] }, s.domainApi ? wholeDomain : people, null, ok('Supplier_sites')),
+    // Without a key nobody can be looked up by address, so the whole step is left out and the report says so.
+    ...(keyless ? {} : { Check_staff: when({ and: [{ equals: [`@${S('checkPeople')}`, true] }, { greater: [`@${COUNT(`body('New_breaches')`)}`, 0] }] }, s.domainApi ? wholeDomain : people, null, ok('Supplier_sites')) }),
     // The other checks go on when the breach service fails, so the failure must be reported here or the run would look clean.
-    Breach_list_read: when({ not: { equals: [`@actions('All_breaches')?['status']`, 'Succeeded'] } }, { Breach_list_failed: append('Problems', { Problem: 'The list of breaches could not be read, so staff, your domain and suppliers were NOT checked. Look at the Have I Been Pwned connection and key' }) }, null, { Check_staff: ['Succeeded', 'Skipped'] }),
+    Breach_list_read: keyless
+      // The field proves that the answer is the list and not an error page.
+      ? when({ or: [{ not: { equals: [`@actions('All_breaches')?['status']`, 'Succeeded'] } }, { not: { contains: [`@string(body('All_breaches'))`, '"AddedDate"'] } }] }, { Breach_list_failed: append('Problems', { Problem: 'The public list of breaches (Have I Been Pwned) could not be read, so your own sites and suppliers were NOT checked' }) }, null, { Supplier_sites: ['Succeeded', 'Skipped', 'Failed'], All_breaches: ['Succeeded', 'Failed', 'TimedOut'] })
+      : when({ not: { equals: [`@actions('All_breaches')?['status']`, 'Succeeded'] } }, { Breach_list_failed: append('Problems', { Problem: 'The list of breaches could not be read, so staff, your domain and suppliers were NOT checked. Look at the Have I Been Pwned connection and key' }) }, null, { Check_staff: ['Succeeded', 'Skipped'] }),
     Each_feed: each(`@${S('brandWatch')}`, {
       Read_feed: call('rss', 'ListFeedItems', { feedUrl: `@items('Each_feed')?['url']` }),
       // One chain, not a success and a failure branch: a skipped branch after a failed step would mark the whole run as failed.
@@ -288,6 +297,8 @@ export function flowDefinition(s: AlertSettings): A {
           Each_victim: each(`@body('Victims')`, { Add_victim: append('DarkWeb', { About: `@{items('Each_watched')?['about']}`, What: `Ransomware gang "@{items('Each_victim')?['group']}" lists "@{items('Each_victim')?['victim']}"`, Date: `@{items('Each_victim')?['discovered']}` }) }, ok('Victims')),
         }),
       }, { Tracker_failed: append('FeedProblems', { Problem: 'Ransomware leak-site tracker' }) }, done('Ask_gang_tracker')),
+    } : {}),
+    ...(s.checkDarkWeb ? {
       Malware_logs_once_a_day: when({ less: [`@int(formatDateTime(utcNow(), 'HH'))`, 6] }, {
         Each_log_domain: each(`@${S('companyDomains')}`, {
           Ask_malware_logs: get(`https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain?domain=@{items('Each_log_domain')}`),
@@ -297,7 +308,7 @@ export function flowDefinition(s: AlertSettings): A {
             }, null),
           }, { Logs_failed: append('FeedProblems', { Problem: 'Malware-log statistics' }) }, done('Ask_malware_logs')),
         }),
-      }, null, ok('Tracker_answered')),
+      }, null, gangs ? ok('Tracker_answered') : ok(fakes.length ? 'Fake_sites_once_a_day' : 'Each_feed')),
     } : {}),
     ...(accountWatch.length ? {
       Accounts_once_a_day: when({ less: [`@int(formatDateTime(utcNow(), 'HH'))`, 6] }, {
@@ -308,7 +319,7 @@ export function flowDefinition(s: AlertSettings): A {
             Each_account: each(`@body('Account_hits')`, { Add_account: append('Accounts', { Network: `@{items('Each_account_search')?['network']}`, Title: `@{items('Each_account')?['title']}`, Link: `@{items('Each_account')?['url']}` }) }, ok('Account_hits')),
           }, { Search_failed: append('FeedProblems', { Problem: `Account search on @{items('Each_account_search')?['network']}` }) }, done('Search_accounts')),
         }),
-      }, null, ok(gangWatch.length ? 'Malware_logs_once_a_day' : fakes.length ? 'Fake_sites_once_a_day' : 'Each_feed')),
+      }, null, ok(s.checkDarkWeb ? 'Malware_logs_once_a_day' : fakes.length ? 'Fake_sites_once_a_day' : 'Each_feed')),
     } : {}),
   }
 
@@ -325,7 +336,7 @@ export function flowDefinition(s: AlertSettings): A {
     Account_table: table(`@${v('Accounts')}`, [['Network', `@item()?['Network']`], ['Title', `@item()?['Title']`], ['Link', `@item()?['Link']`]], ok('Dark_table')),
     Problem_table: table(`@union(${v('Problems')}, ${v('FeedProblems')})`, [['Not checked', `@item()?['Problem']`]], ok('Account_table')),
     Email_alert: sendMail(`@{join(${S('alertTo')}, ';')}`,
-      `Breach watch: @{${COUNT(v('DarkWeb'))}} dark web, @{${COUNT(v('People'))}} people, @{${COUNT(`coalesce(body('Own_sites'), createArray())`)}} own site, @{${COUNT(`coalesce(body('Supplier_sites'), createArray())`)}} supplier, @{${COUNT(v('Mentions'))}} brand mentions, @{${COUNT(v('FakeSites'))}} lookalike websites, @{${COUNT(v('Accounts'))}} accounts`,
+      `Breach watch: @{${COUNT(v('DarkWeb'))}} dark web, ${keyless ? 'staff emails not checked' : `@{${COUNT(v('People'))}} people`}, @{${COUNT(`coalesce(body('Own_sites'), createArray())`)}} own site, @{${COUNT(`coalesce(body('Supplier_sites'), createArray())`)}} supplier, @{${COUNT(v('Mentions'))}} brand mentions, @{${COUNT(v('FakeSites'))}} lookalike websites, @{${COUNT(v('Accounts'))}} accounts`,
       [`<p>New findings between @{outputs('Window_start')} and @{outputs('Window_end')} (UTC).</p>`,
         section('Found on the dark web (trackers can mix up companies with similar names, so check first)', COUNT(v('DarkWeb')), 'Dark_table'),
         section('Your own site is in a new breach', COUNT(`coalesce(body('Own_sites'), createArray())`), 'Own_table'),
@@ -336,9 +347,11 @@ export function flowDefinition(s: AlertSettings): A {
         section('Websites that look like yours (registered does not mean fake, and do not open them on a work computer)', COUNT(v('FakeSites')), 'Fake_table'),
         section('New social media pages that use your name (can be your own)', COUNT(v('Accounts')), 'Account_table'),
         section('Could not be checked', `add(${COUNT(v('Problems'))}, ${COUNT(v('FeedProblems'))})`, 'Problem_table'),
-        `<p>Next: open Blast Map, see what runs on each login, then contain it. No finding does not prove there was no breach.</p>`].join(''), ok('Problem_table')),
+        ...(keyless ? [`<p><b>Not checked:</b> ${NO_STAFF_CHECK}.</p>`] : []),
+        `<p>Next: open Blast Map, see what runs on each login, then contain it. No finding does not prove there was no breach.</p>`,
+        `<p style="color:#666;font-size:12px">Sources: breach list from Have I Been Pwned (haveibeenpwned.com, CC BY 4.0), malware-log counts from Hudson Rock, website names from Google Public DNS and the domain registries, news from Google News.</p>`].join(''), ok('Problem_table')),
     Each_teams_user: each(`@${S('alertTo')}`, {
-      Teams_alert: call('teams', 'PostMessageToConversation', { poster: 'Flow bot', location: 'Chat with Flow bot', 'body/recipient': `@items('Each_teams_user')`, 'body/messageBody': `<p><b>Breach watch</b>: @{${COUNT(v('DarkWeb'))}} dark web, @{${COUNT(v('People'))}} people, @{${COUNT(`coalesce(body('Own_sites'), createArray())`)}} own site, @{${COUNT(`coalesce(body('Supplier_sites'), createArray())`)}} supplier, @{${COUNT(v('Mentions'))}} brand mentions, @{${COUNT(v('FakeSites'))}} lookalike websites. Details are in your email.</p>` }),
+      Teams_alert: call('teams', 'PostMessageToConversation', { poster: 'Flow bot', location: 'Chat with Flow bot', 'body/recipient': `@items('Each_teams_user')`, 'body/messageBody': `<p><b>Breach watch</b>: @{${COUNT(v('DarkWeb'))}} dark web, ${keyless ? 'staff emails not checked' : `@{${COUNT(v('People'))}} people`}, @{${COUNT(`coalesce(body('Own_sites'), createArray())`)}} own site, @{${COUNT(`coalesce(body('Supplier_sites'), createArray())`)}} supplier, @{${COUNT(v('Mentions'))}} brand mentions, @{${COUNT(v('FakeSites'))}} lookalike websites. Details are in your email.</p>` }),
     }, { Email_alert: ['Succeeded', 'Failed', 'TimedOut'] }),
     Tell_employees: when({ equals: [`@${S('notifyEmployee')}`, true] }, {
       Each_employee: each(`@${v('People')}`, {
@@ -346,7 +359,7 @@ export function flowDefinition(s: AlertSettings): A {
           `<p>Your work address appears in this breach: <b>@{replace(replace(items('Each_employee')?['Breach'], '&', '&amp;'), '<', '&lt;')}</b>.</p><p>If you used the same password anywhere else, change it. Go to your account page the way you normally do. This message has no links on purpose.</p><p>Questions? Contact your IT team directly.</p>`, {}, 'Normal'),
       }),
     }, null, ok('Email_alert')),
-    ...(s.askToLock ? {
+    ...(askToLock ? {
       // People who get the alerts are left out, so nobody can lock out the whole security team with one click.
       People_to_ask: filter(`@${v('People')}`, `@and(equals(item()?['Urgent'], true), not(contains(${S('alertTo')}, toLower(item()?['Person']))))`, ok('Email_alert')),
       Each_lock: { ...each(`@body('People_to_ask')`, {
@@ -384,7 +397,7 @@ export function flowDefinition(s: AlertSettings): A {
     Site_lines: pick(`@${v('FakeSites')}`, `- Website (do not open) @{replace(item()?['Site'], '.', '[.]')}: registered @{item()?['Registered']}. @{item()?['Sign']}`, ok('Dark_lines')),
     Account_lines: pick(`@${v('Accounts')}`, `- @{item()?['Network']}: @{item()?['Link']}`, ok('Site_lines')),
     Mention_lines: pick(`@${v('Mentions')}`, `- Mention of @{item()?['Brand']}: @{item()?['Title']}`, ok('Account_lines')),
-    Saved_problems: compose(`@union(${v('Problems')}, ${v('FeedProblems')}, ${v('CloudProblems')}, if(equals(actions('Cloud_news')?['status'], 'Succeeded'), createArray(), createArray(json('{"Problem":"Azure, AWS and AI news (stopped with an error)"}'))))`, ok('Mention_lines')),
+    Saved_problems: compose(`@union(${keyless ? `createArray(json('${JSON.stringify({ Problem: NO_STAFF_CHECK })}')), ` : ''}${v('Problems')}, ${v('FeedProblems')}, ${v('CloudProblems')}, if(equals(actions('Cloud_news')?['status'], 'Succeeded'), createArray(), createArray(json('{"Problem":"Azure, AWS and AI news (stopped with an error)"}'))))`, ok('Mention_lines')),
     Problem_lines: pick(`@outputs('Saved_problems')`, `- @{item()?['Problem']}`, ok('Saved_problems')),
     Rows: compose([
       { Kind: 'leaks', Count: `@${total(v('People'), sites('Own_sites'), sites('Supplier_sites'))}`, Title: `@{${total(v('People'), sites('Own_sites'), sites('Supplier_sites'))}} new leak finding(s)`, Detail: `@{concat(${lines('Own_lines')}, ${NL}, ${lines('People_lines')}, ${NL}, ${lines('Supplier_lines')})}` },

@@ -12,7 +12,13 @@ import { test } from 'node:test'
 import { agentLabel, atRisk, changedSince, isClassic, judge, startsQuarantined, lockGate, parseLeaks, leaksToText } from '../src/blast'
 import { readFileSync } from 'node:fs'
 import { advice, buildDash, safeLink } from '../src/results'
-import { ANSWER_ID, answerDefinition, answerFiles, checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
+import { ANSWER_ID, answerDefinition, answerFiles, brandFeeds, checkSettings, cleanDomain, flowDefinition, solutionFiles, zip } from '../src/alertFlow'
+import { FREE_MAX, NotChecked, planFree, readFreeBreaches, readFreeDns, readFreeDomain, statsText, waitText } from '../src/free'
+import { demoBackend } from '../src/services/demo'
+import { NEEDS } from '../src/BlastMap'
+import { ALIASES, customName, matchSupplier, readBreachList, shockHtml, siteLabel, supplierShock } from '../src/supplier'
+import type { ListedBreach } from '../src/supplier'
+import { CARD_REPORT, CARD_STEPS, buildRehearsal, cardCritical, cardHtml, cleanPhone, rehearsalGaps, rehearsalHtml, rehearsalScore } from '../src/rehearsal'
 import type { AlertSettings } from '../src/alertFlow'
 import { evidenceHtml, groupIps, parseSignIns } from '../src/evidence'
 
@@ -171,7 +177,7 @@ test('lookalike websites: valid, unique, without our own, and an unclear answer 
 })
 
 // ---------- the flow, run step by step with pretend answers ----------
-const FULL: AlertSettings = { alertTo: ['Boss@x.com'], domains: ['contoso.com'], suppliers: ['payroll.example'], brands: ['Contoso'], extraFeeds: [], checkPeople: true, notifyEmployee: false, askToLock: true, checkLookalikes: true, checkDarkWeb: true, perMinute: 60, appUrl: 'https://apps.powerapps.com/play/e/x', domainApi: 'shared_new-5fpwned', searchApi: 'shared_new-5fbrand' }
+const FULL: AlertSettings = { alertTo: ['Boss@x.com'], domains: ['contoso.com'], suppliers: ['payroll.example'], brands: ['Contoso'], extraFeeds: [], checkPeople: true, notifyEmployee: false, askToLock: true, checkLookalikes: true, checkDarkWeb: true, gangTracker: true, perMinute: 60, appUrl: 'https://apps.powerapps.com/play/e/x', domainApi: 'shared_new-5fpwned', searchApi: 'shared_new-5fbrand' }
 const NOW = '2026-12-30T00:10:05Z', b64 = (x: any) => ({ '$content-type': 'application/rdap+json', $content: Buffer.from(typeof x === 'string' ? x : JSON.stringify(x)).toString('base64') })
 const breach = (Name: string, AddedDate: string, o: any = {}) => ({ Name, Title: `${Name} title`, Domain: 'shop.example', AddedDate, BreachDate: '2026-12-01', PwnCount: 5, DataClasses: ['Email addresses', 'Passwords'], IsStealerLog: false, ...o })
 const world = (over: Record<string, Answer | ((p: any) => Answer)> = {}) => (op: string, p: any): Answer => {
@@ -188,6 +194,7 @@ const world = (over: Record<string, Answer | ((p: any) => Answer)> = {}) => (op:
   if (op === 'StartAndWaitForAnApproval') return { body: { outcome: 'Approve' } }
   if (['SendEmailV2', 'PostMessageToConversation', 'UpdateUser', 'RefreshTokens'].includes(op)) return { body: {} }
   if (op === 'GET') {
+    if (p.includes('haveibeenpwned.com/api/v3/breaches')) return { body: [breach('Shop', '2026-12-29T20:00:00Z', { Domain: 'payroll.example' }), breach('Old', '2026-12-01T00:00:00Z')] }
     if (p.includes('cisagov')) return { body: JSON.stringify({ vulnerabilities: [kev('CVE-2026-2', 'N-able', 'N-central', '2026-12-20'), kev('CVE-2026-1', 'Microsoft', 'Azure APIM', '2026-12-04'), kev('CVE-2026-3', 'BerriAI', 'LiteLLM', '2026-11-18'), kev('CVE-2020-9', 'Microsoft', 'Azure Old', '2022-01-01')] }) }
     if (p.includes('nvd.nist.gov')) return { body: { vulnerabilities: p.includes('=Azure') ? [nvd('CVE-2026-1', 9.8), nvd('CVE-2026-7', 5), { cve: { id: 'CVE-2026-66', descriptions: [{ value: 'In the Linux kernel, x' }] } }, { cve: { id: 'CVE-2026-8', descriptions: [], metrics: {} } }] : [] } }
     if (p.includes('dns.google')) return { body: p.includes('name=contoso.net&') || p.includes('name=contoso.org&') ? { Status: 0, Answer: [{ type: 2 }] } : { Status: 3 } }
@@ -319,4 +326,118 @@ test('dashboard: flow rows become people, holes and news, and trouble stays visi
   assert.ok(!bad.r.failed); assert.deepEqual(bad.r.errors, []); assert.ok(bad.d.unchecked.some((x) => /CISA/.test(x)) && bad.d.unchecked.some((x) => /NVD/.test(x)) && bad.d.unchecked.some((x) => /AWS news/.test(x))); assert.equal(bad.d.topics[0]!.updated, null)
   const none = buildDash([]); assert.ok(none.old && none.lastCheck === null)
   assert.equal(safeLink('http://a.b'), ''); assert.match(advice('S3 bucket open'), /public access/); assert.match(advice('LiteLLM code execution'), /AI tool/)
+})
+
+// ---------- v1.20: no key anywhere ----------
+const FREE: AlertSettings = { keyless: true, alertTo: ['boss@x.com'], domains: ['contoso.com'], suppliers: ['payroll.example'], brands: ['Contoso'], extraFeeds: [], checkPeople: true, notifyEmployee: true, askToLock: true, checkLookalikes: true, checkDarkWeb: true, perMinute: 10, appUrl: '', domainApi: 'shared_new-5fpwned', searchApi: undefined }
+const KEYED = /haveibeenpwnedip|hibp-api-key|shared_blastmapdomain|pwned-20domain|new-5fpwned|api\.search\.brave|ipapi\.is|X-Subscription-Token|api_key/i
+test('free breach check: only a clear answer counts, everything else is "not checked"', () => {
+  const ok = { checked: true, source: 'XposedOrNot', email: 'ann@x.com', found: 2, breaches: [{ name: 'Shop', date: '2026-01-02', exposed: ['Email addresses', 'Passwords'], password_risk: 'plaintext' }, { name: 'Forum', date: null, exposed: null }] }
+  const hits = readFreeBreaches('Ann@x.com', ok)
+  assert.deepEqual(hits.map((h) => [h.email, h.source, h.date]), [['ann@x.com', 'Shop', '2026-01-02'], ['ann@x.com', 'Forum', undefined]])
+  assert.notEqual(judge(hits[1]!).level, 'low', 'unknown kind of data is never "no password"')
+  assert.deepEqual(readFreeBreaches('bob@x.com', { checked: true, email: 'bob@x.com', found: 0, breaches: [] }), [])
+  for (const bad of [null, undefined, '', 'ok', [], {}, { checked: 'true', email: 'ann@x.com', found: 0, breaches: [] }, { checked: true, email: 'other@x.com', found: 0, breaches: [] }, { checked: true, email: 'ann@x.com', found: 0 }, { checked: true, email: 'ann@x.com', found: 1, breaches: [] }, { checked: true, email: 'ann@x.com', found: 1, breaches: [{}] }, { checked: false, reason: 'no_answer', message: 'x' }, { error: { code: 502 } }])
+    assert.throws(() => readFreeBreaches('ann@x.com', bad), NotChecked, JSON.stringify(bad))
+  try { readFreeBreaches('ann@x.com', { checked: false, reason: 'rate_limit', retry_after_seconds: 1800, message: 'limit' }); assert.fail() } catch (e) { assert.ok(e instanceof NotChecked && e.rate && e.waitSeconds === 1800); assert.equal(waitText(1800), 'about 30 minutes') }
+  assert.deepEqual(planFree(3), { now: 3, later: 0 }); assert.deepEqual(planFree(FREE_MAX + 40), { now: FREE_MAX, later: 40 }); assert.ok(FREE_MAX <= 25, 'one run stays under the hourly limit of the free service')
+})
+test('free domain numbers and name lookup: counts are never a breach list, unclear is never "free"', () => {
+  const s = readFreeDomain('Contoso.com', { checked: true, domain: 'contoso.com', employees: 3, users: 5, third_parties: null, last_employee: '2026-11-30' })
+  assert.deepEqual(s, { domain: 'contoso.com', staff: 3, customers: 5, others: undefined, lastStaff: '2026-11-30', lastCustomer: undefined }); assert.match(statsText(s), /3 staff computer/); assert.doesNotMatch(statsText(s), /@|breach/i)
+  for (const bad of [null, {}, { checked: true, domain: 'contoso.com' }, { checked: true, domain: 'contoso.com', employees: '3' }, { checked: true, domain: 'contoso.com', employees: -1 }, { checked: true, domain: 'evil.com', employees: 0 }, { checked: false }]) assert.throws(() => readFreeDomain('contoso.com', bad), NotChecked)
+  const dns = readFreeDns(['a.com', 'b.com', 'c.com', 'd.com'], { checked: true, results: [{ name: 'a.com', ns: { Status: 0, Answer: [{ type: 2, data: 'ns.' }] }, mx: { Status: 0, Answer: [{ type: 15, data: '10 mx.a.com.' }] } }, { name: 'b.com', ns: { Status: 3, Answer: [] }, mx: null }, { name: 'c.com', ns: null, mx: null }] })
+  assert.deepEqual(dns.map((x) => [x.name, x.state, x.mail]), [['a.com', 'taken', true], ['b.com', 'free', false], ['c.com', 'unknown', false], ['d.com', 'unknown', false]])
+  assert.ok(readFreeDns(['a.com'], { checked: false }).every((x) => x.state === 'unknown')); assert.ok(readFreeDns(['a.com'], 'oops').every((x) => x.state === 'unknown'))
+})
+test('no key by default: the app, the connector and the flow ask for none', () => {
+  const can = demoBackend.blastFeatures!()
+  assert.deepEqual([can.breach, can.domain, can.ip, can.search], [false, false, false, false], 'extras with a key of their own are off in a fresh setup'); assert.ok(can.freeBreach && can.freeStats && can.dns)
+  const needs = Object.values(NEEDS).join('\n')
+  assert.doesNotMatch(needs.replaceAll('needs no key and costs nothing', ''), /\bkey\b|Have I Been Pwned|-DomainSearch|-IpCheck|-AccountSearch|Brave|ipapi/i, 'no help text sends the person to a paid key'); assert.match(needs, /needs no key and costs nothing/)
+  assert.deepEqual(Object.keys(NEEDS).filter((k) => ['breach', 'domain', 'ip', 'search'].includes(k)), [], 'extras are not offered as missing parts')
+  for (const f of ['src/BrandGuard.tsx', 'src/TraceMap.tsx', 'src/FireDrill.tsx']) assert.doesNotMatch(readFileSync(f, 'utf8'), /-AccountSearch|-IpCheck|-DomainSearch|API key/, f)
+  const sw = JSON.parse(readFileSync('connector/free-checks.swagger.json', 'utf8')), pr = JSON.parse(readFileSync('connector/free-checks.properties.json', 'utf8'))
+  assert.deepEqual([sw.security, sw.securityDefinitions, pr.properties.connectionParameters], [[], {}, {}]); assert.deepEqual(Object.values<any>(sw.paths).flatMap((x) => Object.keys(x)), ['get', 'get', 'get', 'get'])
+  const files = solutionFiles(FREE), flow = Object.entries(files).find(([k]) => k.startsWith('Workflows/'))![1], refs = Object.keys(JSON.parse(flow).properties.connectionReferences)
+  assert.doesNotMatch(Object.values(files).join('\n'), KEYED, 'no keyed connector anywhere in the solution'); assert.deepEqual(refs.sort(), ['shared_office365', 'shared_rss', 'shared_teams'])
+  assert.doesNotMatch(flow, /ransomware\.live|reddit\.com|xposedornot|Check_person|AllBreachesAccount|SearchUserV2|StartAndWaitForAnApproval/, 'sources whose terms do not fit, and the per-person check, are left out')
+  assert.ok(brandFeeds('Contoso').every((u) => u.startsWith('https://news.google.com/')))
+  assert.match(readFileSync('scripts/build-alert-flow.mjs', 'utf8'), /keyless: !keyed/)
+  const ps = readFileSync('scripts/Deploy-OwnershipCommandCenter.ps1', 'utf8'), rows = ps.split(/\r?\n/)
+  assert.ok(ps.includes('\r\n') && !/[^\x00-\x7f]/.test(ps), 'the script stays CRLF and plain ASCII for Windows PowerShell 5.1')
+  const keyedRows = rows.filter((l) => /^\s*@\{ Label = /.test(l) && /haveibeenpwned|pwned\*domain|brand\*web|ip\*address/.test(l)); assert.equal(keyedRows.length, 4); assert.ok(keyedRows.every((l) => /Keyed = \$true/.test(l) && /Optional = \(-not \$/.test(l)), 'a connection with a key is never waited for unless its switch is used')
+  assert.match(ps, /\$wanted = @\(@\('occ_office365','shared_office365'\), @\('occ_teams','shared_teams'\)\)\r?\n\s*if \(\$keyed\) \{\r?\n\s*\$wanted \+= ,@\('occ_haveibeenpwned'/, 'the flow gets the keyed connection only with -WithKeys')
+  assert.match(ps, /if \(-not \$NoFreeCheck\) \{ \$extra \+= @\{ Name = 'Blast Map Free Checks'/); assert.match(ps, /AcpDlpPolicyEvaluation/); assert.match(ps, /Apply changes/)
+  for (const f of ['START-HERE.md', 'SECURITY.md']) assert.doesNotMatch(readFileSync(f, 'utf8').split('## Optional extras')[0]!, /you (also )?need your own|API key is required/i, f)
+  assert.match(readFileSync('LICENSE', 'utf8'), /^MIT License\n\nCopyright \(c\) 2027 PowerofAutomation2026/); assert.equal(JSON.parse(readFileSync('package.json', 'utf8')).license, 'MIT')
+  assert.doesNotMatch(['README.md', 'START-HERE.md', 'SECURITY.md', 'THIRD-PARTY.md'].map((f) => readFileSync(f, 'utf8')).join(), /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, 'no real environment or tenant id in the docs')
+})
+test('flow run without a key: works, says that staff were not checked, and a broken breach list is never clean', () => {
+  const site = 'https://contoso.sharepoint.com/sites/Sec', saved = (r: ReturnType<typeof simulate>) => ops(r, 'HttpRequest').filter((x) => x['parameters/body']).map((x) => JSON.parse(x['parameters/body'])).filter((x) => x.Kind)
+  const r = simulate(flowDefinition({ ...FREE, resultsSite: site }), NOW, world({ HttpRequest: { body: { Id: 1 } } }))
+  assert.deepEqual(r.errors, []); assert.ok(!r.failed); assert.deepEqual(r.vars.People, [])
+  assert.equal(r.sent.filter((x) => ['AllBreaches', 'AllBreachesAccount', 'SearchUserV2', 'ListMyDomains', 'SearchWeb', 'UpdateUser'].includes(x.op) || String(x.params).includes('ransomware.live')).length, 0)
+  assert.ok(r.sent.some((x) => x.op === 'GET' && x.params === 'https://haveibeenpwned.com/api/v3/breaches'))
+  const mail = ops(r, 'SendEmailV2')[0]; assert.match(mail['emailMessage/Subject'], /staff emails not checked/); assert.doesNotMatch(mail['emailMessage/Subject'], /\d+ people/)
+  assert.match(mail['emailMessage/Body'], /Staff email addresses were NOT checked/); assert.match(mail['emailMessage/Body'], /payroll\.example/); assert.match(mail['emailMessage/Body'], /Have I Been Pwned \(haveibeenpwned\.com, CC BY 4\.0\)/)
+  const rows = saved(r), d = buildDash(rows.map((x) => ({ kind: x.Kind, title: x.Title, detail: x.Detail, created: NOW })), Date.parse(NOW) + 36e5)
+  assert.ok(!rows.some((x) => x.Kind === 'leaksites')); assert.ok(d.unchecked.some((x) => /Staff email addresses were NOT checked/.test(x)), 'the dashboard shows it too'); assert.notEqual(rows.at(-1).Title, 'All checks finished')
+  assert.ok(d.sites.length > 0 && d.dark.length > 0 && d.fakes.length > 0 && d.services.length > 0 && d.gangs.length === 0 && d.topics[0]!.vulns.length > 0, 'the dashboard still has its parts')
+  for (const bad of [{ status: 401 }, { body: '<html>blocked</html>' }, { body: { message: 'moved' } }]) {
+    const x = simulate(flowDefinition(FREE), NOW, world({ 'haveibeenpwned.com': bad }))
+    assert.ok(x.vars.Problems.some((p: any) => /public list of breaches .* NOT checked/.test(p.Problem)), JSON.stringify(bad)); assert.match(ops(x, 'SendEmailV2')[0]['emailMessage/Body'], /NOT checked/)
+  }
+  const calm = simulate(flowDefinition(FREE), NOW, world({ 'haveibeenpwned.com': { body: [breach('Old', '2026-12-01T00:00:00Z')] }, 'dns.google': { body: { Status: 3 } }, hudsonrock: { body: { employees: 0, last_employee_compromised: null } } }))
+  assert.deepEqual(calm.errors, []); assert.equal(ops(calm, 'SendEmailV2').length, 0, 'no mail four times a day only to repeat what is not checked')
+})
+
+// ---------- v1.20: supplier shock, breach rehearsal, emergency card ----------
+const listed = (name: string, domain: string | undefined, o: Partial<ListedBreach> = {}): ListedBreach => ({ name, title: name, domain, breachDate: '2026-11-01', added: '2026-12-01', data: ['Passwords'], ...o })
+const conn = (connector: string, name = connector) => ({ id: connector, envId: 'e1', envName: 'Prod', connector, name, broken: false })
+test('supplier shock: only strict matches, and a name inside another name is never one', () => {
+  const yes: [string, string][] = [['dropbox', 'dropbox.com'], ['shared_dropbox', 'www.dropbox.com'], ['box', 'box.com'], ['twitter', 'x.com'], ['jira', 'atlassian.com'], ['samplecrm', 'samplecrm.example'], ['samplecrm', 'samplecrm.co.uk']]
+  for (const [c, d] of yes) assert.ok(matchSupplier(c, listed('X', d)), `${c} ~ ${d}`)
+  const no: [string, string | undefined][] = [['box', 'dropbox.com'], ['dropbox', 'box.com'], ['teams', 'teams.com'], ['teams', 'teams.example'], ['planner', 'planner.com'], ['office365', 'office365.com'], ['sharepointonline', 'sharepointonline.com'], ['forms', 'forms.com'], ['sql', 'sql.com'],
+    ['dropbox', 'dropbox.evil.example'], ['dropbox', 'mydropbox.com'], ['dropbox', 'dropbox-login.com'], ['dropbox', 'dropboxx.com'], ['slack', 'slack.fan.example'], ['slack', 'slackers.com'], ['zoom', 'zoom.com'], ['mail', 'mail.com'], ['dropbox', undefined], ['new-5fdropbox-5f1a2b3c', 'dropbox.com'], ['samplecrm', 'mysamplecrm.example'], ['x', 'x.com']]
+  for (const [c, d] of no) assert.equal(matchSupplier(c, listed('X', d)), null, `${c} !~ ${d}`)
+  assert.deepEqual([siteLabel('shop.dropbox.co.uk'), siteLabel('a.b.example.com'), siteLabel('localhost')], ['dropbox', 'example', '']); assert.equal(customName('new-5fpayroll-20api-5f1a2b3c'), 'payroll api')
+  assert.ok(Object.entries(ALIASES).every(([k, v]) => /^[a-z0-9]+$/.test(k) && v.length > 0 && v.every((d) => /^[a-z0-9-]+\.[a-z]+$/.test(d))))
+  const r = supplierShock([listed('Dropbox', 'dropbox.com', { added: '2026-11-20' }), listed('Sample CRM', 'samplecrm.example', { added: '2026-12-20' }), listed('Teams forum', 'teams.example')], [
+    { email: 'ann@x.com', name: 'Ann', connections: [conn('dropbox', 'Ann files'), conn('dropbox', 'Ann files 2'), conn('teams'), conn('new-5fpayroll-20api-5f1a2b3c')], flows: ['Invoices'], partial: false },
+    { email: 'bob@x.com', name: 'Bob', connections: [conn('samplecrm'), conn('sharepointonline')], flows: [], partial: true }, { email: 'eve@x.com', name: 'eve@x.com', connections: null, flows: [], partial: true }])
+  assert.deepEqual(r.shocks.map((x) => [x.breach.name, x.connector, x.users.map((u) => `${u.name}:${u.connections.length}:${u.flows.length}`).join()]), [['Sample CRM', 'samplecrm', 'Bob:1:0'], ['Dropbox', 'dropbox', 'Ann:2:1']], 'newest first')
+  assert.deepEqual([r.custom, r.unread, r.partial], [['payroll api'], ['eve@x.com'], ['bob@x.com']], 'what could not be read or matched is named')
+  const evil = supplierShock([listed('Evil', 'dropbox.com', { title: '<img src=x onerror=alert(1)>', data: ['<b>x</b>'] })], [{ email: 'a@x.com', name: '<script>alert(2)</script>', connections: [conn('dropbox', '"><svg onload=1>')], flows: ['<i>f</i>'], partial: false }])
+  const html = shockHtml(evil, true, NOW); assert.doesNotMatch(html, /<script|<img|<svg|<i>|<b>x/); assert.match(html, /DEMO DATA/); assert.match(html, /Possible match, not proof/); assert.match(html, /CC BY 4\.0/); assert.match(html, /cannot see|is not known to this tool/)
+  assert.match(shockHtml(supplierShock([listed('A', 'a.example')], []), false, NOW), /does not prove that no supplier was breached/)
+})
+test('supplier shock: the list is read strictly, and the demo shows one match only', async () => {
+  const ok = { checked: true, total: 900, breaches: [{ name: 'Shop', title: 'Shop', domain: 'Shop.Example', breach_date: '2026-11-01', added: '2026-12-01', data: ['Passwords', 5], malware_log: false }, { name: 'NoSite', domain: null, added: '2026-12-02' }] }
+  assert.deepEqual(readBreachList(ok).map((b) => [b.name, b.domain, b.breachDate, b.data.length]), [['Shop', 'shop.example', '2026-11-01', 1], ['NoSite', undefined, undefined, 0]])
+  for (const bad of [null, '', [], {}, { checked: true, breaches: [] }, { checked: true, total: 0, breaches: [] }, { checked: true, total: 5, breaches: [{ name: 'x' }] }, { checked: true, total: 5, breaches: [{ added: '2026-12-01' }] }, { checked: true, total: 5 }, { checked: false, reason: 'no_answer' }, '<html>']) assert.throws(() => readBreachList(bad), NotChecked, JSON.stringify(bad))
+  const envs = await demoBackend.listEnvironments(), alex = await demoBackend.resolveUser('alex.morgan@contoso.com')
+  const c = await demoBackend.listConnections!(alex, envs, () => {}), r = supplierShock(await demoBackend.recentBreaches!(), [{ email: alex.email, name: alex.name, connections: c.connections, flows: ['f'], partial: false }])
+  assert.deepEqual(r.shocks.map((x) => x.breach.name), ['SampleCRM'], '"Teams fan forum" and "My Sample CRM blog" are other companies'); assert.deepEqual(r.custom, ['payroll api'])
+})
+test('breach rehearsal: five steps with the real items, a fixed right answer, and a page marked REHEARSAL', () => {
+  const who = { id: '1', name: 'Ann <b>Lee</b>', email: 'ann@x.com' }, A: any = { key: 'flow:e1:7', id: '7', kind: 'flow', name: 'Other', envId: 'e1', envName: 'Prod', ownerId: '1', ownerName: 'Ann', ownerEmail: 'ann@x.com', state: 'Started' }, flowA = { ...A, key: 'flow:e1:9', name: '<img src=x onerror=1> Invoices' }
+  const r = buildRehearsal(who, [flowA, { ...A, key: 'flow:e1:8', state: 'Stopped' }, { ...A, key: 'agent:e1:1', kind: 'agent', name: 'Helper' }], [conn('sql'), conn('teams')], false)
+  assert.deepEqual(r.steps.map((s) => s.title), ['First alert', 'Unknown sign-in', 'A changed flow', 'A supplier calls', 'Back to work']); assert.deepEqual(r.steps.map((s) => s.right), [1, 0, 2, 1, 1])
+  assert.ok(r.steps.every((s) => s.options.length === 3 && s.why.length > 40)); assert.match(r.steps[0]!.options[1]!, /1 running flow and 1 AI agent/); assert.match(r.steps[2]!.story, /Invoices/); assert.match(r.steps[4]!.options[1]!, /\(2\)/)
+  const all = r.steps.map((s) => s.right); assert.equal(rehearsalScore(r, all), 5); assert.equal(rehearsalScore(r, [1, 2, 2]), 2); assert.equal(rehearsalScore(r, []), 0)
+  assert.deepEqual(rehearsalGaps(r, all).length, 1, 'a running flow on one login stays a gap even with a full score'); assert.equal(rehearsalGaps(r, []).length, 6)
+  const html = rehearsalHtml(r, [1, 2], false, NOW); assert.ok((html.match(/REHEARSAL/g) ?? []).length >= 3); assert.match(html, /Score: 1 of 5/); assert.match(html, /No decision/); assert.doesNotMatch(html, /<img|<b>Lee/); assert.doesNotMatch(html, /demo data/i)
+  const bare = buildRehearsal({ id: '2', name: 'Bob', email: 'bob@x.com' }, [], null, true); assert.match(bare.steps[2]!.story, /a flow of this person/); assert.ok(rehearsalGaps(bare, bare.steps.map((s) => s.right)).some((g) => /could not be read/.test(g))); assert.match(rehearsalHtml(bare, [], true, NOW), /demo data/)
+})
+test('emergency card: phone fields take no secrets, every name is escaped, no phone number is invented', () => {
+  assert.equal(cleanPhone('+47 (22) 12-34.56 x9'), '+47 (22) 12-34.56 x9'); assert.equal(cleanPhone('Pa$$w0rd!secret'), '0'); assert.equal(cleanPhone('1'.repeat(50)).length, 30)
+  const rows = [{ email: 'a@x.com', name: 'Ann', flows: ['F1', 'F2', 'F3', 'F4'], agents: 0, apps: 0, conns: 1, partial: false }, { email: 'e@x.com', name: 'Eve', flows: [], agents: 0, apps: 0, conns: null, partial: true, error: 'x' }, { email: 'b@x.com', name: 'Bob', flows: [], agents: 1, apps: 0, conns: 0, partial: false }]
+  assert.deepEqual(cardCritical(rows, { 'a@x.com': 'Cy' }), [{ name: 'Ann', flows: ['F1', 'F2', 'F3'], backup: 'Cy' }])
+  const html = cardHtml({ company: '<script>x</script>', contacts: [{ role: 'Who decides', name: '"><img src=x>', phone: '+1 555 0100' }, { role: 'Bank', name: '', phone: '' }], office: '<b>o</b>', critical: [{ name: '<i>Ann</i>', flows: ['<u>f</u>'], backup: '' }], demo: true, now: NOW })
+  assert.doesNotMatch(html, /<script|<img|<b>o|<i>|<u>/); assert.match(html, /DEMO DATA/); assert.match(html, /Never write a password/); assert.equal((html.match(/<li>/g) ?? []).length, CARD_STEPS.length + CARD_REPORT.length + 1)
+  assert.equal(CARD_STEPS.length, 6); assert.ok(CARD_REPORT.every((r) => /^https:\/\/www\.[a-z0-9.]+\.(gov|gov\.uk|gov\.au|gc\.ca|europa\.eu)(\/[a-z-\/]*)?$/.test(r.url)), 'official sites only')
+  assert.doesNotMatch(JSON.stringify([CARD_STEPS, CARD_REPORT]), /\d{3}[ -]\d{3,}|\+\d/, 'no phone number is printed that the person did not type')
+  assert.match(cardHtml({ company: '', contacts: [], office: '', critical: [], demo: false, now: NOW }), /Run the fire drill/)
+  const ui = readFileSync('src/Prepare.tsx', 'utf8') + readFileSync('README.md', 'utf8').split('## v1.20.0')[1]; assert.doesNotMatch(ui, /\b(first|only) (tool|app|product|of its kind)|never (been )?built|world.?s first|no other (tool|app|product)\b/i)
 })

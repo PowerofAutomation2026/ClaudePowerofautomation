@@ -57,7 +57,7 @@ export default function Dashboard({ backend, onOpenPerson }: { backend: Backend;
       <List title="Own and supplier sites" items={d.sites} empty="Nothing new." known={known} />
       <List title="Dark web" items={d.dark} empty="Nothing new on the trackers." known={known} note="Trackers can mix up companies with similar names, so check first." />
       <List title="Fake websites and social media" items={d.fakes} empty="Nothing new." known={known} note="Can be your own page. Do not open fakes on a work computer." />
-      <List title="Brand mentions" items={d.mentions} empty="Nothing new." known={known} note="From news and Reddit. Many are false alarms." />
+      <List title="Brand mentions" items={d.mentions} empty="Nothing new." known={known} note="From a public news search. Many are false alarms." />
     </div>
 
     <section className="card"><h2>Azure, AWS and AI: breaches and holes</h2><p className="bm-note">News for everybody, not findings about your company. {topic.updated ? `Updated ${time(topic.updated)}.` : 'No data saved yet.'}</p>
@@ -71,7 +71,8 @@ export default function Dashboard({ backend, onOpenPerson }: { backend: Backend;
     </section>
     <div className="ds-grid">
       <World title="Biggest newly listed breaches" items={d.services} note="Services added to Have I Been Pwned in the last 90 days. Did your staff use one of them?" />
-      <World title="Newest on ransomware leak sites" items={d.gangs} note="Companies that gangs claim to have attacked. Claims are not proof. The list does not say if they used Azure or AWS." />
+      {d.gangs.length > 0 && <World title="Newest on ransomware leak sites" items={d.gangs} note="Companies that gangs claim to have attacked. Claims are not proof. The list does not say if they used Azure or AWS. Source: ransomware.live." />}
     </div>
+    <p className="bm-note ds-src">Sources: breach list from <Out href="https://haveibeenpwned.com">Have I Been Pwned</Out> (CC BY 4.0). Holes used by attackers from the CISA KEV list (public domain, CC0). Scores and descriptions from the NVD: this product uses data from the NVD API but is not endorsed or certified by the NVD. Malware-log counts from Hudson Rock. News links from Google News. Each source can be wrong or late.</p>
   </div>
 }

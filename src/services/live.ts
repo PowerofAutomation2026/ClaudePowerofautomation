@@ -15,6 +15,8 @@
  */
 import { domainHits } from '../domain'
 import { readFacts } from '../trace'
+import { readFreeBreaches, readFreeDns, readFreeDomain } from '../free'
+import { readBreachList } from '../supplier'
 import { log } from '../oplog'
 import { getClient } from '@microsoft/power-apps/data'
 import { FINDING_KINDS, SNAPSHOT_KINDS } from '../results'
@@ -144,6 +146,11 @@ const OPS = {
   domainMalware: () => allOps().find((x) => x.norm === 'listdomainmalwarelogins') ?? null,
   breachCatalog: () => allOps().find((x) => x.norm === 'listbreachcatalog') ?? null,
   ipLookup: () => allOps().find((x) => x.norm === 'lookupaddress') ?? null,
+  /** Custom connector "Blast Map Free Checks" (connector/free-checks.*): no key. */
+  freeEmail: () => allOps().find((x) => x.norm === 'checkemailbreaches') ?? null,
+  freeDomain: () => allOps().find((x) => x.norm === 'getdomaininfostealers') ?? null,
+  freeDns: () => allOps().find((x) => x.norm === 'lookupdns') ?? null,
+  freeList: () => allOps().find((x) => x.norm === 'listrecentbreaches') ?? null,
   webSearch: () => allOps().find((x) => x.norm === 'searchweb') ?? null,
   /** Have I Been Pwned (Independent Publisher): breaches for one address. */
   breaches: () => allOps().find((x) => /pwned/i.test(x.ds) && x.norm === 'allbreachesaccount') ?? null,
@@ -167,7 +174,7 @@ const OPS = {
 } as const
 type OpKey = keyof typeof OPS
 const REQUIRED: OpKey[] = ['apps', 'appOwner', 'user']
-const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', breaches: 'Blast Map - breach check (Have I Been Pwned connector)', staff: 'Blast Map - load staff', connections: 'Blast Map - connections of a user', flowOff: 'Blast Map - pause flows (Power Automate for Admins connector)', flowOn: 'Blast Map - resume flows', flowGet: 'Blast Map - confirm a flow is paused', myDomains: 'Blast Map - whole-domain search', domainBreaches: 'Blast Map - whole-domain search', domainMalware: 'Blast Map - whole-domain malware logins', breachCatalog: 'Blast Map - whole-domain search', botBlock: 'Blast Map - quarantine an agent', botUnblock: 'Blast Map - release an agent', botStatus: 'Blast Map - confirm a quarantine', revoke: 'Blast Map - revoke sessions (Microsoft Entra ID connector)', account: 'Blast Map - block sign-in (Microsoft Entra ID connector)', bedrock: 'planned for later - Amazon Bedrock agents', syncUser: 'add new owner to an environment (membership, no roles)' }
+const NEEDS: Partial<Record<OpKey, string>> = { envs: 'environment list', flows: 'flow list', flowOwner: 'change flow owner', flowOwners: 'flow owners lookup (only if list has no creator)', dvList: 'agents fallback (legacy Dataverse read)', dvUpdate: 'agents fallback (legacy Dataverse write)', inventory: 'Copilot Studio agents - discovery (all environments)', mail: 'email reports / notifications (Office 365 Outlook connector, optional)', agentReassign: 'Copilot Studio agents - transfer', appGet: 'read an app back to verify its owner', breaches: 'Blast Map - breach check with your own Have I Been Pwned key (extra)', freeEmail: 'Blast Map - free breach check (Blast Map Free Checks connector, no key)', freeDomain: 'Blast Map - free malware-log count for a domain (no key)', freeList: 'Blast Map - supplier shock: public list of breached companies (Blast Map Free Checks connector, no key)', freeDns: 'Blast Map - lookalike websites (no key)', ipLookup: 'Blast Map - VPN check with your own key (extra)', webSearch: 'Blast Map - account search with your own key (extra)', staff: 'Blast Map - load staff', connections: 'Blast Map - connections of a user', flowOff: 'Blast Map - pause flows (Power Automate for Admins connector)', flowOn: 'Blast Map - resume flows', flowGet: 'Blast Map - confirm a flow is paused', myDomains: 'Blast Map - whole-domain search with your own key (extra)', domainBreaches: 'Blast Map - whole-domain search (extra)', domainMalware: 'Blast Map - whole-domain malware logins (extra)', breachCatalog: 'Blast Map - whole-domain search (extra)', botBlock: 'Blast Map - quarantine an agent', botUnblock: 'Blast Map - release an agent', botStatus: 'Blast Map - confirm a quarantine', revoke: 'Blast Map - revoke sessions (Microsoft Entra ID connector)', account: 'Blast Map - block sign-in (Microsoft Entra ID connector)', bedrock: 'planned for later - Amazon Bedrock agents', syncUser: 'add new owner to an environment (membership, no roles)' }
 
 const need = (k: OpKey): Op => {
   const o = OPS[k]()
@@ -1032,7 +1039,7 @@ export const liveBackend: Backend = {
   },
   blastFeatures() {
     const on = (k: OpKey) => !!OPS[k]()
-    return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), ip: on('ipLookup'), search: on('webSearch'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
+    return { breach: on('breaches'), domain: on('myDomains') && on('domainBreaches') && on('breachCatalog'), ip: on('ipLookup'), search: on('webSearch'), freeBreach: on('freeEmail'), freeStats: on('freeDomain'), dns: on('freeDns'), breachList: on('freeList'), staff: on('staff'), connections: on('connections'), pause: on('flowOff') && on('flowOn'), quarantine: on('botBlock') && on('botUnblock'), revoke: on('revoke'), account: on('account'), bedrock: on('bedrock') }
   },
 
   async whoAmI() {
@@ -1066,6 +1073,11 @@ export const liveBackend: Backend = {
     const hits = await liveBackend.checkBreaches!('account-exists@hibp-integration-tests.com')
     if (!hits.length) throw new Error('The breach service did not find its own test address, so a "clean" answer cannot be trusted. Check the Have I Been Pwned connection and its API key.')
   },
+
+  async freeBreaches(email) { return readFreeBreaches(email, await callRaw(need('freeEmail'), [], undefined, { email })) },
+  async freeDomainStats(domain) { return readFreeDomain(domain, await callRaw(need('freeDomain'), [], undefined, { domain })) },
+  async recentBreaches() { return readBreachList(await callRaw(need('freeList'))) },
+  async lookupSites(names) { return readFreeDns(names, await callRaw(need('freeDns'), [], undefined, { names: names.join(',') })) },
 
   async checkIp(ip) { return readFacts(ip, await callRaw(need('ipLookup'), [], undefined, { q: ip })) },
   async searchWeb(q) {

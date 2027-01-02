@@ -39,10 +39,11 @@ export function TraceMap({ backend, demo, all, mine, person, groups, picked, lea
     <h3>Trace map</h3>
     <div dangerouslySetInnerHTML={{ __html: mapSvg(pins, true) }} />
     <div className="bm-legend">{[...new Set(pins.map((p) => p.kind))].map((k) => <span key={k}><i style={{ background: COLORS[k][0], outline: k === 'lead' ? '2px solid #dfe3f5' : undefined }} />{COLORS[k][1]}</span>)}{pins.some((p) => !p.exact) && <span>Wide circle: only the country is known</span>}</div>
-    <div className="row" style={{ margin: '10px 0' }}>
-      <button className="btn primary" disabled={busy || !open.length || (!demo && !can)} onClick={() => void check()}>{busy ? 'Checking…' : open.length ? `Check ${Math.min(50, open.length)} for VPN` : 'All checked for VPN'}</button>
+    {can ? <><div className="row" style={{ margin: '10px 0' }}>
+      <button className="btn primary" disabled={busy || !open.length} onClick={() => void check()}>{busy ? 'Checking…' : open.length ? `Check ${Math.min(50, open.length)} for VPN` : 'All checked for VPN'}</button>
     </div>
-    <p className="bm-note">{!demo && !can ? 'The VPN check is off. Run the deploy script with -IpCheck to add it.' : 'Only the addresses are sent, to ipapi.is. No names.'}</p>
+    <p className="bm-note">Only the addresses are sent, to ipapi.is. No names.</p></>
+      : <p className="bm-note">The place on the map comes from your own sign-in log. To see who runs a network, use the "Network owner" link next to each address above.</p>}
     {error && <div className="banner bm-err" role="alert">{error}</div>}
     <div className="col">{list.slice(0, 50).map((x, i) => { const f = facts[x.ip]; return (
       <div key={x.ip} className="item bm-trace"><div><div className="name">{i + 1}. {x.ip} · {f?.place ?? x.rows[0]!.location}{x.lead && ' · possible slip'}</div>

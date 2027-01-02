@@ -204,3 +204,17 @@ tr.sel td { background: rgba(124,92,255,.16); } tr.sel td:first-child { box-shad
 .ds-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:14px}.ds-list{padding-left:18px;display:grid;gap:8px;margin:8px 0}.ds-list li{overflow-wrap:anywhere}.ds a{color:inherit}
 .ds-cards{display:grid;gap:8px}.ds-v{border:1px solid var(--card-b);border-radius:10px;padding:8px 12px;overflow-wrap:anywhere}.ds-v summary{cursor:pointer}.ds-v summary>span{float:right;margin-left:8px}
 @media (max-width:600px){.ds .seg{flex-direction:column;width:100%}.ds-v summary>span{float:none;display:block;margin:4px 0 0}}
+
+/* v1.20: a button whose connector is missing stays clickable, and says what to do */
+.bm .btn.need { border: 1px dashed var(--accent); background: transparent; color: inherit; box-shadow: none; font-weight: 500; }
+.bm .btn.line { border: 1px solid var(--accent); color: var(--accent); font-weight: 600; }
+.bm .btn.line:disabled { border-color: var(--card-b); color: inherit; }
+.bm-why { margin: 10px 0 0; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--accent); background: rgba(124,92,255,.08); font-size: 13px; display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; overflow-wrap: anywhere; }
+.bm-why ul { margin: 6px 0 0; padding-left: 20px; } .bm-why > div:first-child { flex: 1 1 260px; min-width: 0; }
+.bm-done { margin: 12px 0 0; } .bm-warn { color: var(--warn); } [data-theme='light'] .bm-warn { color: #8a5a00; }
+.ds-src { margin: 4px 2px; }
+.bm-rehearse h3 { margin: 14px 0 6px; font-size: 17px }
+.bm .btn.bm-opt { text-align: left; white-space: normal; height: auto; padding: 10px 14px; line-height: 1.4 }
+.bm .btn.bm-opt.good { border-color: var(--ok, #2e9e5b); box-shadow: inset 4px 0 0 var(--ok, #2e9e5b); opacity: 1 }
+.bm .btn.bm-opt.bad { border-color: var(--bad, #d64545); box-shadow: inset 4px 0 0 var(--bad, #d64545); opacity: 1 }
+.bm-role { flex: 0 0 170px }

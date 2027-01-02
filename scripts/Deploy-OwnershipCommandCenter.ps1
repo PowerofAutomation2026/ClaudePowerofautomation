@@ -6,6 +6,8 @@
   Prompts for the target environment (or pass -EnvironmentId), installs missing prerequisites,
   signs you in, wires up the connectors the app needs, builds, and publishes with `pac code push`.
   NO Azure app registration is used: the app runs with the signed-in admin's own connections.
+  NO keys and no fee for this tool: the default setup uses only free sources. Microsoft's own licences still apply
+  (Power Apps Premium for code apps, and premium or custom connectors in Power Automate).
 
   Connectors wired up:
     - Power Apps for Admins        (shared_powerappsforadmins)      apps + change app owner
@@ -21,10 +23,12 @@
 .PARAMETER CompanyDomains  Your mail domains (comma separated). Default: the domain of the first AlertTo address.
 .PARAMETER Suppliers       Supplier domains to watch (comma separated, optional).
 .PARAMETER Brands          Brand names to watch in news and Reddit (comma separated, optional).
-.PARAMETER AskToLock       The flow also asks "Lock this login?" (Approvals). Only Approve blocks sign-in and ends sessions.
-.PARAMETER DomainSearch    Adds the "Pwned Domain Search" custom connector, to check a whole domain at once.
-.PARAMETER AccountSearch   Adds the "Brand Web Search" custom connector (Brave Search key), to find social media accounts that use your name.
-.PARAMETER IpCheck         Adds the "IP Address Check" custom connector (ipapi.is key), to see if an address is a VPN.
+.PARAMETER NoFreeCheck     Skips the custom connector "Blast Map Free Checks" (free breach check, malware-log count, lookalike websites). It needs no key and is added by default.
+.PARAMETER WithKeys        Optional extra: the alert flow uses your own Have I Been Pwned connection (paid key) and checks staff one by one.
+.PARAMETER AskToLock       Optional extra, needs -WithKeys: the flow also asks "Lock this login?" (Approvals). Only Approve blocks sign-in and ends sessions.
+.PARAMETER DomainSearch    Optional extra: adds the "Pwned Domain Search" custom connector (Have I Been Pwned key), to check a whole domain at once.
+.PARAMETER AccountSearch   Optional extra: adds the "Brand Web Search" custom connector (Brave Search key), to find social media accounts that use your name.
+.PARAMETER IpCheck         Optional extra: adds the "IP Address Check" custom connector (ipapi.is key), to see if an address is a VPN.
 .PARAMETER Copilot         Adds the "Blast Map MCP" connector for a Copilot Studio agent. See copilot/README.md.
 .PARAMETER ResultsSite     Private SharePoint site. The flow keeps its results there in a list (for a Teams tab), and the flow for the classic agent is added.
 .PARAMETER ReplaceAlertFlow Replaces an alert flow that is already there. Its own settings are lost and it must be turned on again.
@@ -44,6 +48,8 @@ param(
   [string]$CompanyDomains,
   [string]$Suppliers,
   [string]$Brands,
+  [switch]$NoFreeCheck,
+  [switch]$WithKeys,
   [switch]$AskToLock,
   [switch]$DomainSearch,
   [switch]$AccountSearch,
@@ -63,6 +69,7 @@ function Step($m) { Write-Host "`n==> $m" -ForegroundColor Cyan }
 function Ok($m)   { Write-Host "    $m" -ForegroundColor Green }
 function Warn($m) { Write-Host "    $m" -ForegroundColor Yellow }
 function Have($c) { [bool](Get-Command $c -ErrorAction SilentlyContinue) }
+function Open-Page($u) { try { Start-Process $u } catch { Warn "The browser did not open. Open this page yourself: $u" } }
 function Run {
   param([string]$Exe, [string[]]$Args_)
   & $Exe @Args_
@@ -105,6 +112,7 @@ $EnvironmentId = $EnvironmentId.Trim()
 if ($EnvironmentId -notmatch '^[0-9a-fA-F-]{36}$') { throw "'$EnvironmentId' is not a valid environment GUID." }
 Run pac @('env','select','--environment',$EnvironmentId)
 Ok "Target: $EnvironmentId"
+Write-Host '    If you saw "non-recoverable error" just above: this is a known problem of pac. It is harmless when the name of the environment was shown.' -ForegroundColor DarkGray
 
 # ---------- 4. install + init ----------
 Step 'Installing npm packages'
@@ -154,14 +162,18 @@ $needed = @(
   @{ Label = 'Microsoft Dataverse (optional: live-check agents in other environments)'; Apis = @('shared_commondataserviceforapps'); Link = 'shared_commondataserviceforapps'; Optional = $true },
   @{ Label = 'Office 365 Outlook (optional: email reports and notifications)'; Apis = @('shared_office365'); Link = 'shared_office365'; Optional = $true },
   @{ Label = 'Microsoft Entra ID (optional: Blast Map - revoke sessions, block sign-in)'; Apis = @('shared_azuread'); Link = 'shared_azuread'; Optional = $true },
-  @{ Label = 'Have I Been Pwned (optional: Blast Map - breach check, needs your API key)'; Apis = @('shared_haveibeenpwnedip'); Link = 'shared_haveibeenpwnedip'; Optional = $true },
-  @{ Label = 'Pwned Domain Search (Blast Map - whole domain, run with -DomainSearch)'; Apis = @('shared_*pwned*domain*'); Optional = (-not $DomainSearch) },
-  @{ Label = 'Brand Web Search (Blast Map - fake accounts, run with -AccountSearch)'; Apis = @('shared_*brand*web*search*'); Optional = (-not $AccountSearch) },
-  @{ Label = 'IP Address Check (Blast Map - VPN check, run with -IpCheck)'; Apis = @('shared_*ip*address*check*'); Optional = (-not $IpCheck) }
+  @{ Label = 'Blast Map Free Checks (Blast Map - free breach check and lookalike websites, no key)'; Apis = @('shared_*blast*map*free*checks*'); Optional = [bool]$NoFreeCheck; Soft = $true },
+  # Extras with a key of their own. They are shown only when asked for, or when the connection is already there.
+  @{ Label = 'Have I Been Pwned (extra: breach check with your own key)'; Apis = @('shared_haveibeenpwnedip'); Link = 'shared_haveibeenpwnedip'; Optional = (-not $WithKeys); Keyed = $true; Asked = [bool]$WithKeys },
+  @{ Label = 'Pwned Domain Search (extra: whole domain, -DomainSearch)'; Apis = @('shared_*pwned*domain*'); Optional = (-not $DomainSearch); Keyed = $true; Asked = [bool]$DomainSearch },
+  @{ Label = 'Brand Web Search (extra: fake accounts, -AccountSearch)'; Apis = @('shared_*brand*web*search*'); Optional = (-not $AccountSearch); Keyed = $true; Asked = [bool]$AccountSearch },
+  @{ Label = 'IP Address Check (extra: VPN check, -IpCheck)'; Apis = @('shared_*ip*address*check*'); Optional = (-not $IpCheck); Keyed = $true; Asked = [bool]$IpCheck }
 )
 
-# Small read-only custom connectors from the connector folder. They hold no key: you type it once in the connection.
+# Small read-only custom connectors from the connector folder. "Blast Map Free Checks" needs no key at all.
+# The others hold no key either: you type your own key once in the connection.
 $extra = @()
+if (-not $NoFreeCheck) { $extra += @{ Name = 'Blast Map Free Checks'; Match = '(?i)blast.{0,6}map.{0,6}free.{0,6}checks'; File = 'free-checks'; Script = $true } }
 if ($DomainSearch)  { $extra += @{ Name = 'Pwned Domain Search'; Match = '(?i)pwned.{0,6}domain'; File = 'pwned-domain' } }
 if ($AccountSearch) { $extra += @{ Name = 'Brand Web Search'; Match = '(?i)brand.{0,6}web.{0,6}search'; File = 'brand-search' } }
 if ($IpCheck)       { $extra += @{ Name = 'IP Address Check'; Match = '(?i)ip.{0,6}address.{0,6}check'; File = 'ip-check' } }
@@ -173,7 +185,9 @@ if ($extra) {
     $row = $needed | Where-Object { $_.Label -like "$($x.Name)*" }
     if (-not $listed) { Warn "Custom connectors could not be read (does this environment have Dataverse?). Off for now: $($x.Name)."; $row.Optional = $true; continue }
     if ($have -match $x.Match) { Ok "Custom connector `"$($x.Name)`" exists"; continue }
-    $o = (& pac connector create --api-definition-file (Join-Path $root "connector/$($x.File).swagger.json") --api-properties-file (Join-Path $root "connector/$($x.File).properties.json") 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    $make = @('connector','create','--api-definition-file',(Join-Path $root "connector/$($x.File).swagger.json"),'--api-properties-file',(Join-Path $root "connector/$($x.File).properties.json"))
+    if ($x.Script) { $make += @('--script-file',(Join-Path $root "connector/$($x.File).csx")) }
+    $o = (& pac @make 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
     if ($LASTEXITCODE -eq 0 -and $o -notmatch '(?im)^\s*error') { Ok "Custom connector `"$($x.Name)`" created" }
     else { Warn "The connector `"$($x.Name)`" could not be created, so that check stays off: $o"; $row.Optional = $true }
   }
@@ -206,6 +220,7 @@ while ($true) {
   $missing = @()
   foreach ($n in $needed) {
     if ($n.Skipped) { Write-Host "    [skipped] $($n.Label)" -ForegroundColor DarkGray; continue }
+    if ($n.Keyed -and -not $n.Asked -and -not (Find-Connection $n $conns)) { continue }
     if (Find-Connection $n $conns) { Write-Host "    [  OK  ]  $($n.Label)" -ForegroundColor Green }
     elseif ($n.Optional) { Write-Host "    [  --  ]  $($n.Label) - not created (fine to skip)" -ForegroundColor DarkGray }
     else { Write-Host "    [MISSING] $($n.Label)" -ForegroundColor Red; $missing += $n }
@@ -218,19 +233,25 @@ while ($true) {
   Warn 'Opening your browser. For each page: click "Create" / "+ New connection" and sign in with your admin account.'
   $base = "https://make.powerapps.com/environments/$EnvironmentId/connections"
   foreach ($n in $missing) {
-    if ($n.Link) { Start-Process "$base/available?apiName=$($n.Link)" }
+    if ($n.Link) { Open-Page "$base/available?apiName=$($n.Link)" }
   }
   if ($missing | Where-Object { -not $_.Link }) {
-    Start-Process $base
-    Warn "On the Connections page click '+ New connection' and search for: $((($missing | Where-Object { -not $_.Link }).Label) -join ', ')"
+    Open-Page $base
+    $names = @($missing | Where-Object { -not $_.Link } | ForEach-Object { $_.Label.Split('(')[0].Trim() }) -join ', '
+    Warn "On the Connections page click '+ New connection' and search for: $names"
+    if ($missing | Where-Object { $_.Soft }) { Warn '"Blast Map Free Checks" asks for no key: choose it and click Create. That is all.' }
   }
 
   $ans = Read-Host 'Press Enter when done to re-check (or type S to skip the missing ones)'
   if ($ans -match '^[sS]') { $missing | ForEach-Object { $_.Skipped = $true; Warn "Skipped $($_.Label) - related features will show as 'missing' in Diagnostics." }; $attempt = 0; continue }
-  if (++$attempt -ge 10) { throw 'Connections still missing after 10 checks.' }
+  if (++$attempt -ge 10) {
+    # The free checks are never a reason to stop the deployment.
+    if ($missing | Where-Object { -not $_.Soft }) { throw 'Connections still missing after 10 checks.' }
+    $missing | ForEach-Object { $_.Skipped = $true; Warn "Skipped $($_.Label). Run this script again when the connection exists." }; $attempt = 0
+  }
 }
 
-$blast = @($needed | Where-Object { $_.Label -match 'Blast Map|Power Automate for Admins' -and $_.Link -and -not (Find-Connection $_ (Get-Connections)) })
+$blast = @($needed | Where-Object { $_.Label -match 'Blast Map|Power Automate for Admins' -and $_.Link -and -not $_.Keyed -and -not (Find-Connection $_ (Get-Connections)) })
 if ($blast) {
   Warn 'Blast Map works without these, but some buttons stay off. To switch them on, create the connection and run this script again:'
   $blast | ForEach-Object { Warn "   - $($_.Label)  https://make.powerapps.com/environments/$EnvironmentId/connections/available?apiName=$($_.Link)" }
@@ -328,6 +349,20 @@ if ($out -notmatch '(?i)pushed successfully' -and $out -match 'ApplicationDispla
   $out = Push-App
 }
 
+if ($out -notmatch '(?i)pushed successfully' -and $out -match '(?i)AcpDlpPolicyEvaluation|DlpPolicy') {
+  # A rule of your tenant blocks one or more connectors of this app. Only an admin can change that.
+  $blocked = @([regex]::Matches($out, '(?i)shared_[a-z0-9_\-]+') | ForEach-Object { $_.Value.ToLower() } | Select-Object -Unique)
+  Write-Host ''
+  Warn 'PUBLISH WAS BLOCKED BY A CONNECTOR RULE OF YOUR TENANT (AcpDlpPolicyEvaluation).'
+  if ($blocked) { Warn "Blocked connectors named in the message: $($blocked -join ', ')" } else { Warn 'The message above names the blocked connectors.' }
+  Warn 'Where to allow them (Power Platform admin center, https://admin.powerplatform.microsoft.com):'
+  Warn '  1. Manage > Environment groups > open the group of this environment > Rules > Advanced connector policies.'
+  Warn '  2. Add connectors > tick the connectors named above > Save.'
+  Warn '  3. Click "Apply changes" at the top left. Without this step nothing changes.'
+  Warn '  If the environment is in no group: Security > Data and privacy > Advanced connector policies, and allow the connectors there.'
+  Warn '  Custom connectors (names that start with shared_new or contain "blast-20map") are ruled by the classic Data policies on that same Security page. To publish without the free checks, add -NoFreeCheck.'
+  Warn 'Then run this script again. Nothing else is wrong with the app.'
+}
 if ($out -notmatch '(?i)pushed successfully') {
   Restore-ConfigIfMissing
   throw "Publish failed (see the pac message above). Copy everything shown above and send it for diagnosis."
@@ -357,20 +392,28 @@ function Install-AlertFlow {
   $settings = Join-Path $stateDir 'BlastMapBreachWatch.settings.json'
   $link = if ($playUrl) { $playUrl } else { '' }
   $conns = @(Get-Connections)
-  $domainApi = ($conns | Where-Object { $_.Api -like 'shared_*pwned*domain*' } | Select-Object -First 1).Api
+  # Default: no key. The flow then has no Have I Been Pwned connection and does not check staff one by one (its reports say so).
+  $keyed = [bool]$WithKeys
+  if (-not $keyed -and ($AskToLock -or $DomainSearch)) { Warn 'The flow is added in the free setup. -AskToLock and the whole-domain check in the flow also need -WithKeys (your own Have I Been Pwned key).' }
+  $domainApi = if ($keyed) { ($conns | Where-Object { $_.Api -like 'shared_*pwned*domain*' } | Select-Object -First 1).Api } else { $null }
   $searchApi = ($conns | Where-Object { $_.Api -like 'shared_*brand*web*search*' } | Select-Object -First 1).Api
   # A flow with custom connectors can be refused by an environment. Then the same flow is added without them.
   foreach ($withCustom in @($true, $false)) {
     if (-not $withCustom) { $domainApi = $null; $searchApi = $null }
-    $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" "--askToLock=$("$AskToLock".ToLower())" "--resultsSite=$ResultsSite" "--domainApi=$domainApi" "--searchApi=$searchApi" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
+    $o = (& node (Join-Path $PSScriptRoot 'build-alert-flow.mjs') $zip "--alertTo=$mail" "--domains=$domains" "--suppliers=$Suppliers" "--brands=$Brands" "--appUrl=$link" "--askToLock=$("$AskToLock".ToLower())" "--resultsSite=$ResultsSite" "--domainApi=$domainApi" "--searchApi=$searchApi" "--keyed=$("$keyed".ToLower())" 2>&1 | ForEach-Object { $_.ToString() }) -join "`n"
     if ($LASTEXITCODE -ne 0) { Warn "The flow could not be built: $o. $manual"; return }
 
     $refs = @(); $missing = @()
-    $wanted = @(@('occ_haveibeenpwned','shared_haveibeenpwnedip'), @('occ_office365','shared_office365'), @('occ_teams','shared_teams'))
-    if (-not $domainApi) { $wanted += ,@('occ_office365users','shared_office365users') } else { $wanted += ,@('occ_domain',$domainApi) }
-    if ($Brands) { $wanted += ,@('occ_rss','shared_rss'); if ($searchApi) { $wanted += ,@('occ_search',$searchApi) } }
+    $wanted = @(@('occ_office365','shared_office365'), @('occ_teams','shared_teams'))
+    if ($keyed) {
+      $wanted += ,@('occ_haveibeenpwned','shared_haveibeenpwnedip')
+      if (-not $domainApi) { $wanted += ,@('occ_office365users','shared_office365users') } else { $wanted += ,@('occ_domain',$domainApi) }
+    }
+    # The news pages of the Dashboard are read through the RSS connector too.
+    if ($Brands -or $ResultsSite) { $wanted += ,@('occ_rss','shared_rss') }
+    if ($Brands -and $searchApi) { $wanted += ,@('occ_search',$searchApi) }
     if ($ResultsSite) { $wanted += ,@('occ_sharepoint','shared_sharepointonline') }
-    if ($AskToLock) { $wanted += ,@('occ_approvals','shared_approvals'); $wanted += ,@('occ_entra','shared_azuread') }
+    if ($keyed -and $AskToLock) { $wanted += ,@('occ_approvals','shared_approvals'); $wanted += ,@('occ_entra','shared_azuread') }
     foreach ($r in $wanted) {
       $hit = $conns | Where-Object { $_.Api -eq $r[1] } | Select-Object -First 1
       if ($hit) { $refs += [ordered]@{ LogicalName = $r[0]; ConnectionId = $hit.Id; ConnectorId = "/providers/Microsoft.PowerApps/apis/$($r[1])" } } else { $missing += $r[1] }
@@ -388,6 +431,7 @@ function Install-AlertFlow {
     Warn 'The flow with the custom connectors was refused. Trying again without them: staff are then checked one by one, and social accounts are searched in the app only.'
   }
   Ok "Flow added. Alerts go to $mail, company domain $domains."
+  if (-not $keyed) { Ok 'It needs no key. It does not check staff email addresses one by one, and every report says so.' }
   Ok "Turn it on: https://make.powerautomate.com/environments/$EnvironmentId/solutions -> Blast Map - Breach watch"
 }
 if (-not $SkipAlertFlow) {
@@ -449,6 +493,7 @@ if ($Copilot) {
 Write-Host "`nDone. App published." -ForegroundColor Green
 if ($playUrl) { Write-Host "Open it: $playUrl" -ForegroundColor Green }
 Write-Host "Or from https://make.powerapps.com/environments/$EnvironmentId/apps  (look for '$DisplayName')." -ForegroundColor Green
+Write-Host 'No key and no fee for this tool. Microsoft licences still apply: Power Apps Premium for code apps, and premium or custom connectors in Power Automate.' -ForegroundColor Gray
 Write-Host 'First launch: approve the connector consent prompts. You need Power Platform admin (or Environment admin) rights for the admin connectors to return data.' -ForegroundColor Gray
 Write-Host 'Keep power.config.json - it links this folder to the published app for future updates.' -ForegroundColor Gray
 Write-Host 'Copilot Studio agents: discovered tenant-wide through the Power Platform for Admins V2 connector. To TRANSFER an agent: your connection account needs System Administrator in the agent environment, and the new owner must be a MEMBER of that environment with a Copilot licence (add them first in the admin center; System Customizer only if that still fails).' -ForegroundColor Gray

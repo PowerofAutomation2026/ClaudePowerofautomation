@@ -58,7 +58,7 @@ public class Script : ScriptBase
         return new JArray(
             Tool("check_email", "Was this work email address in a known data breach? Sends the address to Have I Been Pwned.", "email", "A work email address of your own company"),
             Tool("check_domain", "All addresses of a verified company domain that are in known breaches, also old staff.", "domain", "Your company domain, like company.com"),
-            Tool("check_dark_web", "Is the company named on ransomware leak sites, and how many staff computers are in stolen-login logs? Uses public trackers.", "domain", "Company domain, like company.com", "company", "Company name as others write it"),
+            Tool("check_dark_web", "How many staff computers are in stolen-login logs from password-stealing malware? Uses a public tracker. Ransomware leak sites are NOT read.", "domain", "Company domain, like company.com", "company", "Company name as others write it"),
             Tool("check_address", "Where does this IP address come from, is it a VPN, Tor, a proxy or a rented server, and who runs the network? It never shows a person.", "ip", "A public IP address from a sign-in log"),
             Tool("find_fake_websites", "Registered website names that look like the company domain.", "domain", "Your company domain, like company.com"),
             Tool("find_fake_accounts", "Social media pages that use the brand name, found by web search.", "brand", "The brand name"),
@@ -137,23 +137,14 @@ public class Script : ScriptBase
     private async Task<JObject> CheckDarkWeb(string domain, string company)
     {
         if (company == "") company = domain.Split('.')[0];
-        var g = Try("https://api.ransomware.live/v2/searchvictims/" + Uri.EscapeDataString(company)); var m = Try("https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain?domain=" + domain);
-        await Task.WhenAll(g, m).ConfigureAwait(false);
-        var r = new JObject { ["domain"] = domain, ["company"] = company }; var missing = new JArray();
-        // 404 is how the tracker says "no victim with this name". Any other odd answer is "not checked", never "clean".
-        var victims = g.Result == null ? null : g.Result.Code == 404 ? new JArray() : g.Result.Code == 200 ? Safe(g.Result.Text) as JArray : null;
-        if (victims == null) missing.Add("ransomware leak sites");
-        else
-        {
-            r["ransomware_mentions"] = victims.Count;
-            r["ransomware_from_outside"] = new JArray(victims.OrderByDescending(v => When(v["discovered"])).Take(10).Select(v => (object)new JObject { ["named"] = Plain((string)v["victim"] ?? (string)v["post_title"]), ["gang"] = Plain((string)v["group"] ?? (string)v["group_name"]), ["date"] = When(v["discovered"]), ["website"] = Plain((string)v["domain"] ?? (string)v["website"]) }));
-        }
-        var logs = m.Result != null && m.Result.Code == 200 ? Safe(m.Result.Text) as JObject : null;
-        if (logs == null || logs["employees"] == null) missing.Add("stolen-login logs");
-        else { r["staff_computers_in_malware_logs"] = logs["employees"]; r["latest_staff_computer"] = When(logs["last_employee_compromised"]); }
-        if (missing.Count == 2) throw new Stop("Both trackers gave no usable answer, so the dark web was NOT checked.");
-        if (missing.Count > 0) r["NOT_checked"] = missing;
-        r["note"] = "Trackers match by name and can mix up companies with similar names. Gangs also lie. They do not see private criminal groups.";
+        // Only the malware-log statistics are read. The ransomware tracker that was used before allows company use only with its written approval.
+        var m = await Try("https://cavalier.hudsonrock.com/api/json/v2/osint-tools/search-by-domain?domain=" + domain).ConfigureAwait(false);
+        var r = new JObject { ["domain"] = domain, ["company"] = company };
+        var logs = m != null && m.Code == 200 ? Safe(m.Text) as JObject : null;
+        if (logs == null || logs["employees"] == null || logs["employees"].Type != JTokenType.Integer) throw new Stop("The malware-log service gave no usable answer, so the dark web was NOT checked.");
+        r["staff_computers_in_malware_logs"] = logs["employees"]; r["latest_staff_computer"] = When(logs["last_employee_compromised"]);
+        r["NOT_checked"] = new JArray("ransomware leak sites (no free source allows this use; search the company name by hand)");
+        r["note"] = "These are counts from malware logs that one company collects. They do not see private criminal groups.";
         return r;
     }
 

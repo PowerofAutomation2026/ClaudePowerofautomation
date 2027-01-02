@@ -10,7 +10,7 @@ const put = (k: string, v: unknown) => { try { localStorage.setItem(k, JSON.stri
 export const OURS = 'occ.brand.ours'
 
 /** Fake websites (checked through DNS) and fake social accounts (opened for a person to judge). */
-export function BrandGuard({ me, demo, backend, can }: { me: Person | null; demo: boolean; backend: Backend; can: boolean }) {
+export function BrandGuard({ me, demo, backend, can, dns }: { me: Person | null; demo: boolean; backend: Backend; can: boolean; dns: boolean }) {
   const [own, setOwn] = useState<string>(() => get('occ.brand.own', demo ? 'https://x.com/contoso' : '')), [acc, setAcc] = useState<Account[] | null>(null), [look, setLook] = useState(false), [accError, setAccError] = useState<string | null>(null)
   const findAccounts = async () => {
     setLook(true); setAccError(null); setAcc(null)
@@ -18,7 +18,7 @@ export function BrandGuard({ me, demo, backend, can }: { me: Person | null; demo
     setLook(false)
   }
   const [domain, setDomain] = useState(demo ? 'contoso.com' : ''), [brand, setBrand] = useState(demo ? 'Contoso' : '')
-  const [sites, setSites] = useState<Site[]>([]), [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null), [done, setDone] = useState('')
+  const [sites, setSites] = useState<Site[]>([]), [busy, setBusy] = useState<string | null>(null), [error, setError] = useState<string | null>(null), [done, setDone] = useState(''), [calm, setCalm] = useState<string | null>(null)
   const [ours, setOurs] = useState<string[]>(() => get(OURS, []))
   const [found, setFound] = useState<Record<string, string>>(() => get('occ.brand.social', {}))
   useEffect(() => { const d = me?.email.split('@')[1]; if (d && !demo) { setDomain((x) => x || d); setBrand((x) => x || d.split('.')[0]!) } }, [me, demo])
@@ -26,18 +26,23 @@ export function BrandGuard({ me, demo, backend, can }: { me: Person | null; demo
 
   const run = async () => {
     const d = cleanDomain(domain), list = lookalikes(d), out: Site[] = []
-    setDomain(d); setError(null); setSites([]); setDone('')
+    setDomain(d); setError(null); setCalm(null); setSites([]); setDone('')
     if (!list.length) { setError('Type a domain like company.com.'); return }
     try {
-      if (demo) { await new Promise((r) => setTimeout(r, 500)); out.push(...list.map((name, i): Site => ({ name, state: [0, 10, 18].includes(i) ? 'taken' : 'free', mail: i === 10 }))) }
-      else for (let i = 0; i < list.length; i += 6) {
+      for (let i = 0; i < list.length; i += 6) {
+        const part = list.slice(i, i + 6)
         setBusy(`Checking ${i + 1} to ${Math.min(i + 6, list.length)} of ${list.length}`)
-        out.push(...await Promise.all(list.slice(i, i + 6).map((n) => checkSite(n).catch((): Site => ({ name: n, state: 'unknown', mail: false })))))
+        // Through the connector when it is there: Power Apps does not let the page ask a DNS server itself.
+        if (dns) out.push(...await backend.lookupSites!(part).catch(() => part.map((n): Site => ({ name: n, state: 'unknown', mail: false }))))
+        else out.push(...await Promise.all(part.map((n) => checkSite(n).catch((): Site => ({ name: n, state: 'unknown', mail: false })))))
         if (i === 0 && out.every((s) => s.state === 'unknown')) throw new Error('blocked')
       }
+      const unknown = out.filter((s) => s.state === 'unknown').length
       setSites(out.filter((s) => s.state !== 'free').sort((a, b) => Number(b.state === 'taken') - Number(a.state === 'taken') || Number(b.mail) - Number(a.mail)))
-      setDone(`${out.filter((s) => s.state === 'taken').length} of ${list.length} likely lookalike names are registered.`)
-    } catch { setError('Power Apps blocks this check from inside the app. The Power Automate flow below does it every day without that limit. To allow it here: Power Platform admin center, your environment, Settings, Privacy + Security, Content security policy, App tab, add https://dns.google to connect-src.') }
+      setDone(`${out.filter((s) => s.state === 'taken').length} of ${list.length} likely lookalike names are registered.${unknown ? ` ${unknown} could NOT be checked.` : ''}`)
+    } catch {
+      setCalm(dns ? 'The name lookup did not answer, so nothing was checked. Try again in a minute.' : 'This search is not connected yet, so nothing was checked. Next step: run the deploy script again (double-click Deploy.cmd). It adds the connector "Blast Map Free Checks", which needs no key. The Power Automate flow already does this search every day.')
+    }
     setBusy(null)
   }
   const q = encodeURIComponent(brand.trim())
@@ -51,6 +56,7 @@ export function BrandGuard({ me, demo, backend, can }: { me: Person | null; demo
         {sites.length > 0 && <button className="btn" onClick={() => download('lookalike-websites.csv', toCsv(sites.map((s) => ({ Website: s.name, State: s.state, CanReceiveEmail: s.mail, Ours: ours.includes(s.name) }))), 'text/csv')}>Download list</button>}</div>
       <div aria-live="polite">{busy && <p><span className="spin" /> {busy}</p>}{done && !busy && <p><b>{done}</b> Registered does not mean fake: it can be yours or an honest company.</p>}</div>
       {error && <div className="banner bm-err" role="alert">{error}</div>}
+      {calm && <p className="bm-why" role="status">{calm}</p>}
       <div className="col">{sites.map((s) => { const mine = ours.includes(s.name); return (
         <div key={s.name} className="item bm-site"><div><div className="name">{s.name}</div><div className="bm-note">{s.state === 'unknown' ? 'Could not be checked.' : s.mail ? 'Registered and set up for email, so it may send fake emails in your name.' : 'Registered.'} <a href={`https://lookup.icann.org/en/lookup?name=${s.name}`} target="_blank" rel="noreferrer">Who registered it</a>, <a href={rdapUrl(s.name)} target="_blank" rel="noreferrer">raw record</a>, <a href="https://safebrowsing.google.com/safebrowsing/report_phish/" target="_blank" rel="noreferrer">report phishing</a></div></div>
           <div className="bm-side">{mine ? <span className="pill ok">ours</span> : s.state === 'taken' && <span className={`pill ${s.mail ? 'bad' : 'warn'}`}>{s.mail ? 'check first' : 'check'}</span>}<button className="btn sm" aria-label={`${mine ? 'Not ours' : 'This is ours'}: ${s.name}`} onClick={() => mark(s.name)}>{mine ? 'Not ours' : 'This is ours'}</button></div></div>) })}</div>
@@ -60,8 +66,8 @@ export function BrandGuard({ me, demo, backend, can }: { me: Person | null; demo
         <button className="btn primary" disabled={look || brand.trim().length < 3} onClick={() => void findAccounts()}>{look ? 'Searching…' : 'Find accounts with my name'}</button>
         {accError && <div className="banner bm-err" role="alert">{accError}</div>}
         {acc && <p aria-live="polite"><b>{acc.length ? `${acc.length} account(s) use your name.` : 'The web search found no account with your name.'}</b> A web search does not see every account, and a shared name is not always a fake.</p>}
-        <div className="col">{acc?.map((a) => <div key={a.network + a.handle} className="item bm-acc"><div><div className="name">{a.network}: {a.handle}</div><div className="bm-note">{a.why} <a href={a.url} target="_blank" rel="noreferrer">Open</a>, <a href={SOCIAL.find((n) => n.name === a.network)!.report} target="_blank" rel="noreferrer">report a fake</a></div></div><div className="bm-side"><span className={`pill ${a.level === 'likely' ? 'bad' : 'warn'}`}>{a.level === 'likely' ? 'check first' : 'check'}</span></div></div>)}</div></> : <p className="bm-note">To let the app search by itself, run the deploy script with -AccountSearch.</p>}
-      <p className="bm-note">You can also look by hand, which can find more:</p>
+        <div className="col">{acc?.map((a) => <div key={a.network + a.handle} className="item bm-acc"><div><div className="name">{a.network}: {a.handle}</div><div className="bm-note">{a.why} <a href={a.url} target="_blank" rel="noreferrer">Open</a>, <a href={SOCIAL.find((n) => n.name === a.network)!.report} target="_blank" rel="noreferrer">report a fake</a></div></div><div className="bm-side"><span className={`pill ${a.level === 'likely' ? 'bad' : 'warn'}`}>{a.level === 'likely' ? 'check first' : 'check'}</span></div></div>)}</div></> : null}
+      <p className="bm-note">{can ? 'You can also look by hand, which can find more:' : 'Open each network and look for pages that use your name:'}</p>
       {brand.trim().length > 1 && <div className="col">{SOCIAL.map((n) => (
         <div key={n.name} className="item"><div><div className="name">{n.name}</div><div className="bm-note"><a href={n.search(q)} target="_blank" rel="noreferrer">Search for {brand.trim()}</a>, <a href={n.report} target="_blank" rel="noreferrer">report a fake</a></div></div>
           <div className="bm-side"><select aria-label={`Result on ${n.name}`} value={found[n.name] ?? ''} onChange={(e) => { const f = { ...found, [n.name]: e.target.value }; setFound(f); put('occ.brand.social', f) }}><option value="">Not checked</option><option value="ok">No fake seen</option><option value="fake">Fake found</option><option value="sent">Reported</option></select></div></div>))}</div>}

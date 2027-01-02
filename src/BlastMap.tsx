@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { agentLabel, atRisk, changedSince, connectorCounts, isClassic, judge, latestDate, leaksToText, lockGate, logRows, parseLeaks, startsQuarantined, worst } from './blast'
-import type { ContainEntry, ItemState, Level, ParsedLeaks } from './blast'
+import type { ContainEntry, ItemState, Level, ParsedLeaks, ParsedLine } from './blast'
+import { FREE_GAP_MS, FREE_MAX, FREE_SOURCE, NotChecked, planFree, statsText, waitText } from './free'
+import type { DomainStats } from './free'
 import { brandFeeds, checkSettings, cleanDomain, solutionFiles, splitList, zip } from './alertFlow'
 import type { AlertSettings } from './alertFlow'
 import { evidenceHtml, groupIps, parseSignIns, sha256 } from './evidence'
@@ -12,6 +14,8 @@ import { TraceMap, tracePins } from './TraceMap'
 import { findLeads, mapSvg, verdict } from './trace'
 import type { IpFacts } from './trace'
 import { FireDrill } from './FireDrill'
+import { BreachRehearsal, EmergencyCard, SupplierShock } from './Prepare'
+import type { DrillRow } from './insight'
 import { CloseCase } from './CloseCase'
 import { lockedAt } from './cause'
 import { briefHtml, sampleSignIns, thiefChanges } from './insight'
@@ -25,11 +29,21 @@ const store = {
   set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* ignore */ } },
 }
 const LEVEL: Record<Level, { text: string; pill: string }> = { high: { text: 'act now', pill: 'bad' }, check: { text: 'check', pill: 'warn' }, low: { text: 'low', pill: 'mut' } }
-const NEEDS: Record<BlastFeature, string> = {
-  breach: 'Breach check: add the "Have I Been Pwned" connector with your API key. You can still paste known leaks.', domain: 'Whole-domain check: run the deploy script with -DomainSearch. It needs a domain verified at Have I Been Pwned.', ip: 'VPN check: run the deploy script with -IpCheck.', search: 'Search for fake accounts: run the deploy script with -AccountSearch.', staff: 'Load staff: needs the Office 365 Users connector.',
-  connections: 'Connections: needs the Power Apps for Admins connector.', pause: 'Pause flows: add the "Power Automate for Admins" connector.',
-  quarantine: 'Quarantine agents: needs the Power Platform for Admins V2 connector.',
-  revoke: 'Revoke sessions: add the "Microsoft Entra ID" connector.', account: 'Block sign-in: add the "Microsoft Entra ID" connector.', bedrock: 'Amazon Bedrock agents: planned for later.',
+const AGAIN = 'Then run the deploy script again (double-click Deploy.cmd).'
+const FREE = 'Next step: run the deploy script again (double-click Deploy.cmd). It adds the connector "Blast Map Free Checks". When the script waits, create the connection with that name in the browser page it opens. It needs no key and costs nothing.'
+const conn = (name: string) => `Next step: open make.powerapps.com, Connections, New connection, and create "${name}". ${AGAIN}`
+/** What to do when a feature has no connector. Features that need a key of their own are extras: they are not offered here (see README, "Optional extras"). */
+export const NEEDS: Partial<Record<BlastFeature, string>> = {
+  freeBreach: `The free breach check is not connected yet. ${FREE} Until then you can use "These are known leaks".`,
+  freeStats: `The free domain check is not connected yet. ${FREE}`,
+  breachList: `The public list of breached companies is not connected yet. ${FREE}`,
+  dns: `The search for lookalike websites is not connected yet. ${FREE} The Power Automate flow already does this search every day.`,
+  staff: `The staff list is not connected. ${conn('Office 365 Users')}`,
+  connections: `Connections cannot be read yet. ${conn('Power Apps for Admins')}`,
+  pause: `Flows cannot be paused yet. ${conn('Power Automate for Admins')}`,
+  quarantine: `Agents cannot be quarantined yet. ${conn('Power Platform for Admins V2')}`,
+  revoke: `Sessions cannot be ended yet. ${conn('Microsoft Entra ID')}`,
+  account: `Sign-in cannot be blocked yet. ${conn('Microsoft Entra ID')}`,
 }
 type Undo = { id: string; kind: 'pause' | 'quarantine' | 'block' | 'handover'; person: Person; asset?: Asset; to?: Person }
 type PersonRow = { email: string; hits: LeakHit[]; unchecked?: string; outside?: boolean }
@@ -86,6 +100,18 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
   const [scanned, setScanned] = useState<number | null>(null)
   const [domain, setDomain] = useState(demo ? 'contoso.com' : '')
   const [domainDone, setDomainDone] = useState<string | null>(null)
+  const [stats, setStats] = useState<DomainStats | null>(null)
+  const [help, setHelp] = useState<BlastFeature | null>(null)
+  const [ask, setAsk] = useState<ParsedLine[] | null>(null)       // addresses waiting for "yes, send them to the free service"
+  const [drill, setDrill] = useState<DrillRow[]>([])
+  const [listed, setListed] = useState<string | null>(null)
+  const [via, setVia] = useState<'paid' | 'free' | null>(null)
+  const results = useRef<HTMLDivElement>(null)
+  const paid = !!can.breach, free = !paid && !!can.freeBreach
+  const show = () => setTimeout(() => results.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 60)
+  /** A button whose connector is missing stays clickable and says what to do. */
+  const why = (k: BlastFeature) => help === k && <div className="bm-why" role="status"><div>{NEEDS[k]}</div><button className="btn sm" onClick={() => setHelp(null)}>OK</button></div>
+  const clear = () => { setError(null); setHelp(null); setAsk(null); setListed(null); setStats(null); setPerson(null); setScanned(null); setDomainDone(null) }
   const cancel = useRef(false)
 
   const [person, setPerson] = useState<Person | null>(null)
@@ -145,15 +171,26 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
     try {
       const { emails, truncated } = await backend.listStaff!()
       setText(emails.join('\n'))
-      setInfo(`${emails.length} staff address(es) loaded.${truncated ? ' The directory has more: this is only the first page.' : ''} Checking sends these addresses to Have I Been Pwned.`)
+      setInfo(`${emails.length} staff address(es) loaded.${truncated ? ' The directory has more: this is only the first page.' : ''} ${paid ? 'Checking sends these addresses to Have I Been Pwned.' : `The free check takes ${FREE_MAX} addresses at a time, so put the most important people first.`}`)
     } catch (e) { setError(errText(e)) }
     setBusy(null)
   }
 
+  const rank = { high: 0, check: 1, low: 2 }
+  const finish = (out: PersonRow[], n: number, source: 'paid' | 'free') => {
+    setRows(out.sort((a, b) => Number(!!a.unchecked) - Number(!!b.unchecked) || rank[worst(a.hits)] - rank[worst(b.hits)]))
+    setScanned(n); setVia(source); setBusy(null); show()
+  }
   const scan = async () => {
     const { rows: list } = readText()
     if (!list.length) { setError('Add at least one email address.'); return }
-    setError(null); setRows([]); setPerson(null); setScanned(null); setDomainDone(null); setProgress(0); cancel.current = false
+    clear(); setRows([])
+    if (!paid) {
+      // Nothing leaves the browser before the person has seen where the addresses go.
+      if (!store.get('occ.freeok', false)) { setAsk(list); return }
+      return scanFree(list)
+    }
+    setProgress(0); cancel.current = false
     setBusy('Testing the breach service…')
     try { await backend.testBreachService!() } catch (e) { setError(`Nobody was checked. ${errText(e)}`); setBusy(null); return }
     const out: PersonRow[] = []
@@ -165,31 +202,56 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
       catch (e) { out.push({ email: l.email, hits: [], unchecked: errText(e).slice(0, 160) }) }
       n++; setProgress(n / list.length); setRows([...out])
     }
-    const rank = { high: 0, check: 1, low: 2 }
-    setRows(out.sort((a, b) => Number(!!a.unchecked) - Number(!!b.unchecked) || rank[worst(a.hits)] - rank[worst(b.hits)]))
-    setScanned(n); setBusy(null)
+    finish(out, n, 'paid')
+  }
+  /** Free check: a few addresses, slowly, and it stops at the limit of the service. Whatever got no clear answer is listed as not checked. */
+  const scanFree = async (list: ParsedLine[]) => {
+    store.set('occ.freeok', true); clear(); setRows([]); setProgress(0); cancel.current = false
+    const { now } = planFree(list.length), out: PersonRow[] = []
+    let n = 0, stop: string | null = null
+    for (const [i, l] of list.entries()) {
+      if (i >= now) { out.push({ email: l.email, hits: [], unchecked: `The free check takes ${FREE_MAX} addresses at a time. Check this one in the next run.` }); continue }
+      if (cancel.current) { out.push({ email: l.email, hits: [], unchecked: 'You stopped the check.' }); continue }
+      if (stop) { out.push({ email: l.email, hits: [], unchecked: stop }); continue }
+      setBusy(`Checking ${l.email} (${i + 1} of ${now})`)
+      try { const h = await backend.freeBreaches!(l.email); n++; if (h.length) out.push({ email: l.email, hits: h }) }
+      catch (e) {
+        if (e instanceof NotChecked && e.rate) stop = `The free service reached its limit. Try again in ${waitText(e.waitSeconds)}.`
+        out.push({ email: l.email, hits: [], unchecked: stop ?? errText(e).slice(0, 160) })
+      }
+      setProgress((i + 1) / now); setRows([...out])
+      if (i + 1 < now && !stop && !cancel.current) await new Promise((r) => setTimeout(r, demo ? 50 : FREE_GAP_MS))
+    }
+    finish(out, n, 'free')
   }
   const useList = () => {
     const { rows: list } = readText()
     if (!list.length) { setError('Add at least one email address.'); return }
-    setError(null); setPerson(null); setScanned(null); setDomainDone(null)
+    clear()
     setRows(list.map((l) => ({ email: l.email, hits: [{ email: l.email, source: l.source || 'Reported by you', date: l.date, exposed: ['Passwords'], manual: true }] })))
+    setListed(`${list.length} address(es) added below as known leaks. Nothing was sent anywhere. Next: press "Show blast map" next to a name.`); show()
   }
 
   const scanDomain = async () => {
     const d = cleanDomain(domain)
-    setDomain(d); setError(null); setRows([]); setPerson(null); setScanned(null); setDomainDone(null)
+    setDomain(d); clear(); setRows([])
+    if (!can.domain) {
+      // Without a key there is no list of breached addresses for a domain. Counts from malware logs are shown as what they are.
+      setBusy(`Asking the malware logs about ${d}…`)
+      try { setStats(await backend.freeDomainStats!(d)) } catch (e) { setError(`${d} was NOT checked. ${errText(e)}`) }
+      setBusy(null); return
+    }
     setBusy(`Searching all of ${d}…`)
     try {
       const { hits: found, notes: warn } = await backend.scanDomain!(d)
       // Old accounts and shared mailboxes are what a staff list misses, so say which addresses are not in it.
       let staff: Set<string> | null = null
       if (can.staff) try { const s = await backend.listStaff!(); if (!s.truncated) staff = new Set(s.emails) } catch { /* only the label is missing */ }
-      const list = byAddress(found).map((r): PersonRow => ({ ...r, outside: staff ? !staff.has(r.email) : undefined })), rank = { high: 0, check: 1, low: 2 }
+      const list = byAddress(found).map((r): PersonRow => ({ ...r, outside: staff ? !staff.has(r.email) : undefined }))
       setRows(list.sort((a, b) => rank[worst(a.hits)] - rank[worst(b.hits)] || a.email.localeCompare(b.email)))
       const out = list.filter((r) => r.outside).length
       setDomainDone(`${list.length} address(es) of ${d} are in a known breach.${out ? ` ${out} of them are not active staff.` : ''}`)
-      setInfo(warn.join(' ') || null)
+      setInfo(warn.join(' ') || null); show()
     } catch (e) { setError(errText(e)) }
     setBusy(null)
   }
@@ -264,10 +326,13 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
       const to = await backend.resolveUser(toEmail.trim())
       if (to.id === p.id) throw new Error('The safe owner must be a different person.')
       if (rows.some((r) => r.email === to.email.toLowerCase() && r.hits.length && worst(r.hits) === 'high')) throw new Error(`${to.email} is in this leak list too. Choose another safe owner.`)
-      if (can.breach) {
+      // Without the paid connector the free service is asked, but only after the person agreed once to send addresses there.
+      const freeOk = !can.breach && !!can.freeBreach && !!store.get('occ.freeok', false)
+      if (!can.breach && !freeOk) setOwnerCheck(`${to.email} was NOT checked for leaks. Check this address with "Check for breaches" first.`)
+      if (can.breach || freeOk) {
         setBusy(`Checking that ${to.email} is safe…`)
         let found: LeakHit[] | null = null
-        try { await backend.testBreachService!(); found = await backend.checkBreaches!(to.email) } catch (e) { setOwnerCheck(`${to.email} could not be checked for leaks: ${errText(e).slice(0, 160)}`) }
+        try { if (can.breach) { await backend.testBreachService!(); found = await backend.checkBreaches!(to.email) } else found = await backend.freeBreaches!(to.email) } catch (e) { setOwnerCheck(`${to.email} could NOT be checked for leaks: ${errText(e).slice(0, 160)}`) }
         if (found?.length && worst(found) === 'high') throw new Error(`Stopped. ${to.email} has an urgent leak too (${found.filter((h) => judge(h).level === 'high').map((h) => h.source).join(', ')}). Nothing was moved. Choose another safe owner.`)
         if (found) setOwnerCheck(found.length && worst(found) === 'check' ? `${to.email} is in an older breach with passwords. Ask them to change their password first.` : `${to.email} has no urgent leak that we know of.`)
       }
@@ -347,15 +412,16 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
     setBusy(null)
   }
 
-  const missing = (Object.keys(NEEDS) as BlastFeature[]).filter((k) => !can[k] && k !== 'bedrock')
+  const missing = (Object.keys(NEEDS) as BlastFeature[]).filter((k) => !can[k] && !(k === 'freeBreach' && paid) && !(k === 'freeStats' && can.domain))
+  const off = (k: BlastFeature) => () => setHelp(k)
   const order = emergency ? (['lock', 'pause', 'hand'] as const) : (['pause', 'hand', 'lock'] as const)
   const steps = {
     pause: (
       <>
         <h3>Pause flows changed after the leak</h3>
         <p className="bm-note">{toPause.length ? `${toPause.length} running flow(s) changed on or after ${leakDate}. Someone else may have edited them.` : leakDate ? 'No running flow changed after the leak date.' : 'Set the leak date above to find changed flows.'}</p>
-        <button className="btn primary" disabled={!!busy || !can.pause || !toPause.length} onClick={pause}>{dry ? 'Test pause' : `Pause ${toPause.length} flow(s)`}</button>
-        {!can.pause && <p className="bm-note warn">{NEEDS.pause}</p>}
+        <button className={`btn primary${can.pause ? '' : ' need'}`} disabled={!!busy || (can.pause && !toPause.length)} onClick={can.pause ? pause : off('pause')}>{dry ? 'Test pause' : `Pause ${toPause.length} flow(s)`}</button>
+        {why('pause')}
       </>),
     hand: (
       <>
@@ -365,17 +431,18 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
           <button className="btn primary" disabled={!!busy || !chosen.length || !toEmail.includes('@')} onClick={handOver}>{dry ? 'Test hand over' : `Hand over ${chosen.length}`}</button></div>
         {ownerCheck && <p className="bm-note" role="status"><b>New owner check:</b> {ownerCheck}</p>}
         {handed.length > 0 && <label className="row bm-check"><input type="checkbox" checked={reconnected} onChange={(e) => setReconnected(e.target.checked)} /> The new owner opened the {handed.length} moved item(s) and signed in to their connections</label>}
-        <p className="bm-note">A new owner is not enough: a moved flow keeps using the old person's connections until the new owner signs in to their own.{can.breach && ' The new owner is checked for leaks first, so you do not hand the keys to another stolen login.'}</p>
+        <p className="bm-note">A new owner is not enough: a moved flow keeps using the old person's connections until the new owner signs in to their own.{paid && ' The new owner is checked for leaks first, so you do not hand the keys to another stolen login.'}</p>
       </>),
     lock: (
       <>
         <h3>Lock the login</h3>
-        <label className="row bm-check"><input type="checkbox" checked={block} disabled={!can.account} onChange={(e) => setBlock(e.target.checked)} /> Also block sign-in until the password is changed</label>
+        <label className="row bm-check"><input type="checkbox" checked={block && !!can.account} onChange={(e) => (can.account ? setBlock(e.target.checked) : setHelp('account'))} /> Also block sign-in until the password is changed</label>
+        {why('account')}
         {!dry && (emergency || risky.length > 0 || (handed.length > 0 && !reconnected) || !handed.length) && <label className="row bm-check"><input type="checkbox" checked={accept} onChange={(e) => setAccept(e.target.checked)} /> {risky.length ? `Lock now. I accept that ${risky.length} running flow(s) may stop.` : 'Lock this login now.'}</label>}
         {!dry && !gate.ok && <p className="bm-note warn">{gate.why}</p>}
         {!dry && !meKnown && <p className="bm-note warn">This app could not tell who you are. Make sure this is not your own account.</p>}
-        <button className={`btn ${dry ? 'primary' : 'danger'}`} disabled={!!busy || !can.revoke || !gate.ok || (locked && !dry)} onClick={() => void lock()}>{dry ? 'Test lock' : locked ? 'Sessions revoked' : 'Revoke sessions'}</button>
-        {!can.revoke && <p className="bm-note warn">{NEEDS.revoke}</p>}
+        <button className={`btn ${dry ? 'primary' : 'danger'}${can.revoke ? '' : ' need'}`} disabled={!!busy || (can.revoke && (!gate.ok || (locked && !dry)))} onClick={can.revoke ? () => void lock() : off('revoke')}>{dry ? 'Test lock' : locked ? 'Sessions revoked' : 'Revoke sessions'}</button>
+        {why('revoke')}
         <p className="bm-note">Open access can last about 1 more hour. Accounts synced from a local Active Directory must also be disabled there.</p>
       </>),
   }
@@ -387,33 +454,48 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
         <p className="bm-note">One email per line. For a known leak you can add the source and date: <code>name@company.com, source, 2026-12-01</code>. Never paste passwords.</p>
         <textarea aria-label="Email addresses to check" rows={4} value={text} disabled={!!busy} onPaste={onPaste} onChange={(e) => setText(e.target.value)} placeholder={demo ? 'alex.morgan@contoso.com\npriya.shah@contoso.com' : 'name@company.com'} />
         <div className="row" style={{ marginTop: 10 }}>
-          <button className="btn primary" disabled={!!busy || !can.breach || !text.trim()} onClick={scan}>Check for breaches</button>
-          <button className="btn" disabled={!!busy || !text.trim()} onClick={useList}>These are known leaks</button>
-          <button className="btn" disabled={!!busy || !can.staff} onClick={loadStaff}>Load all staff</button>
+          <button className={`btn primary${paid || free ? '' : ' need'}`} disabled={!!busy || ((paid || free) && !text.trim())} onClick={paid || free ? scan : off('freeBreach')}>Check for breaches</button>
+          <button className="btn line" disabled={!!busy || !text.trim()} onClick={useList}>These are known leaks</button>
+          <button className={`btn${can.staff ? '' : ' need'}`} disabled={!!busy} onClick={can.staff ? loadStaff : off('staff')}>Load all staff</button>
           {busy?.startsWith('Checking') && <button className="btn" onClick={() => { cancel.current = true }}>Stop</button>}
         </div>
+        {!text.trim() && !busy && <p className="bm-note">Type an email address in the box first. Then the first two buttons work.</p>}
+        {!busy && text.trim() && <p className="bm-note">{paid ? '"Check for breaches" asks Have I Been Pwned with your own key.' : free ? `"Check for breaches" asks the free service ${FREE_SOURCE}. ` : ''}"These are known leaks" sends nothing: use it when you already know a login leaked.</p>}
+        {why('freeBreach')}{why('staff')}
+        {ask && <div className="bm-why" role="alertdialog" aria-label="Send addresses to the free breach service?">
+          <div><b>Send {Math.min(ask.length, FREE_MAX)} address(es) to {FREE_SOURCE}?</b> The free check sends each address to xposedornot.com, a public breach search service. Nothing else is sent, and no key is needed. You are asked this once in this browser. Later checks, also of a new safe owner, go to the same service.
+            <ul><li>It is limited: {FREE_MAX} addresses per run and about 25 per hour.{ask.length > FREE_MAX ? ` The other ${ask.length - FREE_MAX} stay "not checked".` : ''}</li><li>It knows fewer breaches than paid services, so no hit does not mean safe.</li><li>The service says its free use is for personal and low-volume checks. For regular checks of all staff, use one of its plans or another service.</li></ul></div>
+          <div className="row"><button className="btn primary" onClick={() => void scanFree(ask)}>Send and check</button><button className="btn" onClick={() => setAsk(null)}>Cancel</button></div></div>}
         <div className="row" style={{ marginTop: 10 }}>
           <input aria-label="Domain to check" placeholder="company.com" value={domain} disabled={!!busy} onChange={(e) => setDomain(e.target.value)} style={{ maxWidth: 260 }} />
-          <button className="btn primary" disabled={!!busy || !can.domain || !/\.[a-z]/i.test(domain)} onClick={scanDomain}>Check whole domain</button></div>
-        <p className="bm-note">The whole domain also covers old staff and shared mailboxes. Only the domain name is sent.</p>
+          <button className={`btn primary${can.domain || can.freeStats ? '' : ' need'}`} disabled={!!busy || ((can.domain || !!can.freeStats) && !/\.[a-z]/i.test(domain))} onClick={can.domain || can.freeStats ? scanDomain : off('freeStats')}>{can.domain ? 'Check whole domain' : 'Check domain in malware logs'}</button></div>
+        <p className="bm-note">{can.domain ? 'The whole domain also covers old staff and shared mailboxes. Only the domain name is sent.' : 'Counts the computers with stolen logins for your domain. Only the domain name is sent, to Hudson Rock. It is a count, not a list of addresses.'}</p>
+        {why('freeStats')}
         <div aria-live="polite">
           {busy && <div style={{ marginTop: 12 }}><span className="spin" /> {busy}{busy.startsWith('Checking') && <div className="progress" style={{ marginTop: 8 }}><i style={{ width: `${Math.max(3, progress * 100)}%` }} /></div>}</div>}
           {info && <p className="bm-note">{info}</p>}
-          {scanned !== null && !busy && <p><b>{rows.filter((r) => r.hits.length).length} of {scanned} checked address(es) are in a known breach.</b> {rows.some((r) => r.unchecked) && `${rows.filter((r) => r.unchecked).length} could not be checked. `}No hit does not prove there was no breach.</p>}
-          {domainDone && !busy && <p><b>{domainDone}</b> This covers breaches that Have I Been Pwned knows, not the whole dark web.</p>}
+          {listed && !busy && <p className="bm-done"><b>{listed}</b></p>}
+          {scanned !== null && !busy && <p className="bm-done"><b>{rows.filter((r) => r.hits.length).length} of {scanned} checked address(es) are in a known breach.</b> {rows.some((r) => r.unchecked) && <b className="bm-warn">{rows.filter((r) => r.unchecked).length} were NOT checked. </b>}{via === 'free' ? `Source: ${FREE_SOURCE} (free). It knows fewer breaches than paid services. ` : ''}No hit does not prove there was no breach.</p>}
+          {domainDone && !busy && <p className="bm-done"><b>{domainDone}</b> This covers breaches that Have I Been Pwned knows, not the whole dark web.</p>}
+          {stats && !busy && <p className="bm-done"><b>{statsText(stats)}</b> Source: Hudson Rock (free). These are counts only. The addresses of your domain were NOT searched in breaches.{stats.staff > 0 ? ' Next: find the infected computers (ask staff, run a malware scan), then change the passwords from a clean device.' : ' A count of 0 does not prove that no computer is infected.'}</p>}
         </div>
         {error && <div className="banner bm-err" role="alert">{error}</div>}
-        {missing.length > 0 && <details className="bm-note"><summary>{missing.length} feature(s) need a connector</summary><ul>{missing.map((k) => <li key={k}>{NEEDS[k]}</li>)}</ul></details>}
+        {missing.length > 0 && <details className="bm-note"><summary>{missing.length} part(s) are not connected yet</summary><ul>{missing.map((k) => <li key={k}>{NEEDS[k]}</li>)}</ul></details>}
+        <div ref={results} />
+        {rows.length > 0 && !envs.length && <p className="bm-note warn">"Show blast map" is off until the list of environments is loaded. Wait a moment. If it stays off, open the Ownership tab: it shows the reason.</p>}
         {rows.length > 0 && !busy && <button className="btn sm" onClick={() => download('breached-addresses.csv', toCsv(rows.flatMap((r) => (r.hits.length ? r.hits.map((h) => ({ Email: r.email, ActiveStaff: r.outside === undefined ? '' : r.outside ? 'no' : 'yes', Breach: h.source, Date: h.date ?? '', Exposed: h.exposed.join('; '), Urgency: LEVEL[judge(h).level].text, NotChecked: '' })) : [{ Email: r.email, ActiveStaff: '', Breach: '', Date: '', Exposed: '', Urgency: '', NotChecked: r.unchecked ?? '' }]))), 'text/csv')}>Download list</button>}
         {rows.length > SHOW && <p className="bm-note">Showing the {SHOW} most urgent of {rows.length}. The download has all of them.</p>}
         {rows.length > 0 && <div className="col" style={{ marginTop: 12 }}>{rows.slice(0, SHOW).map((r) => (
           <div key={r.email} className="item bm-person"><div><div className="name">{r.email}</div>{r.outside && <div className="bm-note warn">Not active staff. It can be an old account or a shared mailbox: make sure nobody can sign in with it.</div>}
-            {r.unchecked ? <div className="bm-note warn">Not checked: {r.unchecked}</div> : r.hits.slice(0, 4).map((h, i) => <div key={i} className="bm-note"><b>{h.source}</b>{h.date ? `, ${h.date}` : ''}. {judge(h).why}</div>)}
+            {r.unchecked ? <div className="bm-note warn"><b>NOT checked:</b> {r.unchecked}</div> : r.hits.slice(0, 4).map((h, i) => <div key={i} className="bm-note"><b>{h.source}</b>{h.date ? `, ${h.date}` : ''}. {judge(h).why}</div>)}
             {r.hits.length > 4 && <div className="bm-note">and {r.hits.length - 4} more</div>}</div>
             <div className="bm-side">{r.hits.length > 0 && <><span className={`pill ${LEVEL[worst(r.hits)].pill}`}>{LEVEL[worst(r.hits)].text}</span><button className="btn sm" disabled={!!busy || !envs.length} onClick={() => openPerson(r)}>Show blast map</button></>}</div></div>))}</div>}
       </section>
 
-      <FireDrill backend={backend} demo={demo} envs={envs} text={text} busy={busy} setBusy={setBusy} canConns={!!can.connections} />
+      <FireDrill backend={backend} demo={demo} envs={envs} text={text} busy={busy} setBusy={setBusy} canConns={!!can.connections} onRows={setDrill} />
+      <SupplierShock backend={backend} demo={demo} envs={envs} text={text} busy={busy} setBusy={setBusy} needList={can.breachList ? undefined : NEEDS.breachList} needConns={can.connections ? undefined : NEEDS.connections} />
+      <BreachRehearsal backend={backend} demo={demo} envs={envs} text={text} busy={busy} setBusy={setBusy} canConns={!!can.connections} />
+      <EmergencyCard demo={demo} drill={drill} />
 
       {person && (<>
         <section className="card">
@@ -434,19 +516,19 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
           <p className="bm-note">{emergency ? 'Lock first and repair flows after. Use this if you see strange sign-ins or edits right now.' : 'Move the flows, then lock. Every minute before the lock also gives a thief more time.'}</p>
           {emergency && <div className="bm-stop"><p><b>Stop the attack</b> does this in order: {can.account ? 'block sign-in, ' : ''}end all sessions{toPause.length ? `, pause ${toPause.length} changed flow(s)` : ''}{oddAgents.length ? `, quarantine ${oddAgents.length} changed agent(s)` : ''}. {risky.length > 0 && `${risky.length} running flow(s) may stop.`}</p>
             {!dry && !gate.ok && <p className="bm-note warn">{person.id.toLowerCase() === me?.id.toLowerCase() ? gate.why : 'First tick "Lock now" in step 1 below.'}</p>}
-            <button className={`btn ${dry ? 'primary' : 'danger'}`} disabled={!!busy || !can.revoke || !gate.ok || (locked && !dry)} onClick={() => void stopAttack()}>{dry ? 'Test stop the attack' : 'Stop the attack'}</button></div>}
+            <button className={`btn ${dry ? 'primary' : 'danger'}${can.revoke ? '' : ' need'}`} disabled={!!busy || (can.revoke && (!gate.ok || (locked && !dry)))} onClick={can.revoke ? () => void stopAttack() : off('revoke')}>{dry ? 'Test stop the attack' : 'Stop the attack'}</button></div>}
           <ol className="bm-steps">{order.map((k) => <li key={k}>{steps[k]}</li>)}
             <li><h3>Finish by hand</h3><ul className="bm-note"><li>Reset the password and check the person's sign-in methods for ones they do not know.</li><li>If malware took the login, clean or replace the device before a new password is used on it.</li><li>Change passwords and keys stored in this person's flows.</li><li>Sign out of apps that keep their own session. Microsoft Entra cannot do that.</li></ul></li></ol>
         </section>
 
         {classic.length + otherAgents.length > 0 && <section className="card">
-          <div className="row"><h2>Classic Copilot Studio agents</h2><div className="spacer" />{classic.some((a) => !st[a.key]?.paused) && <button className="btn" disabled={!!busy || !can.quarantine} onClick={() => quarantine(classic.filter((a) => !st[a.key]?.paused))}>{dry ? 'Test quarantine all' : `Quarantine all ${classic.filter((a) => !st[a.key]?.paused).length}`}</button>}</div>
+          <div className="row"><h2>Classic Copilot Studio agents</h2><div className="spacer" />{classic.some((a) => !st[a.key]?.paused) && <button className={`btn${can.quarantine ? '' : ' need'}`} disabled={!!busy} onClick={can.quarantine ? () => quarantine(classic.filter((a) => !st[a.key]?.paused)) : off('quarantine')}>{dry ? 'Test quarantine all' : `Quarantine all ${classic.filter((a) => !st[a.key]?.paused).length}`}</button>}</div>
           <p className="bm-note">Quarantine blocks the agent for all users until you undo it. Makers can still test it. Blast Map never chats with an agent, so it does not use the agent's Copilot credits.</p>
-          {!can.quarantine && <p className="bm-note warn">{NEEDS.quarantine}</p>}
+          {why('quarantine')}
           {classic.length === 0 && <p>This person owns no classic agents.</p>}
           <div className="col">{[...classic].sort((a, b) => Number(changedSince(b, leakDate)) - Number(changedSince(a, leakDate))).map((a) => { const s = st[a.key] ?? {}; return (
             <div key={a.key} className="item"><div><div className="name">{a.name}</div><div className="bm-note">{a.envName}, changed {ago(a.modifiedTime)}. <a href={portalUrl(a)} target="_blank" rel="noreferrer">Open in Copilot Studio</a></div>{s.err && <div className="bm-note warn">{s.err}</div>}</div>
-              <div className="bm-side">{changedSince(a, leakDate) && <span className="pill bad">after the leak</span>}{s.paused ? <span className="pill ok">quarantined</span> : <button className="btn sm" aria-label={`${dry ? 'Test quarantine' : 'Quarantine'} ${a.name}`} disabled={!!busy || !can.quarantine} onClick={() => quarantine([a])}>{dry ? 'Test quarantine' : 'Quarantine'}</button>}</div></div>) })}</div>
+              <div className="bm-side">{changedSince(a, leakDate) && <span className="pill bad">after the leak</span>}{s.paused ? <span className="pill ok">quarantined</span> : <button className="btn sm" aria-label={`${dry ? 'Test quarantine' : 'Quarantine'} ${a.name}`} disabled={!!busy} onClick={can.quarantine ? () => quarantine([a]) : off('quarantine')}>{dry ? 'Test quarantine' : 'Quarantine'}</button>}</div></div>) })}</div>
           {otherAgents.length > 0 && <p className="bm-note">Also owned, but quarantine is not offered here: {otherAgents.map((a) => `${a.name} (${agentLabel(a)})`).join(', ')}. You can hand them over below.</p>}
         </section>}
 
@@ -468,8 +550,8 @@ export default function BlastMap({ backend, demo, envs, hidden, focus, onBusy, o
       </section>}
 
       <AttackRadar me={me} demo={demo} onPeople={(x) => { setText(x.join('\n')); window.scrollTo({ top: 0, behavior: 'smooth' }); flash('Added at the top. Press "Check for breaches" or "These are known leaks".') }} />
-      <BrandGuard me={demo ? null : me} demo={demo} backend={backend} can={!!can.search} />
-      <AutoAlerts me={demo ? null : me} appUrl={appUrl} flash={flash} />
+      <BrandGuard me={demo ? null : me} demo={demo} backend={backend} can={!!can.search} dns={!!can.dns} />
+      <AutoAlerts me={demo ? null : me} appUrl={appUrl} flash={flash} keyed={paid} />
     </div>)
 }
 
@@ -524,12 +606,12 @@ function Evidence({ backend, canIp, person, assets, hits, leakDate, demo, log, f
 }
 
 /** Settings for the Power Automate flow that watches when nobody has this app open. */
-function AutoAlerts({ me, appUrl, flash }: { me: Person | null; appUrl: string; flash: (m: string) => void }) {
+function AutoAlerts({ me, appUrl, flash, keyed }: { me: Person | null; appUrl: string; flash: (m: string) => void; keyed: boolean }) {
   const [f, setF] = useState(() => store.get('occ.alertflow', { alertTo: '', domains: '', suppliers: '', brands: '', feeds: '', checkPeople: true, notifyEmployee: false, askToLock: false, checkLookalikes: true, checkDarkWeb: true, perMinute: 10, appUrl: '', resultsSite: '' }))
   const [errors, setErrors] = useState<string[]>([])
   useEffect(() => { store.set('occ.alertflow', f) }, [f])
   useEffect(() => { setF((x) => ({ ...x, alertTo: x.alertTo || me?.email || '', domains: x.domains || me?.email.split('@')[1] || '', appUrl: x.appUrl || appUrl })) }, [me, appUrl])
-  const settings = (): AlertSettings => ({ alertTo: splitList(f.alertTo), domains: splitList(f.domains).map(cleanDomain), suppliers: splitList(f.suppliers).map(cleanDomain), brands: splitList(f.brands), resultsSite: (f.resultsSite ?? '').trim() || undefined, extraFeeds: splitList(f.feeds), checkPeople: f.checkPeople, notifyEmployee: f.checkPeople && f.notifyEmployee, askToLock: f.checkPeople && !!f.askToLock, checkLookalikes: f.checkLookalikes !== false, checkDarkWeb: f.checkDarkWeb !== false, ownSites: store.get<string[]>(OURS, []), perMinute: f.perMinute, appUrl: f.appUrl.trim() })
+  const settings = (): AlertSettings => ({ alertTo: splitList(f.alertTo), domains: splitList(f.domains).map(cleanDomain), suppliers: splitList(f.suppliers).map(cleanDomain), brands: splitList(f.brands), resultsSite: (f.resultsSite ?? '').trim() || undefined, extraFeeds: splitList(f.feeds), keyless: !keyed, checkPeople: keyed && f.checkPeople, notifyEmployee: keyed && f.checkPeople && f.notifyEmployee, askToLock: keyed && f.checkPeople && !!f.askToLock, checkLookalikes: f.checkLookalikes !== false, checkDarkWeb: f.checkDarkWeb !== false, ownSites: store.get<string[]>(OURS, []), perMinute: f.perMinute, appUrl: f.appUrl.trim() })
   const build = () => {
     const s = settings(), e = checkSettings(s)
     setErrors(e)
@@ -543,19 +625,20 @@ function AutoAlerts({ me, appUrl, flash }: { me: Person | null; appUrl: string; 
       <p>A flow checks four times a day, also when this app is closed. It sends email and Teams when it finds something new.</p>
       <div className="bm-form">
         {text('alertTo', 'Who gets the alert', 'you@company.com, security@company.com')}{text('domains', 'Your company domains', 'company.com')}
-        {text('suppliers', 'Supplier domains (optional)', 'supplier.com, payroll.com')}{text('brands', 'Brand names to watch in news and Reddit (optional)', 'Contoso, Contoso Pay')}
+        {text('suppliers', 'Supplier domains (optional)', 'supplier.com, payroll.com')}{text('brands', 'Brand names to watch in the news (optional)', 'Contoso, Contoso Pay')}
         {text('feeds', 'More RSS feeds, for example Google Alerts (optional)', 'https://…')}{text('appUrl', 'Link to this app (optional)', 'https://apps.powerapps.com/play/…')}{text('resultsSite', 'Private SharePoint site for a results list in Teams (optional)', 'https://company.sharepoint.com/sites/Security')}
-        <label>Have I Been Pwned requests per minute<input type="number" min={1} value={f.perMinute} onChange={(e) => setF({ ...f, perMinute: +e.target.value })} /></label>
+        {keyed && <label>Have I Been Pwned requests per minute<input type="number" min={1} value={f.perMinute} onChange={(e) => setF({ ...f, perMinute: +e.target.value })} /></label>}
       </div>
-      <label className="row bm-check"><input type="checkbox" checked={f.checkPeople} onChange={(e) => setF({ ...f, checkPeople: e.target.checked })} /> Check all staff when a new breach appears (needs a paid Have I Been Pwned key, sends staff addresses to it)</label>
+      {keyed && <label className="row bm-check"><input type="checkbox" checked={f.checkPeople} onChange={(e) => setF({ ...f, checkPeople: e.target.checked })} /> Check all staff when a new breach appears (uses your Have I Been Pwned key, sends staff addresses to it)</label>}
       <label className="row bm-check"><input type="checkbox" checked={f.checkLookalikes !== false} onChange={(e) => setF({ ...f, checkLookalikes: e.target.checked })} /> Look once a day for new websites that look like my domain (at 00:10 UTC, and the full list every Monday)</label>
-      <label className="row bm-check"><input type="checkbox" checked={f.checkDarkWeb !== false} onChange={(e) => setF({ ...f, checkDarkWeb: e.target.checked })} /> Watch ransomware leak sites and malware logs for my company and suppliers (through ransomware.live and Hudson Rock; sends my domain to Hudson Rock)</label>
-      <label className="row bm-check"><input type="checkbox" disabled={!f.checkPeople} checked={f.checkPeople && f.notifyEmployee} onChange={(e) => setF({ ...f, notifyEmployee: e.target.checked })} /> Also email the affected person</label>
-      <label className="row bm-check"><input type="checkbox" disabled={!f.checkPeople} checked={f.checkPeople && !!f.askToLock} onChange={(e) => setF({ ...f, askToLock: e.target.checked })} /> Ask me "Lock this login?" when a password leaked. Approve blocks sign-in and ends sessions, and this person's flows may stop. Nothing happens without an answer.</label>
+      <label className="row bm-check"><input type="checkbox" checked={f.checkDarkWeb !== false} onChange={(e) => setF({ ...f, checkDarkWeb: e.target.checked })} /> Watch malware logs for stolen logins of my company (through Hudson Rock; sends my domain name to it)</label>
+      {keyed && <label className="row bm-check"><input type="checkbox" disabled={!f.checkPeople} checked={f.checkPeople && f.notifyEmployee} onChange={(e) => setF({ ...f, notifyEmployee: e.target.checked })} /> Also email the affected person</label>}
+      {keyed && <label className="row bm-check"><input type="checkbox" disabled={!f.checkPeople} checked={f.checkPeople && !!f.askToLock} onChange={(e) => setF({ ...f, askToLock: e.target.checked })} /> Ask me "Lock this login?" when a password leaked. Approve blocks sign-in and ends sessions, and this person's flows may stop. Nothing happens without an answer.</label>}
+      {!keyed && <p className="bm-note">This flow needs no key. It watches your own sites and suppliers in the public breach list, malware logs, lookalike websites and news. It does not check staff email addresses one by one, and every report says so.</p>}
       {errors.length > 0 && <div className="banner bm-err" role="alert">{errors.join(' ')}</div>}
       <button className="btn primary" onClick={build} style={{ marginTop: 8 }}>Download the flow</button>
       <ol className="bm-note"><li>In <a href="https://make.powerautomate.com" target="_blank" rel="noreferrer">Power Automate</a>, open Solutions, Import solution, and choose the file.</li><li>Pick or create the connections it asks for.</li><li>Open "Blast Map - Breach watch", turn it on, and run it once.</li></ol>
-      <p className="bm-note">Brand mentions come from public news and Reddit search and can be false alarms. The flow that the deploy script adds can do more than this download: whole-domain breach search (-DomainSearch) and a daily search for social accounts (-AccountSearch).</p>
+      <p className="bm-note">Brand mentions come from a public news search and can be false alarms. Power Automate needs a licence that allows the HTTP action (premium) for this flow.</p>
       {splitList(f.brands).length > 0 && <details className="bm-note"><summary>Show the feeds it will read</summary><ul>{splitList(f.brands).flatMap(brandFeeds).map((u) => <li key={u} style={{ overflowWrap: 'anywhere' }}>{u}</li>)}</ul></details>}
     </section>)
 }

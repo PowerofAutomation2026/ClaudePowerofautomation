@@ -38,9 +38,10 @@ $W['subscribeddomains'] = '200 [{"DomainName":"contoso.com"}]'; $W['breacheddoma
 $r = Tool check_domain @{ domain = 'https://www.Contoso.com/' }; Check 'domain: urgent first' ($r.addresses_in_breaches -eq 2 -and $r.with_password -eq 1 -and $r.most_urgent[0].email -eq 'ann@contoso.com')
 $null = Tool check_domain @{ domain = 'other.com' }; Check 'domain: not verified is not clean' ($script:bad)
 
-$W['searchvictims/Contoso'] = '200 [{"victim":"Contoso Ltd","group":"gang","discovered":"2026-12-29 21:00:00","domain":"contoso.com"}]'; $W['hudsonrock'] = '500 x'
-$r = Tool check_dark_web @{ domain = 'contoso.com'; company = 'Contoso' }; Check 'dark web: one source down is said' ($r.ransomware_mentions -eq 1 -and $r.ransomware_from_outside[0].date -eq '2026-12-29' -and $r.NOT_checked[0] -match 'stolen')
-$W['searchvictims/Contoso'] = '200 {"message":"moved"}'; $null = Tool check_dark_web @{ domain = 'contoso.com'; company = 'Contoso' }; Check 'dark web: both unclear is not clean' ($script:bad)
+$W['hudsonrock'] = '200 {"employees":2,"last_employee_compromised":"2026-12-01T10:00:00.000Z"}'
+$r = Tool check_dark_web @{ domain = 'contoso.com'; company = 'Contoso' }; Check 'dark web: counts, and leak sites are said to be not read' ($r.staff_computers_in_malware_logs -eq 2 -and $r.latest_staff_computer -eq '2026-12-01' -and $r.NOT_checked[0] -match 'ransomware' -and $null -eq $r.ransomware_mentions)
+Check 'dark web: the tracker with closed terms is not used' (-not ((Get-Content (Join-Path $PSScriptRoot '../connector/blast-map-mcp.csx') -Raw) -match 'ransomware\.live'))
+foreach ($x in '500 x', '200 {"message":"moved"}', '200 {"employees":"many"}') { $W['hudsonrock'] = $x; $null = Tool check_dark_web @{ domain = 'contoso.com'; company = 'Contoso' }; Check "dark web: unclear answer is not clean ($x)" ($script:bad) }
 
 $W['api.ipapi.is'] = '200 {"is_tor":false,"is_vpn":true,"is_proxy":false,"is_datacenter":true,"vpn":{"service":"NordVPN"},"abuse":{"email":"a@b.c"}}'
 $r = Tool check_address @{ ip = '8.8.8.8' }; Check 'address: VPN' ($r.verdict -match 'VPN NordVPN' -and $r.abuse_contact -eq 'a@b.c')

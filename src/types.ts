@@ -105,6 +105,14 @@ export interface Backend {
   testBreachService?(): Promise<void>
   /** Every breached address of a domain that was verified at Have I Been Pwned. Only the domain name is sent. */
   scanDomain?(domain: string): Promise<{ hits: LeakHit[]; notes: string[] }>
+  /** Free check without a key (XposedOrNot). Throws NotChecked when the service gave no clear answer. */
+  freeBreaches?(email: string): Promise<LeakHit[]>
+  /** Free malware-log counts for a domain (Hudson Rock). Numbers only, never a list of addresses. */
+  freeDomainStats?(domain: string): Promise<import('./free').DomainStats>
+  /** Are these website names registered? Asked through the connector, because Power Apps blocks a direct question. */
+  /** Companies newly in the public list of breaches (last 24 months). Throws NotChecked when the list could not be read. */
+  recentBreaches?(): Promise<import('./supplier').ListedBreach[]>
+  lookupSites?(names: string[]): Promise<import('./brand').Site[]>
   /** Public facts about one IP address. Only the address is sent. */
   checkIp?(ip: string): Promise<import('./trace').IpFacts>
   /** Web search results, used to find accounts that use the brand name. */
@@ -150,7 +158,8 @@ export interface MailMessage {
   attachments?: { name: string; contentBase64: string }[]
 }
 
-export type BlastFeature = 'breach' | 'domain' | 'ip' | 'search' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock'
+/** freeBreach, freeStats and dns come from the connector without a key (connector/free-checks.csx). breach, domain, ip and search need a key of their own. */
+export type BlastFeature = 'breach' | 'domain' | 'ip' | 'search' | 'freeBreach' | 'freeStats' | 'dns' | 'breachList' | 'staff' | 'connections' | 'pause' | 'quarantine' | 'revoke' | 'account' | 'bedrock'
 
 /** One breach that contains one person's address. Passwords are never stored. */
 export interface LeakHit {

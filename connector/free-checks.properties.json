@@ -1,0 +1,8 @@
+{
+  "properties": {
+    "connectionParameters": {},
+    "iconBrandColor": "#7c5cff",
+    "capabilities": [],
+    "scriptOperations": ["CheckEmailBreaches", "GetDomainInfostealers", "LookupDns", "ListRecentBreaches"]
+  }
+}

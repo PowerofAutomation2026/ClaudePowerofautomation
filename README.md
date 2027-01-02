@@ -7,6 +7,10 @@ transfer ownership of selected items, or everything, to a new owner.
 **No Azure app registration.** It runs on the signed-in admin's own connector connections:
 Power Apps for Admins, Power Platform for Admins, Power Automate Management (+ optional Power Automate for Admins), Office 365 Users.
 
+**Free and open source (MIT). No keys, no fee for this tool.** Since v1.20.0 the default setup uses only free sources and asks for no API key.
+Microsoft's own licences still apply: Power Apps Premium for everybody who opens a code app, and premium or custom connectors in Power Automate for the alert flow.
+Older sections below that speak of a key describe the [optional extras](#optional-extras-with-your-own-key). See also `LICENSE`, `SECURITY.md`, `THIRD-PARTY.md`.
+
 ## Deploy (zero touch)
 
 ```powershell
@@ -199,7 +203,7 @@ Limits (by design): a solution itself has no owner; tables, security roles, plug
 - The environment list often omits each environment's Dataverse address, which silently disabled the live agent check outside the app's own environment. Missing addresses are now read per environment (and `$expand=properties.linkedEnvironmentMetadata` is requested when supported).
 - The Dataverse connector is called with the organisation as `host` and, if that fails, as `https://host` (the working form is remembered).
 - Transfer drawer: every item has a link to check its Owner in its own portal.
-- **Most reliable setup**: deploy the app INTO the environment that holds the agents (`-EnvironmentId e6c360d6-57a5-473e-9188-3bfac0e3250e` for "microsoft (default)"). There the app reads and verifies agents natively, with no connector guesswork.
+- **Most reliable setup**: deploy the app INTO the environment that holds the agents (`-EnvironmentId <environment id>`, for example your default environment). There the app reads and verifies agents natively, with no connector guesswork.
 
 ## v1.9.11 – Dataverse connector call matches Microsoft's own parameters
 Cross-environment reads use `ListRecordsWithOrganization` with `organization = https://orgXXXX.crm.dynamics.com`, `entityName`, `$filter/$select/$top` and `accept` (found in public code-app samples). Parameters are matched by meaning, wherever the connector places them; the plain hostname is tried as a fallback.
@@ -329,7 +333,7 @@ The map data is Natural Earth (public domain). `tests/flowsim.ts` runs the whole
 - It cannot lock, pause or quarantine. That stays in the app, because a pasted scam message could try to give the AI orders.
 - A failed check is returned as "not checked", never as clean. Links in a suspicious message are not opened.
 - Needs generative orchestration, which uses Copilot Credits unless the user has a Microsoft 365 Copilot licence.
-- Microsoft's pages disagree on how long connector code may run (5 seconds or 2 minutes). With 5 seconds, slow checks can fail; they are then reported as not checked.
+- Connector code may run for 2 minutes (Microsoft Learn, "Write code in a custom connector"). Each free source gets 20 seconds; slower answers are reported as not checked.
 
 **Attack radar**: reads a sign-in log of all users and lists addresses that used a decoy account, tried 5 or more accounts in a day, or guessed 10 or more times on one account. Offers a block list for Entra named locations. Addresses where several of your people sign in normally are never on that list. Slow attacks from many addresses can stay hidden.
 
@@ -361,3 +365,55 @@ Everything is refreshed in every run of the flow, four times a day. No Copilot C
 
 Everybody who opens the Dashboard needs their own read access to the SharePoint list.
 Checked with the real answers of CISA, NVD and Google News. Not tested: the SharePoint connection in a real tenant.
+
+## v1.20.0 - free for everybody: no keys, and three new ways to prepare
+**Why:** without a paid key the breach buttons were gray and the lookalike search showed a red error. Now the default setup needs no key and no button is gray without a reason.
+
+### What changed
+- **Blast Map Free Checks**: one custom connector without a key, added by the deploy script by default (`-NoFreeCheck` skips it). It only reads, and it can only call four fixed addresses.
+- **Check for breaches** uses the free service XposedOrNot. Before the first check the app says plainly that the addresses are sent there. At most 10 addresses per run, with a pause between them, and a Stop button.
+  An address is shown as **NOT checked** when the service did not answer, reached its limit or answered in a form the app does not know. It is never shown as clean.
+  The free service knows fewer breaches than paid ones. Its own text says the free use is "for personal and low-volume use": for regular checks of all staff, use one of its plans.
+- **Check domain in malware logs** shows counts from Hudson Rock. These are counts only. It does not search the addresses of your domain in breaches.
+- **Find lookalike websites** works inside the app through the connector. Without it you get a calm text with the next step.
+- **No silent gray.** A button whose connection is missing can be clicked and says what to do. A button that waits for input says what to type.
+- **These are known leaks** now says what it did and scrolls to the result.
+- **Alert flow without a key** (default). It reads the public list of breaches (your suppliers), malware-log counts, lookalike websites, CISA, NVD and news.
+  It does **not** check staff email addresses one by one: no free service allows that on a schedule. Every email, the Teams message and the Dashboard say "staff emails not checked".
+- **Deploy script**: after `pac env select` it explains the harmless "non-recoverable error". When publishing is blocked by a connector rule (`AcpDlpPolicyEvaluation`) it names the blocked connectors and the place to allow them:
+  Power Platform admin center > Manage > Environment groups > your group > Rules > Advanced connector policies > Add connectors > Save > **Apply changes** (top left). Without a group: Security > Data and privacy.
+- Left out because of their terms: ransomware.live (company use only with its written approval) and the Reddit search feed. See `THIRD-PARTY.md`.
+
+### New: Supplier shock
+Compares the public list of breached companies (24 months) with the connections of the people in the box. Example: "Sample CRM was breached on 12 December. Alex has 1 connection to it and owns 2 running flows. Change the key of that connection, check the runs since that day."
+- Matches are strict: a short table of known connectors, or exactly the same name as the breached website. "Box" does not match "Dropbox", and Microsoft's own connectors (Teams, Planner, Forms) are never matched by name. Every match is called **possible match, not proof** and gives its reason.
+- It says what it could not read: people whose connections failed, and connectors your company built itself.
+- It cannot see which flow uses which connection. It lists the running flows of the connection owner.
+- Vulnerability lists (CISA KEV) are not used here: a hole in a product is not a breach of that supplier, and the names match too loosely.
+- Similar products exist: SaaS security tools such as Nudge Security map integrations and alert on supplier breaches. This is a small free helper for Power Platform connections, not a replacement for them.
+
+### New: Breach rehearsal
+A 10-minute practice in 5 steps (first alert, unknown sign-in, changed flow, a supplier calls, back to work), told with the real flows and agents of one person. One decision per step, with a fixed explanation, a score and a one-page result with the gaps. It is marked REHEARSAL on screen and in the download. It reads only and tells nobody.
+Free exercise kits exist, for example "Exercise in a Box" (UK and Australia) and the CISA Tabletop Exercise Packages. They are broader; this one is short and uses your own items.
+
+### New: Emergency card
+One printable page: who decides, the phone numbers you type, the first 6 steps, official places to report, and the people with the most running flows from the fire drill with a backup owner.
+What you type stays in this browser. Phone fields take only phone characters, and the card never asks for a password. No phone number is printed that you did not type.
+It follows the idea of the IT emergency cards of the German BSI and the Swiss NCSC, with your own flows added.
+
+### Optional extras with your own key
+Not needed and not set up by default. The app shows them only when their connection exists.
+| Extra | Switch | Key |
+|---|---|---|
+| Have I Been Pwned: breach check with more sources, and the flow checks staff one by one | `-WithKeys` | Have I Been Pwned |
+| "Lock this login?" question in Teams | `-WithKeys -AskToLock` | Have I Been Pwned |
+| Whole-domain breach list | `-DomainSearch` (in the flow also `-WithKeys`) | Have I Been Pwned |
+| Automatic search for fake social accounts | `-AccountSearch` | Brave Search |
+| VPN check on the trace map | `-IpCheck` | ipapi.is |
+| Copilot Studio helper (MCP) | `-Copilot` | your keys in one line |
+
+### Limits and what is not tested
+- Tested with pretend answers only: the connector script, the flow and the deploy script. Not tested in a real tenant: creating the connector with its script, and the 5-second limit of connector scripts with the long breach list.
+- The free breach service counts requests per IP address. Connectors share Microsoft's addresses, so the limit can be reached early. The app then says "NOT checked" and how long to wait.
+- The Hudson Rock address and the Google News feed have no clear written terms. Turn off "malware logs" or leave the brand names empty if your company needs that.
+
